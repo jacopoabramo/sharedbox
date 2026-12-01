@@ -21,7 +21,8 @@ sharedbox/
 |   |-- sharedbox_c.h          minimal C interface: sbx_open, sbx_import, sbx_read, sbx_write, sbx_schema_hash, sbx_release, sbx_field_desc, typed sbx_read_* and sbx_write_*, sbx_metadata_head, sbx_read_metadata, sbx_add_metadata
 |   `-- sharedbox_c.cpp        its implementation, compiled by the consumer (CMake target sharedbox::c)
 |-- cmake/
-|   |-- sharedbox-config.cmake       find_package(sharedbox) from an installed wheel; the build writes
+|   |-- sharedbox-config.cmake       find_package(sharedbox) from an installed wheel, and
+|   |                                sharedbox_generate_header; the build writes
 |   |                                sharedbox-config-version.cmake next to it in the wheel
 |   `-- sharedbox-require-cxx.cmake  stops configure when sharedbox::c is linked without CXX
 |-- src/sharedbox/
@@ -44,6 +45,11 @@ sharedbox/
 |   |                          replaces the native objects of watchers and box classes
 |   |-- _native.pyi            hand-written stub for the extension
 |   |-- py.typed
+|   |-- codegen/               python -m sharedbox.codegen: a C and C++ header of a box or item type's layout
+|   |   |-- __main__.py        the command line: imports MODULE:ATTR arguments, writes the header and its depfile
+|   |   |-- _describe.py       describe: box classes and item types as frozen dataclasses, from the layout
+|   |   |-- _c.py              emit: the header's frame, structs, constants, validate, C++ check, read and write
+|   |   `-- _c_scalars.py      the emitters of the fixed-size kinds, records, tuples and arrays
 |   |-- bluebox/               bluesky documents between processes (extra: bluebox); imports nothing from bluesky at run time
 |   |   |-- _channel.py        DocumentSender, DocumentReceiver, the errors, ChannelState (the N:state box), remove_channel
 |   |   |-- _codec.py          CBOR of control documents, typed arrays, the private tag, 16 KiB parts
@@ -77,6 +83,9 @@ sharedbox/
 |   |-- test_benchbox_contention.py  benchbox contention, a short run
 |   |-- test_benchbox_plot.py  benchbox plot; skipped without plotly and pyperf
 |   |-- test_capsule.py        __sharedbox_box__ and __sharedbox_stream__, and the consumer in tests/cpp/consumer/
+|   |-- test_codegen_*.py      the header generator: describe, the compiled header, the C++ round trip,
+|   |                          the command line and sharedbox_generate_header (tests/cpp/codegen*/)
+|   |-- codegen_types.py       the box classes and item types those tests generate headers for
 |   |-- test_doc_examples.py   runs each docs/examples/*.py script
 |   |-- test_doc_tutorials.py  runs docs/tutorials/mailbox.py and checks the output its pages show
 |   |-- test_follow.py         BoxEvents.follow, unfollow and nested
