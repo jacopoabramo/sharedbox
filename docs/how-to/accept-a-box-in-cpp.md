@@ -74,6 +74,16 @@ says exactly what it covers.
 In C++ you name a [field](../explanation/glossary.md#field) by its position in the class, counting
 from 0: `weight` is field 0 and `count` is field 1.
 
+### Generate them instead
+
+The build can write the hash, the field positions and a struct for the
+record, so that they follow every edit to the class. With
+`sharedbox_generate_header` you get a header that defines
+`PARCEL_SCHEMA_HASH`, `PARCEL_FIELD_WEIGHT` and `struct parcel`, and a
+`check<parcel>` that refuses a box laid out any other way. [How to generate a
+C and C++ header from your types](generate-a-header-for-cpp.md) shows the
+call and the code that uses it.
+
 ## Declare the parameter
 
 So that type checkers know your function takes a box, annotate the

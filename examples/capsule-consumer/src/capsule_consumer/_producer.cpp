@@ -4,6 +4,8 @@
 #include <sharedbox/python.hpp>
 #include <sharedbox/sharedbox.hpp>
 
+#include "capsule_consumer_types.h"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -12,8 +14,8 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -22,22 +24,10 @@
 
 namespace nb = nanobind;
 using namespace nb::literals;
+namespace types = capsule_consumer_types;
 
 namespace {
 
-// The schema hashes of Settings and Sample, which the package passes in at import.
-std::uint64_t settings_schema = 0;
-std::uint64_t sample_schema = 0;
-
-// The bytes of one Sample item: its fields in declaration order, as the stream stores them.
-struct Item {
-    std::int64_t index;
-    double value;
-};
-static_assert(sizeof(Item) == 16);
-
-constexpr std::uint16_t rate_field = 0;
-constexpr std::uint16_t count_field = 1;
 // The longest wait between two samples; the thread reads the box again after it.
 constexpr double max_period_s = 3600.0;
 
@@ -54,49 +44,20 @@ std::string status_text(sharedbox::status code) {
 }
 
 sharedbox::handle take_settings(nb::handle obj) {
-    if (settings_schema == 0)
-        throw std::runtime_error("capsule_consumer was not imported");
-    std::optional<sharedbox::handle> box = sharedbox::python::take_box(obj.ptr(), settings_schema);
+    std::optional<sharedbox::handle> box = sharedbox::python::take_box(obj.ptr(), SETTINGS_SCHEMA_HASH);
     if (!box)
         throw nb::python_error();
-    // The hash says the box is a Settings; this says the C++ code reads its fields as Settings declares.
-    const std::array<std::pair<std::uint16_t, std::uint8_t>, 2> expected{
-        {{rate_field, sharedbox::kind_float}, {count_field, sharedbox::kind_int}}};
-    if (box->field_count() != expected.size())
-        throw nb::type_error("Settings has another number of fields than this extension reads");
-    for (const auto &[field, kind] : expected) {
-        if (box->field(field).kind != kind)
-            throw nb::type_error(("Settings field " + std::to_string(field) + " is kind " +
-                                  std::to_string(box->field(field).kind) + ", expected kind " +
-                                  std::to_string(kind))
-                                     .c_str());
-    }
+    if (!types::check<settings>(*box))
+        throw nb::type_error("Settings is laid out differently than this extension reads it");
     return std::move(*box);
 }
 
 sharedbox::stream take_samples(nb::handle obj) {
-    std::optional<sharedbox::stream> stream = sharedbox::python::take_stream(obj.ptr(), sample_schema);
+    std::optional<sharedbox::stream> stream = sharedbox::python::take_stream(obj.ptr(), SAMPLE_SCHEMA_HASH);
     if (!stream)
         throw nb::python_error();
-    // As for Settings: the item must hold the members of Item, at the offsets the thread writes them to.
-    const sharedbox::type_view item = stream->item_type();
-    if (item.kind() != sharedbox::kind_record || item.count() != 2)
-        throw nb::type_error("Sample is not a record of two members");
-    const std::array<std::pair<std::uint8_t, std::uint32_t>, 2> members{
-        {{sharedbox::kind_int, offsetof(Item, index)}, {sharedbox::kind_float, offsetof(Item, value)}}};
-    for (std::uint16_t i = 0; i < members.size(); ++i) {
-        const auto [kind, offset] = members[i];
-        if (item.member(i).kind() != kind || item.member_offset(i) != offset)
-            throw nb::type_error(("Sample member " + std::to_string(i) + " is kind " +
-                                  std::to_string(item.member(i).kind()) + " at offset " +
-                                  std::to_string(item.member_offset(i)) + ", expected kind " +
-                                  std::to_string(kind) + " at offset " + std::to_string(offset))
-                                     .c_str());
-    }
-    if (stream->item_size() != sizeof(Item))
-        throw nb::type_error(("Sample items are " + std::to_string(stream->item_size()) + " bytes, expected " +
-                              std::to_string(sizeof(Item)))
-                                 .c_str());
+    if (!types::check<sample>(*stream))
+        throw nb::type_error("Sample is laid out differently than this extension writes it");
     return std::move(*stream);
 }
 
@@ -173,17 +134,18 @@ private:
 
     void send_until_done() {
         for (std::int64_t i = 0;; ++i) {
-            double rate_hz = 0;
-            std::int64_t count = 0;
-            if (!read(rate_field, rate_hz) || !read(count_field, count))
+            const std::optional<settings> current = read_settings();
+            if (!current)
                 return;
+            const double rate_hz = current->rate_hz;
+            const std::int64_t count = current->count;
             if (!(rate_hz > 0) || !std::isfinite(rate_hz))
                 return fail("rate_hz must be positive and finite, got " + std::to_string(rate_hz));
             if (count < 0)
                 return fail("count must be 0 or more, got " + std::to_string(count));
             if (count > 0 && i >= count)
                 return;
-            const Item item{i, static_cast<double>(i) * 0.5};
+            const sample item{i, static_cast<double>(i) * 0.5};
             const auto sent = sender_.send(std::as_bytes(std::span{&item, 1}), sharedbox::seconds(1.0));
             std::unique_lock lock(mutex_);
             if (!sent) {
@@ -198,18 +160,16 @@ private:
         }
     }
 
-    template <class T> bool read(std::uint16_t field, T &out) {
-        std::array<std::byte, sizeof(T)> bytes;
-        const auto got = box_.read(field, bytes);
+    std::optional<settings> read_settings() {
+        const auto got = types::read<settings>(box_);
         if (!got) {
             std::lock_guard lock(mutex_);
             // A wait that stop() cancelled is not an error.
             if (!stopping_)
                 fail_locked("reading Settings failed: " + status_text(got.error().code));
-            return false;
+            return std::nullopt;
         }
-        std::memcpy(&out, bytes.data(), sizeof(T));
-        return true;
+        return *got;
     }
 
     void fail(std::string message) {
@@ -240,14 +200,6 @@ private:
 } // namespace
 
 NB_MODULE(_producer, m) {
-    m.def(
-        "set_schemas",
-        [](std::uint64_t settings, std::uint64_t sample) {
-            settings_schema = settings;
-            sample_schema = sample;
-        },
-        "settings"_a, "sample"_a, "Keep the schema hashes of Settings and Sample, which Producer checks.");
-
     nb::class_<Producer>(m, "Producer",
                          "Send Sample items into a stream from a C++ thread, at the rate a Settings box sets.\n\n"
                          "Raises TypeError for a box that is not a Settings or a stream of another item "
