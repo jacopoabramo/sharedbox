@@ -35,8 +35,8 @@ def slot_members(t: TypeDesc) -> tuple[MemberDesc, ...]:
 
 
 NOTES = {
-    "set": "; slots zero-filled, each element at most once",
-    "dict": "; slots zero-filled, each key at most once",
+    "set": "; padding in each slot zero, each element at most once",
+    "dict": "; padding in each slot zero, each key at most once",
 }
 
 

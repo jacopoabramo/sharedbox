@@ -401,8 +401,11 @@ stored dimensions, and `data`, which has room for every element of the
 maximum shape but uses only the first ones, in C order for the stored
 dimensions. `validate` checks each `length` against the capacity, the
 elements in use, and each stored dimension against its maximum. A C writer
-also leaves unused set and dict slots as zero bytes and stores no element or
-key twice, because `validate` cannot check either.
+of a set or dict also sets to zero every byte of a used slot that the
+element or item does not fill, such as padding, and stores each element or
+key only once, because `validate` checks neither. Python finds an element
+or key by comparing whole slots, so it does not find one stored with
+nonzero padding.
 
 In C++, a function named after the field returns a `std::span` over the
 items or elements in use, so a loop over it never reads past `length` or
