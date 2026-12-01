@@ -81,6 +81,8 @@ EXPECTED: dict[type[SharedBox], dict[str, Any]] = {
         "other": Color.GREEN,
         "pick": Pick(Color.RED, np.int8(-5)),
         "after": np.int8(9),
+        "word": "hey",
+        "byte": np.int8(-7),
     },
 }
 """The values roundtrip.cpp compares with and writes, each different from the one in INITIAL."""
@@ -134,6 +136,8 @@ INITIAL: dict[type[SharedBox], dict[str, Any]] = {
         "other": Point(0.5, np.int16(1)),
         "pick": Pick(None, np.int8(1)),
         "after": np.int8(1),
+        "word": np.int8(1),
+        "byte": "z",
     },
 }
 

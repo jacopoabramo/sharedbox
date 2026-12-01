@@ -120,3 +120,5 @@ class Choices(SharedBox):
     other: Point | Color | np.int8
     pick: Pick
     after: np.int8
+    word: Annotated[str, Capacity(5)] | np.int8
+    byte: Annotated[str, Capacity(5)] | np.int8
