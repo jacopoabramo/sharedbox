@@ -1,0 +1,48 @@
+"""Box classes and stream item types the header generator's tests describe and emit."""
+
+from dataclasses import dataclass
+from typing import Annotated
+
+import numpy as np
+
+from sharedbox import DType, Shape, SharedBox, field
+
+
+class Scalars(SharedBox):
+    """One field of each fixed-size scalar kind."""
+
+    flag: bool
+    """Set when the run is armed."""
+    count: int = field(doc="Samples taken so far.")
+    rate: float
+    phase: complex
+    i8: np.int8
+    i16: np.int16
+    i32: np.int32
+    u8: np.uint8
+    u16: np.uint16
+    u32: np.uint32
+    u64: np.uint64
+    f16: np.float16
+    f32: np.float32
+    c64: np.complex64
+    stamp: np.datetime64
+
+
+@dataclass(frozen=True)
+class Point:
+    x: float
+    y: np.int16
+
+
+Pair = tuple[np.int8, float]
+
+
+class Grid(SharedBox):
+    image: Annotated[np.ndarray, Shape((2, 3)), DType("float32")]
+    count: np.uint8
+
+
+class Nested(SharedBox):
+    point: Point
+    tagged: tuple[np.int8, Point]
