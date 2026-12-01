@@ -283,6 +283,16 @@ static int expect_collections(const collections &v) {
     over.frame.shape[0] = COLLECTIONS_FRAME_MAX_DIM0 + 6;
     EXPECT(types::flags(over).size() == COLLECTIONS_FLAGS_CAPACITY);
     EXPECT(types::frame(over).size() == COLLECTIONS_FRAME_MAX_DIM0 * 3);
+    const auto names = types::names(v);
+    EXPECT(names.size() == 2);
+    EXPECT(std::string_view(names[0].value.name, names[0].value.name_len) == "ab");
+    EXPECT(names[0].value.a == 1 && names[0].value.b == -2);
+    EXPECT(std::string_view(names[1].value.name, names[1].value.name_len) == "cdefg");
+    EXPECT(names[1].value.a == 3 && names[1].value.b == 4);
+    const auto lookup = types::lookup(v);
+    EXPECT(lookup.size() == 2);
+    EXPECT(std::string_view(lookup[0].key, lookup[0].key_len) == "hi" && lookup[0].value == 5);
+    EXPECT(std::string_view(lookup[1].key, lookup[1].key_len) == "abcde" && lookup[1].value == -6);
     return 0;
 }
 
@@ -308,6 +318,22 @@ static void fill_collections(collections &v) {
     v.frame.shape[1] = 3;
     for (int i = 0; i < 6; ++i)
         v.frame.data[i] = static_cast<std::uint16_t>(i + 1);
+    v.names.length = 2;
+    v.names.items[0].value.name_len = 2;
+    std::memcpy(v.names.items[0].value.name, "ab", 2);
+    v.names.items[0].value.a = 1;
+    v.names.items[0].value.b = -2;
+    v.names.items[1].value.name_len = 5;
+    std::memcpy(v.names.items[1].value.name, "cdefg", 5);
+    v.names.items[1].value.a = 3;
+    v.names.items[1].value.b = 4;
+    v.lookup.length = 2;
+    v.lookup.items[0].key_len = 2;
+    std::memcpy(v.lookup.items[0].key, "hi", 2);
+    v.lookup.items[0].value = 5;
+    v.lookup.items[1].key_len = 5;
+    std::memcpy(v.lookup.items[1].key, "abcde", 5);
+    v.lookup.items[1].value = -6;
 }
 
 static void corrupt_collections(collections &v, std::string_view) { v.flags.items[0].value = 2; }
