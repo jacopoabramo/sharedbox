@@ -1,7 +1,17 @@
 import enum
 
 import pytest
-from codegen_types import Choices, Color, Grid, Nested, Pair, Point, Scalars
+from codegen_types import (
+    Burst,
+    Choices,
+    Collections,
+    Color,
+    Grid,
+    Nested,
+    Pair,
+    Point,
+    Scalars,
+)
 
 from sharedbox import SharedBox, get_schema_hash
 from sharedbox._stream import item_of
@@ -21,7 +31,7 @@ def same_layout(desc: TypeDesc, spec: TypeSpec) -> None:
         same_layout(member.type, inner.type)
 
 
-@pytest.mark.parametrize("cls", [Scalars, Grid, Nested, Choices])
+@pytest.mark.parametrize("cls", [Scalars, Grid, Nested, Choices, Collections])
 def test_a_box_description_has_the_layout_offsets(cls: type[SharedBox]) -> None:
     """Take every field's offset, the record size and the hash from the class's layout."""
     desc = describe(cls, cls.__name__)
@@ -48,7 +58,7 @@ def test_a_box_description_names_array_dimensions_and_tuple_members() -> None:
     assert nested.fields[0].type.label == "Point"
 
 
-@pytest.mark.parametrize("obj", [Point, Pair])
+@pytest.mark.parametrize("obj", [Point, Pair, Burst])
 def test_an_item_description_has_the_spec_layout(obj: object) -> None:
     """Take an item's size, alignment and member offsets from its stream spec."""
     desc = describe(obj, "Item")

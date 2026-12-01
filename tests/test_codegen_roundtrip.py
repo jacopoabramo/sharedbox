@@ -13,8 +13,10 @@ import numpy as np
 import pytest
 from codegen_types import (
     Access,
+    Burst,
     Choices,
     Cleaned,
+    Collections,
     Color,
     Either,
     Encoded,
@@ -89,6 +91,13 @@ EXPECTED: dict[type[SharedBox], dict[str, Any]] = {
         "note": "ok",
         "level": Level.HIGH,
     },
+    Collections: {
+        "points": [Point(1.5, np.int16(-2)), Point(-0.25, np.int16(7))],
+        "flags": [True, False, True],
+        "ids": frozenset({np.int8(3), np.int8(-5)}),
+        "marks": {np.int16(-300): True, np.int16(12): False},
+        "frame": np.arange(1, 7, dtype=np.uint16).reshape(2, 3),
+    },
 }
 """The values roundtrip.cpp compares with and writes, each different from the one in INITIAL."""
 
@@ -146,6 +155,13 @@ INITIAL: dict[type[SharedBox], dict[str, Any]] = {
         "perms": Perms(0),
         "note": None,
         "level": Level.LOW,
+    },
+    Collections: {
+        "points": [],
+        "flags": [False],
+        "ids": frozenset(),
+        "marks": {},
+        "frame": np.zeros((1, 1), dtype=np.uint16),
     },
 }
 
@@ -256,6 +272,17 @@ def test_python_refuses_a_choice_cpp_broke(
             getattr(box, field)
 
 
+def test_python_refuses_a_list_element_cpp_wrote_as_2(
+    program: Path, unique_name: str
+) -> None:
+    """Name the list in validate and refuse to read it in Python after C++ wrote 2 to a bool in it."""
+    with Collections.create(unique_name, **INITIAL[Collections]) as box:
+        result = run(program, "corrupt", "collections", unique_name)
+        assert (result.returncode, result.stdout.strip()) == (0, "2")
+        with pytest.raises(ValueError, match=r"Collections\.flags"):
+            box.flags  # noqa: B018
+
+
 def test_check_refuses_another_layout(program: Path, unique_name: str) -> None:
     """Refuse a box with Scalars' schema hash whose count and rate fields swapped offsets."""
     layout = Scalars.__layout__
@@ -291,6 +318,7 @@ def test_check_refuses_another_layout(program: Path, unique_name: str) -> None:
         (Tagged, "tagged"),
         (Pick, "pick"),
         (Either, "either"),
+        (Burst, "burst"),
     ],
 )
 def test_check_accepts_a_stream_of_the_item(

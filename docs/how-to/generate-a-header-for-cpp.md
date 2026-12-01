@@ -392,8 +392,32 @@ A view of a member inside an optional or a union is named after the field and,
 in a union, the member, such as `note(v)` or `word_str(v)`. It returns a
 `std::optional` of the view, which is empty when the member is not selected.
 
-For any other kind, such as a list or a `Decimal`, the generator stops with
-a message naming the type and the field.
+It also covers lists, sets, dicts and arrays declared with a `MaxShape`.
+A list, set or dict becomes a struct of its `length` and
+`items[capacity]`. Each item is a struct padded to the size of one slot,
+holding the element as `value`, or a dict's `key` and `value`. An array
+declared with a `MaxShape` becomes a struct of `shape[8]`, which holds the
+stored dimensions, and `data`, which has room for every element of the
+maximum shape but uses only the first ones, in C order for the stored
+dimensions. `validate` checks each `length` against the capacity, the
+elements in use, and each stored dimension against its maximum. A C writer
+also leaves unused set and dict slots as zero bytes and stores no element or
+key twice, because `validate` cannot check either.
+
+In C++, a function named after the field returns a `std::span` over the
+items or elements in use, so a loop over it never reads past `length` or
+the stored shape, nor past the capacity when a value is broken:
+
+```cpp
+for (const auto &item : types::marks(*value))
+    use(item.key, item.value);
+```
+
+`write` sends only the bytes in use of these fields, as a box write of them
+requires.
+
+For any other kind, such as a `Decimal`, the generator stops with a message
+naming the type and the field.
 
 ## Next steps
 

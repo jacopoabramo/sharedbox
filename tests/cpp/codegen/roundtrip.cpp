@@ -1,8 +1,8 @@
 // Usage: roundtrip expect|fill|corrupt|level|note|update|update-throws|update-length|stream <type> <name>
 // [<field>]. Exit status 0 when every value matches, 1 on the first that differs, 2 when the box or stream cannot
-// be opened, read or written, 3 when check refuses it. corrupt writes a scalars whose bool holds 2, a choices
-// whose <field> breaks a rule, or an encoded that breaks the rule named <field>, and prints what validate returns
-// for it. level prints the integer a choices' level casts to. note prints the length and the bytes of a choices'
+// be opened, read or written, 3 when check refuses it. corrupt writes a scalars whose bool holds 2, a collections
+// whose first flag holds 2, a choices whose <field> breaks a rule, or an encoded that breaks the rule named
+// <field>, and prints what validate returns for it. level prints the integer a choices' level casts to. note prints the length and the bytes of a choices'
 // note, read through value(). update adds 1 to a scalars' count and prints the count it returns; update-throws
 // throws from the change, checks that count is still 1 and then writes the values fill writes. update-length makes
 // an encoded update set the length of its str, then of its bytes, above the capacity, checks that each returns
@@ -261,6 +261,57 @@ static void corrupt_choices(types::choices &v, std::string_view field) {
         v.word.str.data_len = 6;
 }
 
+static int expect_collections(const collections &v) {
+    const auto points = types::points(v);
+    EXPECT(points.size() == 2);
+    EXPECT(points[0].value.x == 1.5 && points[0].value.y == -2);
+    EXPECT(points[1].value.x == -0.25 && points[1].value.y == 7);
+    const auto flags = types::flags(v);
+    EXPECT(flags.size() == 3 && flags[0].value == 1 && flags[1].value == 0 && flags[2].value == 1);
+    const auto ids = types::ids(v);
+    EXPECT(ids.size() == 2);
+    EXPECT((ids[0].value == 3 && ids[1].value == -5) || (ids[0].value == -5 && ids[1].value == 3));
+    const auto marks = types::marks(v);
+    EXPECT(marks.size() == 2);
+    EXPECT(marks[0].key == -300 && marks[0].value == 1 && marks[1].key == 12 && marks[1].value == 0);
+    const auto frame = types::frame(v);
+    EXPECT(v.frame.shape[0] == 2 && v.frame.shape[1] == 3 && frame.size() == 6);
+    for (std::size_t i = 0; i < frame.size(); ++i)
+        EXPECT(frame[i] == i + 1);
+    collections over = v;
+    over.flags.length = COLLECTIONS_FLAGS_CAPACITY + 3;
+    over.frame.shape[0] = COLLECTIONS_FRAME_MAX_DIM0 + 6;
+    EXPECT(types::flags(over).size() == COLLECTIONS_FLAGS_CAPACITY);
+    EXPECT(types::frame(over).size() == COLLECTIONS_FRAME_MAX_DIM0 * 3);
+    return 0;
+}
+
+static void fill_collections(collections &v) {
+    v.points.length = 2;
+    v.points.items[0].value.x = 1.5;
+    v.points.items[0].value.y = -2;
+    v.points.items[1].value.x = -0.25;
+    v.points.items[1].value.y = 7;
+    v.flags.length = 3;
+    v.flags.items[0].value = 1;
+    v.flags.items[1].value = 0;
+    v.flags.items[2].value = 1;
+    v.ids.length = 2;
+    v.ids.items[0].value = 3;
+    v.ids.items[1].value = -5;
+    v.marks.length = 2;
+    v.marks.items[0].key = -300;
+    v.marks.items[0].value = 1;
+    v.marks.items[1].key = 12;
+    v.marks.items[1].value = 0;
+    v.frame.shape[0] = 2;
+    v.frame.shape[1] = 3;
+    for (int i = 0; i < 6; ++i)
+        v.frame.data[i] = static_cast<std::uint16_t>(i + 1);
+}
+
+static void corrupt_collections(collections &v, std::string_view) { v.flags.items[0].value = 2; }
+
 template <class T>
 static int run(std::string_view mode, sharedbox::handle &box, int (*validate)(const T *), int (*expect)(const T &),
                void (*fill)(T &), void (*corrupt)(T &, std::string_view) = nullptr, std::string_view field = {}) {
@@ -378,6 +429,7 @@ static int check_stream(std::string_view type, const char *name) {
                       : type == "tagged"   ? types::check<types::tagged>(*stream)
                       : type == "pick"     ? types::check<types::pick>(*stream)
                       : type == "either"   ? types::check<types::either>(*stream)
+                      : type == "burst"    ? types::check<types::burst>(*stream)
                                            : types::check<types::cleaned>(*stream);
     std::puts(same ? "check passed" : "check refused");
     return same ? 0 : 3;
@@ -400,6 +452,9 @@ int main(int argc, char **argv) {
     if (type == "scalars")
         return run<types::scalars>(mode, *box, types::scalars_validate, expect_scalars, fill_scalars,
                                    corrupt_scalars);
+    if (type == "collections")
+        return run<types::collections>(mode, *box, types::collections_validate, expect_collections,
+                                       fill_collections, corrupt_collections);
     if (type == "grid")
         return run<types::grid>(mode, *box, types::grid_validate, expect_grid, fill_grid);
     if (type == "encoded")

@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import PurePath
 from typing import Protocol
 
 from .._arrays import DLPACK
 from . import _c_choices as choices
+from . import _c_collections as collections
 from . import _c_encoded as encoded
 from . import _c_scalars as scalars
 from ._describe import BoxDesc, ItemDesc, MemberDesc, TypeDesc
@@ -249,7 +250,25 @@ EMITTERS: dict[str, KindEmitter] = {
     "flag": choices.FLAG,
     "optional": choices.CHOICE,
     "union": choices.CHOICE,
+    "list": collections.COLLECTION,
+    "set": collections.COLLECTION,
+    "dict": collections.COLLECTION,
+    "max_array": collections.MAX_ARRAY,
 }
+
+WRITTEN: dict[str, Callable[[TypeDesc, int, str], str]] = {
+    "str": encoded.written,
+    "bytes": encoded.written,
+    "list": collections.written,
+    "set": collections.written,
+    "dict": collections.written,
+    "max_array": collections.written,
+}
+"""Kinds whose box write sends only the bytes in use.
+
+Each maps to a function of the field's type, its offset in the record and the C++ expression of
+its member, which returns the C++ span of `bytes`, the record's bytes, that the write sends.
+"""
 
 
 class Context:
@@ -639,9 +658,9 @@ def returns_none_of(conditions: Sequence[str]) -> str:
 def box_functions(unit: BoxDesc, cname: str, prefix: str, ctx: Context) -> list[str]:
     """Return the C++ `check`, `read`, `lengths_fit`, `record_values` and `write` of the box `unit`, whose struct is `cname`.
 
-    `record_values` passes a `str` or `bytes` field as the bytes in use, without the length before
-    them and cut at the capacity. `lengths_fit` is false when one has a length above its capacity,
-    which `write` and `update` refuse.
+    `record_values` passes a field of a kind in `WRITTEN` as the bytes in use, a `str` or `bytes`
+    without the length before them and cut at the capacity. `lengths_fit` is false when a `str` or
+    `bytes` has a length above its capacity, which `write` and `update` refuse.
     """
     struct = f"struct {cname}"
     conditions = [
@@ -655,13 +674,16 @@ def box_functions(unit: BoxDesc, cname: str, prefix: str, ctx: Context) -> list[
     values = []
     lengths = []
     for i, m in enumerate(unit.fields):
+        member = f"value.{ctx.member(m.name, i)}"
         if m.type.kind in PREFIXED:
-            length = f"value.{ctx.member(m.name, i)}_len"
-            lengths.append(f"{length} > {m.type.capacity}")
-            used = f"{length} < {m.type.capacity} ? {length} : {m.type.capacity}"
-            values.append(f"        {{{i}, bytes.subspan({m.offset + 4}, {used})}},")
-        else:
-            values.append(f"        {{{i}, bytes.subspan({m.offset}, {m.type.size})}},")
+            lengths.append(f"{member}_len > {m.type.capacity}")
+        written = WRITTEN.get(m.type.kind)
+        span = (
+            written(m.type, m.offset, member)
+            if written
+            else f"bytes.subspan({m.offset}, {m.type.size})"
+        )
+        values.append(f"        {{{i}, {span}}},")
     fit = (
         [f"    return !({' || '.join(lengths)});"]
         if lengths

@@ -15,7 +15,7 @@ from .._arrays import DLPACK
 from .._box import SharedBox, fields
 from .._layout import REF_SIZE
 from .._stream import item_of
-from .._types import CODES, TypeSpec, is_box_class
+from .._types import CODES, TypeSpec, is_box_class, round_up
 
 DTYPES: dict[tuple[int, int], str] = {pair: name for name, pair in DLPACK.items()}
 
@@ -33,7 +33,8 @@ class TypeDesc:
     """Most bytes of a `str`, `bytes` or `decimal`; most elements of a list, set or dict."""
     members: tuple[MemberDesc, ...] = ()
     extra: Mapping[str, object] = field(default_factory=dict)
-    """What a kind needs beyond its size, such as an array's `dtype` and `dims`."""
+    """What a kind needs beyond its size, such as an array's `dtype` and `dims`, or a collection's `slots`
+    and `stride`: where its first slot starts and how many bytes each slot takes."""
     label: str = ""
     """The Python type's name, for union members and comments."""
 
@@ -172,6 +173,17 @@ def type_desc(spec: TypeSpec, classes: set[type]) -> TypeDesc:
                 for value in spec.info[0]
                 if isinstance(value, enum.Enum)
                 for cls in type(value).__mro__
+            )
+        case "list" | "set":
+            element = spec.members[0].type
+            extra["slots"] = spec.alignment
+            extra["stride"] = round_up(element.size, element.alignment)
+        case "dict":
+            key, value = spec.members
+            extra["slots"] = spec.alignment
+            extra["stride"] = round_up(
+                value.offset + value.type.size,
+                max(key.type.alignment, value.type.alignment),
             )
     return TypeDesc(
         spec.kind,

@@ -79,6 +79,12 @@ class Text:
         )
 
 
+def written(t: TypeDesc, offset: int, expr: str) -> str:
+    """Return the C++ span of the bytes in use of the text at `offset` of the record, without its length and cut at the capacity."""
+    length = f"{expr}_len"
+    return f"bytes.subspan({offset + 4}, {length} < {t.capacity} ? {length} : {t.capacity})"
+
+
 TEXT = Text()
 DATE = Encoded(
     "int32_t", ("{v} < 1", "{v} > 3652059"), note="ordinal of date.toordinal()"

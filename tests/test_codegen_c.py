@@ -15,9 +15,11 @@ from typing import Annotated, Literal
 import numpy as np
 import pytest
 from codegen_types import (
+    Burst,
     Cased,
     Choices,
     Cleaned,
+    Collections,
     Color,
     Either,
     Encoded,
@@ -69,6 +71,8 @@ def corpus() -> str:
             (Choices, "Choices"),
             (Pick, "Pick"),
             (Either, "Either"),
+            (Collections, "Collections"),
+            (Burst, "Burst"),
         ]
     ]
     return emit(units, HEADER, "codegen_types")
@@ -263,7 +267,7 @@ def test_a_multi_bit_flag_member_has_a_constant_and_counts_in_the_mask(
 ) -> None:
     """Define a constant for a flag member of several bits, so validate accepts its bits and refuses another."""
     assert "#define CHOICES_PERMS_ADMIN UINT64_C(0xc)" in corpus()
-    assert validate_output(corpus_build)[7:] == ["0", "12"]
+    assert validate_output(corpus_build, "scalars")[7:] == ["0", "12"]
 
 
 class Conforming(enum.Flag, boundary=enum.CONFORM):
@@ -792,12 +796,14 @@ def test_an_unknown_kind_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def validate_output(
-    corpus_build: tuple[Path, subprocess.CompletedProcess[str]],
+    corpus_build: tuple[Path, subprocess.CompletedProcess[str]], type_name: str
 ) -> list[str]:
     folder, built = corpus_build
     assert built.returncode == 0, built.stdout + built.stderr
     program = next(folder.rglob("validate.exe" if os.name == "nt" else "validate"))
-    result = subprocess.run([program], capture_output=True, text=True, check=True)
+    result = subprocess.run(
+        [program, type_name], capture_output=True, text=True, check=True
+    )
     return result.stdout.split()
 
 
@@ -805,21 +811,21 @@ def test_validate_names_a_bad_bool(
     corpus_build: tuple[Path, subprocess.CompletedProcess[str]],
 ) -> None:
     """Return 0 for a zeroed Scalars and the index of its bool field once it holds 2."""
-    assert validate_output(corpus_build)[:2] == ["0", "1"]
+    assert validate_output(corpus_build, "scalars")[:2] == ["0", "1"]
 
 
 def test_validate_names_a_bad_bool_array_element(
     corpus_build: tuple[Path, subprocess.CompletedProcess[str]],
 ) -> None:
     """Return 0 for a zeroed Grid and the index of its bool array once an element holds 2."""
-    assert validate_output(corpus_build)[2:4] == ["0", "3"]
+    assert validate_output(corpus_build, "scalars")[2:4] == ["0", "3"]
 
 
 def test_validate_names_an_enum_position_past_the_last(
     corpus_build: tuple[Path, subprocess.CompletedProcess[str]],
 ) -> None:
     """Return 0 for the last position of an enum and of a literal, and the field's index for one past it."""
-    assert validate_output(corpus_build)[4:7] == ["0", "1", "3"]
+    assert validate_output(corpus_build, "scalars")[4:7] == ["0", "1", "3"]
 
 
 def test_assigning_an_int_to_an_enum_fails_to_compile(tmp_path: Path) -> None:
@@ -969,3 +975,20 @@ def test_a_bare_str_stream_item_is_refused(kind: type) -> None:
         ),
     ):
         emit([describe(Annotated[kind, Capacity(5)], "Name")], HEADER, "codegen_types")
+
+
+def test_validate_names_each_bad_collection(
+    corpus_build: tuple[Path, subprocess.CompletedProcess[str]],
+) -> None:
+    """Return 0 for a zeroed Collections and the field of each length, element or dimension out of range."""
+    assert validate_output(corpus_build, "collections") == [
+        "0",
+        "1",
+        "2",
+        "2",
+        "3",
+        "4",
+        "4",
+        "5",
+        "0",
+    ]

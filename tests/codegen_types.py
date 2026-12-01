@@ -8,7 +8,7 @@ from uuid import UUID
 
 import numpy as np
 
-from sharedbox import Capacity, DType, Shape, SharedBox, field
+from sharedbox import Capacity, DType, MaxShape, Shape, SharedBox, field
 
 
 class Scalars(SharedBox):
@@ -150,3 +150,16 @@ class Cased(SharedBox):
     """A literal whose values need cleaning to be enumerators."""
 
     mode: Literal["default", "x y", "Fast", "fast"]
+
+
+class Collections(SharedBox):
+    """One field of each collection kind and an array up to a maximum shape."""
+
+    points: Annotated[list[Point], Capacity(3)]
+    flags: Annotated[list[bool], Capacity(5)]
+    ids: Annotated[frozenset[np.int8], Capacity(4)]
+    marks: Annotated[dict[np.int16, bool], Capacity(2)]
+    frame: Annotated[np.ndarray, MaxShape((3, 4)), DType("uint16")]
+
+
+Burst = Annotated[list[np.int16], Capacity(4)]
