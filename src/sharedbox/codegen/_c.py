@@ -120,9 +120,10 @@ ASSERT = """\
 #endif"""
 
 TEMPLATES = """// check<T> is true when the box or stream holds T laid out as this header has it; call it before read or write.
-template <class T> bool check(const sharedbox::handle &box);
-template <class T> bool check(const sharedbox::stream &stream);
-template <class T> sharedbox::result<T> read(const sharedbox::handle &box);"""
+// A T this header does not define has no check or read, so naming one fails to compile.
+template <class T> bool check(const sharedbox::handle &box) = delete;
+template <class T> bool check(const sharedbox::stream &stream) = delete;
+template <class T> sharedbox::result<T> read(const sharedbox::handle &box) = delete;"""
 
 
 class KindEmitter(Protocol):
@@ -275,7 +276,8 @@ def emit(units: Sequence[BoxDesc | ItemDesc], header: str, source: str) -> str:
     Raises
     ------
     ValueError
-        If a field or member has a kind no emitter covers.
+        If a field or member has a kind no emitter covers, or a struct takes the name of the C++
+        namespace, which is the stem of `header`.
     """
     ctx = Context()
     names = [ctx.name(unit.name) for unit in units]
@@ -336,6 +338,11 @@ def emit(units: Sequence[BoxDesc | ItemDesc], header: str, source: str) -> str:
             )
         )
     namespace = identifier(PurePath(header).stem)
+    if namespace in ctx.taken:
+        raise ValueError(
+            f"{header}: the C++ namespace {namespace} would have the name of a struct"
+            " of the header; give the header another name"
+        )
     guard = f"SHAREDBOX_GENERATED_{namespace.upper()}_H"
     return "\n\n".join(
         [

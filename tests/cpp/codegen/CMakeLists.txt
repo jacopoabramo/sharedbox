@@ -21,3 +21,8 @@ add_executable(roundtrip roundtrip.cpp)
 target_include_directories(roundtrip PRIVATE ${GENERATED_DIR})
 target_link_libraries(roundtrip PRIVATE sharedbox::headers)
 set_target_properties(roundtrip PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+
+add_library(wrong_type OBJECT EXCLUDE_FROM_ALL wrong_type.cpp)
+target_include_directories(wrong_type PRIVATE ${GENERATED_DIR})
+target_link_libraries(wrong_type PRIVATE sharedbox::headers)
+set_target_properties(wrong_type PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)

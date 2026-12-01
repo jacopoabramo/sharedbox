@@ -1,7 +1,9 @@
-// Usage: roundtrip expect|fill|stream <type> <name>. Exit status 0 when every value matches, 1 on the first
-// that differs, 2 when the box or stream cannot be opened, read or written, 3 when check refuses it.
+// Usage: roundtrip expect|fill|corrupt|stream <type> <name>. Exit status 0 when every value matches, 1 on the
+// first that differs, 2 when the box or stream cannot be opened, read or written, 3 when check refuses it.
+// corrupt writes a scalars whose bool holds 2 and prints what validate returns for it.
 #include <cstdio>
 #include <string_view>
+#include <type_traits>
 
 #include "codegen_types.h"
 
@@ -93,6 +95,15 @@ static int run(std::string_view mode, sharedbox::handle &box, int (*validate)(co
         T value{};
         fill(value);
         return types::write(box, value) ? 0 : 2;
+    }
+    if constexpr (std::is_same_v<T, scalars>) {
+        if (mode == "corrupt") {
+            T value{};
+            fill(value);
+            value.flag = 2;
+            std::printf("%d\n", validate(&value));
+            return types::write(box, value) ? 0 : 2;
+        }
     }
     const sharedbox::result<T> value = types::read<T>(box);
     if (!value)

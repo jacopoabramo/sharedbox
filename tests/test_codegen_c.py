@@ -97,6 +97,19 @@ def test_names_are_cleaned() -> None:
     assert re.search(r"double _1;.*größe", text)
 
 
+def test_a_header_named_after_its_struct_is_refused() -> None:
+    """Refuse a header whose C++ namespace would take the name of one of its structs."""
+    with pytest.raises(ValueError, match=r"point\.h: the C\+\+ namespace point"):
+        emit([describe(Point, "Point")], "point.h", "codegen_types")
+
+
+def test_check_of_a_type_the_header_lacks_fails_to_compile(tmp_path: Path) -> None:
+    """Fail to compile check<int>, which the header does not define."""
+    result = build(corpus(), tmp_path, "wrong_type")
+    assert result.returncode != 0
+    assert "delete" in result.stdout + result.stderr
+
+
 def test_an_unknown_kind_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     """Refuse a kind no emitter covers, naming the type and the field."""
     monkeypatch.delitem(EMITTERS, "int")
