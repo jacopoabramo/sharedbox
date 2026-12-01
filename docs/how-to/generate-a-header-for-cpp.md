@@ -337,8 +337,10 @@ class with any other boundary, such as `enum.IntFlag`, reads them without
 refusing them. An optional or a union gets a struct of its own that holds a
 `present` byte or a `tag`, then the value: `data` in an optional, and in a
 union one member per Python type, named after that type, with a tag
-constant for each. In C++, the optional's `value()` and the union's
-`as_<type>()` return a pointer to the value, or `nullptr` when the presence
+constant for each. A union member that takes two C members, such as a `str`,
+is a struct of its own holding `data_len` and `data`, so a `str` member
+reads as `<field>.str.data_len` and `<field>.str.data`. In C++, the
+optional's `value()` and the union's `as_<type>()` return a pointer to the value, or `nullptr` when the presence
 byte or the tag selects something else.
 
 For any other kind, such as a list or a `Decimal`, the generator stops with

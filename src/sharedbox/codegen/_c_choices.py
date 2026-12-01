@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from ._c import Context
-    from ._describe import TypeDesc
+    from ._describe import MemberDesc, TypeDesc
 
 
 class Positions:
@@ -73,7 +73,8 @@ class Choice:
 
     In C++ the struct has `value()` for an optional and `as_<member>()` for each union member,
     each returning a pointer to the value, or `nullptr` when the presence byte or the tag does
-    not select it.
+    not select it. A union member that takes several C members, such as a str's length and
+    characters, sits in a named struct whose members are named after `data`.
     """
 
     def declare(self, t: TypeDesc, name: str, ctx: Context) -> list[str]:
@@ -86,7 +87,8 @@ class Choice:
         for i, (name, m) in enumerate(
             zip(member_names(t, ctx), t.members, strict=True)
         ):
-            if conditions := ctx.emitter(m.type).invalid(m.type, f"{expr}.{name}", ctx):
+            inner = f"{expr}.{name}.data" if wrapped(t, m, ctx) else f"{expr}.{name}"
+            if conditions := ctx.emitter(m.type).invalid(m.type, inner, ctx):
                 found.append(
                     f"({expr}.{head} == {selector(t, i)} && ({' || '.join(conditions)}))"
                 )
@@ -136,10 +138,12 @@ def choice_struct(t: TypeDesc, hint: str, ctx: Context) -> str:
         note = f"offset {m.offset}" + (
             f", {m.type.label}" if union and m.type.label else ""
         )
-        if union and len(declared) > 1:
+        if wrapped(t, m, ctx):
             body.append(f"{indent}struct {{ /* {note} */")
-            body.extend(f"{indent}    {line}" for line in declared)
-            body.append(f"{indent}}};")
+            inner = ctx.emitter(m.type).declare(m.type, "data", ctx)
+            body.extend(f"{indent}    {line}" for line in inner)
+            body.append(f"{indent}}} {name};")
+            declared = [f"{name};"]
         else:
             body.append(f"{indent}{declared[0]} /* {note} */")
             body.extend(f"{indent}{line}" for line in declared[1:])
@@ -163,6 +167,13 @@ def choice_struct(t: TypeDesc, hint: str, ctx: Context) -> str:
     ctx.asserts.append(f"SHAREDBOX_LAYOUT_ASSERT(sizeof(struct {cname}) == {t.size});")
     ctx.scope = outer
     return cname
+
+
+def wrapped(t: TypeDesc, m: MemberDesc, ctx: Context) -> bool:
+    """Whether union member `m` takes several C members, so it sits in a named struct of its own."""
+    return (
+        t.kind == "union" and len(ctx.emitter(m.type).declare(m.type, "data", ctx)) > 1
+    )
 
 
 def head_of(t: TypeDesc) -> str:

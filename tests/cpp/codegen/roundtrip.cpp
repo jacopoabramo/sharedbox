@@ -196,7 +196,7 @@ static int expect_choices(const choices &v) {
     EXPECT(v.pick.tail == -5);
     EXPECT(v.after == 9);
     EXPECT(v.word.as_str() != nullptr && v.word.as_int8() == nullptr);
-    EXPECT(std::string_view(v.word.str, v.word.str_len) == "hey");
+    EXPECT(std::string_view(v.word.as_str()->data, v.word.as_str()->data_len) == "hey");
     EXPECT(v.byte.as_int8() != nullptr && *v.byte.as_int8() == -7 && v.byte.as_str() == nullptr);
     EXPECT(v.perms == (CHOICES_PERMS_READ | CHOICES_PERMS_WRITE | 8));
     return 0;
@@ -220,8 +220,8 @@ static void fill_choices(choices &v) {
     v.pick.tail = -5;
     v.after = 9;
     v.word.tag = CHOICES_WORD_STR;
-    v.word.str_len = 3;
-    std::memcpy(v.word.str, "hey", 3);
+    v.word.str.data_len = 3;
+    std::memcpy(v.word.str.data, "hey", 3);
     v.byte.tag = CHOICES_BYTE_INT8;
     v.byte.int8 = -7;
     v.perms = CHOICES_PERMS_READ | CHOICES_PERMS_WRITE | 8;
@@ -246,6 +246,8 @@ static void corrupt_choices(choices &v, std::string_view field) {
         v.other.Color = 3;
     else if (field == "pick")
         v.pick.color.data = 3;
+    else if (field == "word")
+        v.word.str.data_len = 6;
 }
 
 template <class T>

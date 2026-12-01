@@ -214,6 +214,7 @@ def test_python_refuses_a_bool_cpp_wrote_as_2(program: Path, unique_name: str) -
         ("shape", 6),
         ("other", 7),
         ("pick", 8),
+        ("word", 10),
     ],
 )
 def test_python_refuses_a_choice_cpp_broke(
