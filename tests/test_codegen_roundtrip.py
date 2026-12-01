@@ -4,12 +4,25 @@ import os
 import queue
 import subprocess
 from concurrent.futures import wait
+from datetime import UTC, date, datetime, time, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import numpy as np
 import pytest
-from codegen_types import Cleaned, Grid, Nested, Pair, Point, Scalars
+from codegen_types import (
+    Cleaned,
+    Encoded,
+    Grid,
+    Labelled,
+    Nested,
+    Pair,
+    Point,
+    Scalars,
+    Tagged,
+)
 from test_codegen_c import build, corpus
 
 from sharedbox import SharedBox, SharedStream
@@ -42,6 +55,19 @@ EXPECTED: dict[type[SharedBox], dict[str, Any]] = {
         "point": Point(1.25, np.int16(-3)),
         "tagged": (np.int8(-4), Point(2.5, np.int16(9))),
     },
+    Encoded: {
+        "label": "abc",
+        "small": np.int8(-8),
+        "medium": np.int16(-1600),
+        "blob": b"\x00\xff",
+        "price": Decimal("-12.50"),
+        "day": date(2024, 2, 29),
+        "clock": time(13, 45, 30, 250000, fold=1),
+        "moment": datetime(2026, 12, 1, 8, 30, tzinfo=timezone(timedelta(hours=-5))),
+        "span": timedelta(days=-1, seconds=5, microseconds=7),
+        "ident": UUID("12345678-1234-5678-1234-567812345678"),
+        "tagged": Labelled("xyz", np.int8(-2), np.int16(300)),
+    },
 }
 """The values roundtrip.cpp compares with and writes, each different from the one in INITIAL."""
 
@@ -71,6 +97,19 @@ INITIAL: dict[type[SharedBox], dict[str, Any]] = {
     Nested: {
         "point": Point(0.5, np.int16(1)),
         "tagged": (np.int8(1), Point(0.5, np.int16(1))),
+    },
+    Encoded: {
+        "label": "z",
+        "small": np.int8(1),
+        "medium": np.int16(1),
+        "blob": b"",
+        "price": Decimal(1),
+        "day": date(2000, 1, 1),
+        "clock": time(1, tzinfo=UTC),
+        "moment": datetime(2000, 1, 1, tzinfo=UTC),
+        "span": timedelta(1),
+        "ident": UUID(int=1),
+        "tagged": Labelled("", np.int8(1), np.int16(1)),
     },
 }
 
@@ -157,7 +196,13 @@ def test_check_refuses_another_layout(program: Path, unique_name: str) -> None:
 
 @pytest.mark.parametrize(
     ("item", "type_name"),
-    [(Point, "point"), (Pair, "pair"), (Cleaned, "cleaned")],
+    [
+        (Point, "point"),
+        (Pair, "pair"),
+        (Cleaned, "cleaned"),
+        (Labelled, "labelled"),
+        (Tagged, "tagged"),
+    ],
 )
 def test_check_accepts_a_stream_of_the_item(
     program: Path, unique_name: str, item: object, type_name: str
@@ -195,3 +240,42 @@ def test_update_that_throws_leaves_the_record_and_releases_the_lock(
         result = run(program, "update-throws", "scalars", unique_name)
         assert result.returncode == 0, result.stdout
         assert plain(box.snapshot()) == plain(EXPECTED[Scalars])
+
+
+@pytest.mark.parametrize(
+    ("rule", "field"),
+    [
+        ("record_len", "tagged"),
+        ("date_low", "day"),
+        ("date_high", "day"),
+        ("time_day", "clock"),
+        ("time_flags", "clock"),
+        ("time_naive_offset", "clock"),
+        ("time_offset", "clock"),
+        ("datetime_flags", "moment"),
+        ("datetime_range", "moment"),
+        ("timedelta_days", "span"),
+        ("timedelta_seconds", "span"),
+        ("timedelta_micros", "span"),
+    ],
+)
+def test_validate_and_python_refuse_what_cpp_broke(
+    program: Path, unique_name: str, rule: str, field: str
+) -> None:
+    """Name the broken field in validate and refuse to read it in Python, for each rule."""
+    index = Encoded.__layout__.by_name[field].index + 1
+    with Encoded.create(unique_name, **EXPECTED[Encoded]) as box:
+        result = run(program, f"break:{rule}", "encoded", unique_name)
+        assert (result.returncode, result.stdout.strip()) == (0, str(index))
+        with pytest.raises(ValueError, match=rf"Encoded\.{field}\b"):
+            getattr(box, field)
+
+
+def test_write_refuses_a_str_longer_than_its_capacity(
+    program: Path, unique_name: str
+) -> None:
+    """Refuse in C++ write a str field whose length is above its capacity, leaving the box as it was."""
+    with Encoded.create(unique_name, **INITIAL[Encoded]) as box:
+        result = run(program, "break:label_len", "encoded", unique_name)
+        assert (result.returncode, result.stdout.strip()) == (2, "1")
+        assert plain(box.snapshot()) == plain(INITIAL[Encoded])

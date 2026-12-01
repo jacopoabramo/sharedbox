@@ -299,9 +299,22 @@ Copy a field with `sbx_read` and `sbx_write` from
 
 The header covers fields and items of fixed size: `bool`, `int`, `float`,
 `complex`, the `numpy` numbers and `datetime64`, records, tuples and arrays
-of a fixed shape, and records and tuples nested in each other. For any other
-kind, such as a `str` or a list, the generator stops with a message naming
-the type and the field.
+of a fixed shape, and records and tuples nested in each other.
+
+It also covers `str`, `bytes` and `Decimal`. Each becomes two members: a
+`uint32_t` named `<member>_len` that holds the length in bytes, then a
+`char` array as long as the capacity, of which only the first `_len` bytes
+are in use. In C++, a function named after the member returns a
+`std::string_view` over those bytes, cut at the capacity if `_len` is
+larger, and `write` refuses a field whose length is above its capacity.
+`date`, `time`, `datetime`, `timedelta` and `UUID` members hold the bytes
+the [segment layout](../reference/segment-layout.md) gives them, and
+`SBX_TIME_NAIVE` and `SBX_TIME_FOLD` name the bits of a time's `flags`.
+`<type>_validate` checks each length against its capacity and each date,
+time and duration against the range Python accepts.
+
+For any other kind, such as a list, the generator stops with a message
+naming the type and the field.
 
 ## Next steps
 

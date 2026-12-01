@@ -9,7 +9,18 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from codegen_types import Cleaned, Grid, Nested, Pair, Point, Scalars, Waves
+from codegen_types import (
+    Cleaned,
+    Encoded,
+    Grid,
+    Labelled,
+    Nested,
+    Pair,
+    Point,
+    Scalars,
+    Tagged,
+    Waves,
+)
 
 import sharedbox
 from sharedbox import SharedBox
@@ -40,6 +51,9 @@ def corpus() -> str:
             (Pair, "Pair"),
             (Cleaned, "Cleaned"),
             (Waves, "Waves"),
+            (Encoded, "Encoded"),
+            (Labelled, "Labelled"),
+            (Tagged, "Tagged"),
         ]
     ]
     return emit(units, HEADER, "codegen_types")
@@ -181,6 +195,17 @@ def test_two_headers_with_one_struct_name_link_in_one_program(
                 0,
                 ["42", "1", "2", "3"],
             ), target
+
+
+def test_two_names_for_one_tuple_type_compile_as_cpp(tmp_path: Path) -> None:
+    """Compile as C++ a header that names one tuple type with a str member twice."""
+    text = emit(
+        [describe(Tagged, "Tagged"), describe(Tagged, "Alias")],
+        HEADER,
+        "codegen_types",
+    )
+    result = build(text, tmp_path, "header_cpp")
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_a_header_named_after_its_struct_is_refused() -> None:

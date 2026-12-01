@@ -1,11 +1,14 @@
 """Box classes and stream item types the header generator's tests describe and emit."""
 
 from dataclasses import dataclass, make_dataclass
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal
 from typing import Annotated
+from uuid import UUID
 
 import numpy as np
 
-from sharedbox import DType, Shape, SharedBox, field
+from sharedbox import Capacity, DType, Shape, SharedBox, field
 
 
 class Scalars(SharedBox):
@@ -58,3 +61,29 @@ class Waves(SharedBox):
 
     small: Annotated[np.ndarray, Shape((2,)), DType("complex64")]
     large: Annotated[np.ndarray, Shape((2,)), DType("complex128")]
+
+
+@dataclass(frozen=True)
+class Labelled:
+    name: Annotated[str, Capacity(5)]
+    a: np.int8
+    b: np.int16
+
+
+Tagged = tuple[Annotated[str, Capacity(5)], np.int8, np.int16]
+
+
+class Encoded(SharedBox):
+    """One field of each encoded scalar kind."""
+
+    label: Annotated[str, Capacity(5)]
+    small: np.int8
+    medium: np.int16
+    blob: Annotated[bytes, Capacity(3)]
+    price: Annotated[Decimal, Capacity(10)]
+    day: date
+    clock: time
+    moment: datetime
+    span: timedelta
+    ident: UUID
+    tagged: Labelled

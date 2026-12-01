@@ -8,6 +8,7 @@ from pathlib import PurePath
 from typing import Protocol
 
 from .._arrays import DLPACK
+from . import _c_encoded as encoded
 from . import _c_scalars as scalars
 from ._describe import BoxDesc, ItemDesc, MemberDesc, TypeDesc
 
@@ -128,6 +129,9 @@ GLOBALS = frozenset(
 )
 """Names the C++ part of a header uses at global scope, which its namespace must not be."""
 
+PREFIXED = frozenset(["str", "bytes", "decimal"])
+"""Kinds stored as a 4-byte length before their bytes, which a write of the field passes without it."""
+
 ASSERT = """\
 #ifndef SHAREDBOX_LAYOUT_ASSERT
 #ifdef __cplusplus
@@ -195,6 +199,14 @@ EMITTERS: dict[str, KindEmitter] = {
     "record": scalars.COMPOUND,
     "tuple": scalars.COMPOUND,
     "array": scalars.ARRAY,
+    "str": encoded.TEXT,
+    "bytes": encoded.TEXT,
+    "decimal": encoded.TEXT,
+    "date": encoded.DATE,
+    "time": encoded.TIME,
+    "datetime": encoded.DATETIME,
+    "timedelta": encoded.TIMEDELTA,
+    "uuid": encoded.UUID,
 }
 
 
@@ -405,7 +417,7 @@ def emit(units: Sequence[BoxDesc | ItemDesc], header: str, source: str) -> str:
                 f"the C++ function record_values of struct {cname}",
                 f"{unit.name}'s generated record_values",
             )
-            cpp.extend(box_functions(unit, cname, prefix))
+            cpp.extend(box_functions(unit, cname, prefix, ctx))
         else:
             cpp.extend(item_check(unit, cname, prefix))
         checks = []
@@ -516,8 +528,12 @@ def returns_none_of(conditions: Sequence[str]) -> str:
     return "    return !(" + " ||\n             ".join(conditions) + ");"
 
 
-def box_functions(unit: BoxDesc, cname: str, prefix: str) -> list[str]:
-    """Return the C++ `check`, `read`, `record_values` and `write` of the box `unit`, whose struct is `cname`."""
+def box_functions(unit: BoxDesc, cname: str, prefix: str, ctx: Context) -> list[str]:
+    """Return the C++ `check`, `read`, `record_values` and `write` of the box `unit`, whose struct is `cname`.
+
+    `record_values` passes a `str`, `bytes` or `decimal` field as the bytes in use, without the
+    length before them, and `write` refuses one whose length is above its capacity.
+    """
     struct = f"struct {cname}"
     conditions = [
         f"box.schema_hash() != {prefix}_SCHEMA_HASH",
@@ -527,10 +543,23 @@ def box_functions(unit: BoxDesc, cname: str, prefix: str) -> list[str]:
     for i, m in enumerate(unit.fields):
         conditions.append(f"box.field({i}).offset != {m.offset}")
         conditions.extend(mismatches(m.type, f"box.field_type({i})"))
-    values = [
-        f"        {{{i}, bytes.subspan({m.offset}, {m.type.size})}},"
-        for i, m in enumerate(unit.fields)
-    ]
+    values = []
+    lengths = []
+    for i, m in enumerate(unit.fields):
+        if m.type.kind in PREFIXED:
+            length = f"value.{ctx.clean(m.name, i)}_len"
+            lengths.append(f"{length} > {m.type.capacity}")
+            values.append(f"        {{{i}, bytes.subspan({m.offset + 4}, {length})}},")
+        else:
+            values.append(f"        {{{i}, bytes.subspan({m.offset}, {m.type.size})}},")
+    refuse = (
+        [
+            f"    if ({' || '.join(lengths)})",
+            "        return sharedbox::unexpected(sharedbox::status::range);",
+        ]
+        if lengths
+        else []
+    )
     return [
         f"template <> inline bool check<{struct}>(const sharedbox::handle &box) {{",
         returns_none_of(conditions),
@@ -553,6 +582,7 @@ def box_functions(unit: BoxDesc, cname: str, prefix: str) -> list[str]:
         "}",
         f"inline sharedbox::result<void> write(sharedbox::handle &box, const {struct} &value,",
         "                                     sharedbox::seconds lock_timeout = sharedbox::seconds(5.0)) {",
+        *refuse,
         "    return box.write(record_values(value), lock_timeout);",
         "}",
     ]

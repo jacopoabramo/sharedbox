@@ -1,9 +1,12 @@
-// Usage: roundtrip expect|fill|corrupt|update|update-throws|stream <type> <name>. Exit status 0 when every value
-// matches, 1 on the first that differs, 2 when the box or stream cannot be opened, read or written, 3 when check
-// refuses it. corrupt writes a scalars whose bool holds 2 and prints what validate returns for it. update adds 1
-// to a scalars' count and prints the count it returns; update-throws throws from the change, checks that count is
-// still 1 and then writes the values fill writes.
+// Usage: roundtrip expect|fill|corrupt|break:<rule>|update|update-throws|stream <type> <name>. Exit status 0 when
+// every value matches, 1 on the first that differs, 2 when the box or stream cannot be opened, read or written, 3
+// when check refuses it. corrupt writes a scalars whose bool holds 2 and prints what validate returns for it;
+// break:<rule> does the same for an encoded that breaks the rule named. update adds 1 to a scalars' count and
+// prints the count it returns; update-throws throws from the change, checks that count is still 1 and then writes
+// the values fill writes.
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <stdexcept>
 #include <string_view>
 #include <type_traits>
@@ -90,6 +93,85 @@ static void fill_nested(types::nested &v) {
     v.tagged._1.y = 9;
 }
 
+static int expect_encoded(const encoded &v) {
+    using namespace std::string_view_literals;
+    EXPECT(v.label_len == 3 && types::label(v) == "abc");
+    EXPECT(v.small == -8);
+    EXPECT(v.medium == -1600);
+    EXPECT(types::blob(v) == "\0\xff"sv);
+    EXPECT(types::price(v) == "-12.50");
+    EXPECT(v.day == 738945);
+    EXPECT(v.clock.micros == 49530250000 && v.clock.offset_minutes == 0 &&
+           v.clock.flags == (SBX_TIME_NAIVE | SBX_TIME_FOLD));
+    EXPECT(v.moment.micros == 1796131800000000 && v.moment.offset_minutes == -300 && v.moment.flags == 0);
+    EXPECT(v.span.days == -1 && v.span.seconds == 5 && v.span.microseconds == 7);
+    for (int i = 0; i < 16; ++i)
+        EXPECT(v.ident[i] == (0x12345678u >> (24 - 8 * (i % 4)) & 0xff));
+    EXPECT(types::tagged_name(v) == "xyz" && v.tagged.a == -2 && v.tagged.b == 300);
+    encoded longer = v;
+    longer.label_len = 99;
+    EXPECT(types::label(longer).size() == ENCODED_LABEL_CAPACITY);
+    return 0;
+}
+
+static void fill_encoded(encoded &v) {
+    v.label_len = 3;
+    std::memcpy(v.label, "abc", 3);
+    v.small = -8;
+    v.medium = -1600;
+    v.blob_len = 2;
+    std::memcpy(v.blob, "\0\xff", 2);
+    v.price_len = 6;
+    std::memcpy(v.price, "-12.50", 6);
+    v.day = 738945;
+    v.clock.micros = 49530250000;
+    v.clock.flags = SBX_TIME_NAIVE | SBX_TIME_FOLD;
+    v.moment.micros = 1796131800000000;
+    v.moment.offset_minutes = -300;
+    v.span.days = -1;
+    v.span.seconds = 5;
+    v.span.microseconds = 7;
+    for (int i = 0; i < 16; ++i)
+        v.ident[i] = static_cast<std::uint8_t>(0x12345678u >> (24 - 8 * (i % 4)));
+    v.tagged.name_len = 3;
+    std::memcpy(v.tagged.name, "xyz", 3);
+    v.tagged.a = -2;
+    v.tagged.b = 300;
+}
+
+static bool break_encoded(encoded &v, std::string_view rule) {
+    if (rule == "label_len")
+        v.label_len = ENCODED_LABEL_CAPACITY + 1;
+    else if (rule == "record_len")
+        v.tagged.name_len = ENCODED_TAGGED_NAME_CAPACITY + 1;
+    else if (rule == "date_low")
+        v.day = 0;
+    else if (rule == "date_high")
+        v.day = 3652060;
+    else if (rule == "time_day")
+        v.clock.micros = 86400000000;
+    else if (rule == "time_flags")
+        v.clock.flags = 4 | SBX_TIME_NAIVE;
+    else if (rule == "time_naive_offset")
+        v.clock.offset_minutes = 60;
+    else if (rule == "time_offset") {
+        v.clock.flags = 0;
+        v.clock.offset_minutes = 1440;
+    } else if (rule == "datetime_flags")
+        v.moment.flags = 8;
+    else if (rule == "datetime_range")
+        v.moment.micros = INT64_MAX;
+    else if (rule == "timedelta_days")
+        v.span.days = 1000000000;
+    else if (rule == "timedelta_seconds")
+        v.span.seconds = 86400;
+    else if (rule == "timedelta_micros")
+        v.span.microseconds = -1;
+    else
+        return false;
+    return true;
+}
+
 template <class T>
 static int run(std::string_view mode, sharedbox::handle &box, int (*validate)(const T *), int (*expect)(const T &),
                void (*fill)(T &)) {
@@ -137,6 +219,16 @@ static int run(std::string_view mode, sharedbox::handle &box, int (*validate)(co
             return types::write(box, value) ? 0 : 2;
         }
     }
+    if constexpr (std::is_same_v<T, encoded>) {
+        if (mode.starts_with("break:")) {
+            T value{};
+            fill(value);
+            if (!break_encoded(value, mode.substr(6)))
+                return 2;
+            std::printf("%d\n", validate(&value));
+            return types::write(box, value) ? 0 : 2;
+        }
+    }
     const sharedbox::result<T> value = types::read<T>(box);
     if (!value)
         return 2;
@@ -148,9 +240,11 @@ static int check_stream(std::string_view type, const char *name) {
     sharedbox::result<sharedbox::stream> stream = sharedbox::stream::open(name, sharedbox::seconds(5.0));
     if (!stream)
         return 2;
-    const bool same = type == "point"  ? types::check<types::point>(*stream)
-                      : type == "pair" ? types::check<types::pair>(*stream)
-                                       : types::check<types::cleaned>(*stream);
+    const bool same = type == "point"      ? types::check<types::point>(*stream)
+                      : type == "pair"     ? types::check<types::pair>(*stream)
+                      : type == "labelled" ? types::check<types::labelled>(*stream)
+                      : type == "tagged"   ? types::check<types::tagged>(*stream)
+                                           : types::check<types::cleaned>(*stream);
     std::puts(same ? "check passed" : "check refused");
     return same ? 0 : 3;
 }
@@ -169,5 +263,7 @@ int main(int argc, char **argv) {
         return run<types::scalars>(mode, *box, types::scalars_validate, expect_scalars, fill_scalars);
     if (type == "grid")
         return run<types::grid>(mode, *box, types::grid_validate, expect_grid, fill_grid);
+    if (type == "encoded")
+        return run<types::encoded>(mode, *box, types::encoded_validate, expect_encoded, fill_encoded);
     return run<types::nested>(mode, *box, types::nested_validate, expect_nested, fill_nested);
 }
