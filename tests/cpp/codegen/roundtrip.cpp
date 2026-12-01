@@ -240,7 +240,7 @@ static void corrupt_choices(choices &v, std::string_view field) {
 
 template <class T>
 static int run(std::string_view mode, sharedbox::handle &box, int (*validate)(const T *), int (*expect)(const T &),
-               void (*fill)(T &), void (*corrupt)(T &, std::string_view), std::string_view field = {}) {
+               void (*fill)(T &), void (*corrupt)(T &, std::string_view) = nullptr, std::string_view field = {}) {
     if (!types::check<T>(box)) {
         std::puts("check refused");
         return 3;
@@ -347,12 +347,12 @@ int main(int argc, char **argv) {
         return run<types::scalars>(mode, *box, types::scalars_validate, expect_scalars, fill_scalars,
                                    corrupt_scalars);
     if (type == "grid")
-        return run<types::grid>(mode, *box, types::grid_validate, expect_grid, fill_grid, nullptr);
+        return run<types::grid>(mode, *box, types::grid_validate, expect_grid, fill_grid);
     if (type == "encoded")
         return run<types::encoded>(mode, *box, types::encoded_validate, expect_encoded, fill_encoded,
                                    corrupt_encoded, argc == 5 ? argv[4] : "");
     if (type == "choices")
         return run<types::choices>(mode, *box, types::choices_validate, expect_choices, fill_choices,
                                    corrupt_choices, argc == 5 ? argv[4] : "");
-    return run<types::nested>(mode, *box, types::nested_validate, expect_nested, fill_nested, nullptr);
+    return run<types::nested>(mode, *box, types::nested_validate, expect_nested, fill_nested);
 }
