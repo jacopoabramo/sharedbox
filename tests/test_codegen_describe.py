@@ -1,5 +1,5 @@
 import pytest
-from codegen_types import Grid, Nested, Pair, Point, Scalars
+from codegen_types import Choices, Color, Grid, Nested, Pair, Point, Scalars
 
 from sharedbox import SharedBox, get_schema_hash
 from sharedbox._stream import item_of
@@ -19,7 +19,7 @@ def same_layout(desc: TypeDesc, spec: TypeSpec) -> None:
         same_layout(member.type, inner.type)
 
 
-@pytest.mark.parametrize("cls", [Scalars, Grid, Nested])
+@pytest.mark.parametrize("cls", [Scalars, Grid, Nested, Choices])
 def test_a_box_description_has_the_layout_offsets(cls: type[SharedBox]) -> None:
     """Take every field's offset, the record size and the hash from the class's layout."""
     desc = describe(cls, cls.__name__)
@@ -73,3 +73,13 @@ def test_describe_refuses_what_is_neither() -> None:
         describe(object(), "x")
     with pytest.raises(TypeError, match="SharedBox"):
         describe(SharedBox, "SharedBox")
+
+
+def test_choice_descriptions_carry_names_bits_and_values() -> None:
+    """Give an enum its member names, a flag its stored bits and a literal its values."""
+    desc = describe(Choices, "Choices")
+    assert isinstance(desc, BoxDesc)
+    extra = {f.name: dict(f.type.extra) for f in desc.fields}
+    assert extra["color"] == {"names": ("RED", "GREEN", "BLUE")}
+    assert extra["access"] == {"bits": (("READ", 1), ("WRITE", 4))}
+    assert extra["mode"] == {"values": ("fast", 3, None, True, b"x", Color.RED)}

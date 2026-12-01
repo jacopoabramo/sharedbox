@@ -1,11 +1,11 @@
-// Usage: roundtrip expect|fill|corrupt|break:<rule>|update|update-throws|update-length|stream <type> <name>. Exit
+// Usage: roundtrip expect|fill|corrupt|update|update-throws|update-length|stream <type> <name> [<field>]. Exit
 // status 0 when every value matches, 1 on the first that differs, 2 when the box or stream cannot be opened, read
-// or written, 3 when check refuses it. corrupt writes a scalars whose bool holds 2 and prints what validate
-// returns for it; break:<rule> does the same for an encoded that breaks the rule named. update adds 1 to a
-// scalars' count and prints the count it returns; update-throws throws from the change, checks that count is still
-// 1 and then writes the values fill writes. update-length makes an encoded update set the length of its str, then
-// of its bytes, above the capacity, checks that each returns status::range and stores nothing, and then writes the
-// values fill writes.
+// or written, 3 when check refuses it. corrupt writes a scalars whose bool holds 2, a choices whose <field> breaks
+// a rule, or an encoded that breaks the rule named <field>, and prints what validate returns for it. update adds 1
+// to a scalars' count and prints the count it returns; update-throws throws from the change, checks that count is
+// still 1 and then writes the values fill writes. update-length makes an encoded update set the length of its str,
+// then of its bytes, above the capacity, checks that each returns status::range and stores nothing, and then
+// writes the values fill writes.
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -138,7 +138,7 @@ static void fill_encoded(types::encoded &v) {
     v.tagged.b = 300;
 }
 
-static bool break_encoded(types::encoded &v, std::string_view rule) {
+static void corrupt_encoded(types::encoded &v, std::string_view rule) {
     if (rule == "label_len")
         v.label_len = ENCODED_LABEL_CAPACITY + 1;
     else if (rule == "label_utf8") {
@@ -179,14 +179,68 @@ static bool break_encoded(types::encoded &v, std::string_view rule) {
         v.span.seconds = 86400;
     else if (rule == "timedelta_micros")
         v.span.microseconds = -1;
-    else
-        return false;
-    return true;
+}
+
+static int expect_choices(const choices &v) {
+    EXPECT(v.color == CHOICES_COLOR_BLUE);
+    EXPECT(v.access == (CHOICES_ACCESS_READ | CHOICES_ACCESS_WRITE));
+    EXPECT(v.mode == CHOICES_MODE__4);
+    EXPECT(v.maybe.value() != nullptr && v.maybe.value()->x == 1.5 && v.maybe.value()->y == -2);
+    EXPECT(v.samples.present == 0 && v.samples.value() == nullptr);
+    EXPECT(v.shape.tag == CHOICES_SHAPE_POINT && v.shape.as_Point() != nullptr);
+    EXPECT(v.shape.as_Point()->x == 2.5 && v.shape.as_Point()->y == 3);
+    EXPECT(v.shape.as_Color() == nullptr && v.shape.as_int8() == nullptr);
+    EXPECT(v.other.as_Color() != nullptr && *v.other.as_Color() == CHOICES_OTHER_COLOR_GREEN);
+    EXPECT(v.other.as_Point() == nullptr && v.other.as_int8() == nullptr);
+    EXPECT(v.pick.color.value() != nullptr && v.pick.color.data == CHOICES_PICK_COLOR_RED);
+    EXPECT(v.pick.tail == -5);
+    EXPECT(v.after == 9);
+    return 0;
+}
+
+static void fill_choices(choices &v) {
+    v.color = CHOICES_COLOR_BLUE;
+    v.access = CHOICES_ACCESS_READ | CHOICES_ACCESS_WRITE;
+    v.mode = CHOICES_MODE__4;
+    v.maybe.present = 1;
+    v.maybe.data.x = 1.5;
+    v.maybe.data.y = -2;
+    v.samples.present = 0;
+    v.shape.tag = CHOICES_SHAPE_POINT;
+    v.shape.Point.x = 2.5;
+    v.shape.Point.y = 3;
+    v.other.tag = CHOICES_OTHER_COLOR;
+    v.other.Color = CHOICES_OTHER_COLOR_GREEN;
+    v.pick.color.present = 1;
+    v.pick.color.data = CHOICES_PICK_COLOR_RED;
+    v.pick.tail = -5;
+    v.after = 9;
+}
+
+static void corrupt_scalars(scalars &v, std::string_view) { v.flag = 2; }
+
+static void corrupt_choices(choices &v, std::string_view field) {
+    if (field == "color")
+        v.color = 3;
+    else if (field == "access")
+        v.access = 2;
+    else if (field == "mode")
+        v.mode = 6;
+    else if (field == "maybe")
+        v.maybe.present = 2;
+    else if (field == "samples")
+        v.samples.present = 2;
+    else if (field == "shape")
+        v.shape.tag = 3;
+    else if (field == "other")
+        v.other.Color = 3;
+    else if (field == "pick")
+        v.pick.color.data = 3;
 }
 
 template <class T>
 static int run(std::string_view mode, sharedbox::handle &box, int (*validate)(const T *), int (*expect)(const T &),
-               void (*fill)(T &)) {
+               void (*fill)(T &), void (*corrupt)(T &, std::string_view), std::string_view field = {}) {
     if (!types::check<T>(box)) {
         std::puts("check refused");
         return 3;
@@ -196,14 +250,16 @@ static int run(std::string_view mode, sharedbox::handle &box, int (*validate)(co
         fill(value);
         return types::write(box, value) ? 0 : 2;
     }
+    if (mode == "corrupt") {
+        if (corrupt == nullptr)
+            return 2;
+        T value{};
+        fill(value);
+        corrupt(value, field);
+        std::printf("%d\n", validate(&value));
+        return types::write(box, value) ? 0 : 2;
+    }
     if constexpr (std::is_same_v<T, types::scalars>) {
-        if (mode == "corrupt") {
-            T value{};
-            fill(value);
-            value.flag.byte = 2;
-            std::printf("%d\n", validate(&value));
-            return types::write(box, value) ? 0 : 2;
-        }
         if (mode == "update") {
             const sharedbox::result<T> updated = types::update<T>(box, [](T &v) { v.count += 1; });
             if (!updated)
@@ -232,14 +288,6 @@ static int run(std::string_view mode, sharedbox::handle &box, int (*validate)(co
         }
     }
     if constexpr (std::is_same_v<T, types::encoded>) {
-        if (mode.starts_with("break:")) {
-            T value{};
-            fill(value);
-            if (!break_encoded(value, mode.substr(6)))
-                return 2;
-            std::printf("%d\n", validate(&value));
-            return types::write(box, value) ? 0 : 2;
-        }
         if (mode == "update-length") {
             T oversized{};
             fill(oversized);
@@ -278,13 +326,15 @@ static int check_stream(std::string_view type, const char *name) {
                       : type == "pair"     ? types::check<types::pair>(*stream)
                       : type == "labelled" ? types::check<types::labelled>(*stream)
                       : type == "tagged"   ? types::check<types::tagged>(*stream)
+                      : type == "pick"     ? types::check<types::pick>(*stream)
+                      : type == "either"   ? types::check<types::either>(*stream)
                                            : types::check<types::cleaned>(*stream);
     std::puts(same ? "check passed" : "check refused");
     return same ? 0 : 3;
 }
 
 int main(int argc, char **argv) {
-    if (argc != 4)
+    if (argc != 4 && argc != 5)
         return 2;
     const std::string_view mode = argv[1];
     const std::string_view type = argv[2];
@@ -294,10 +344,15 @@ int main(int argc, char **argv) {
     if (!box)
         return 2;
     if (type == "scalars")
-        return run<types::scalars>(mode, *box, types::scalars_validate, expect_scalars, fill_scalars);
+        return run<types::scalars>(mode, *box, types::scalars_validate, expect_scalars, fill_scalars,
+                                   corrupt_scalars);
     if (type == "grid")
-        return run<types::grid>(mode, *box, types::grid_validate, expect_grid, fill_grid);
+        return run<types::grid>(mode, *box, types::grid_validate, expect_grid, fill_grid, nullptr);
     if (type == "encoded")
-        return run<types::encoded>(mode, *box, types::encoded_validate, expect_encoded, fill_encoded);
-    return run<types::nested>(mode, *box, types::nested_validate, expect_nested, fill_nested);
+        return run<types::encoded>(mode, *box, types::encoded_validate, expect_encoded, fill_encoded,
+                                   corrupt_encoded, argc == 5 ? argv[4] : "");
+    if (type == "choices")
+        return run<types::choices>(mode, *box, types::choices_validate, expect_choices, fill_choices,
+                                   corrupt_choices, argc == 5 ? argv[4] : "");
+    return run<types::nested>(mode, *box, types::nested_validate, expect_nested, fill_nested, nullptr);
 }

@@ -148,10 +148,17 @@ def type_desc(spec: TypeSpec, classes: set[type]) -> TypeDesc:
         for i, m in enumerate(spec.members)
     )
     extra: dict[str, object] = {}
-    if spec.kind in ("array", "max_array"):
-        code, bits, _, ndim = struct.unpack_from("<BBHB3x", spec.after)
-        extra["dtype"] = DTYPES[code, bits]
-        extra["dims"] = struct.unpack_from(f"<{ndim}Q", spec.after, 8)
+    match spec.kind:
+        case "array" | "max_array":
+            code, bits, _, ndim = struct.unpack_from("<BBHB3x", spec.after)
+            extra["dtype"] = DTYPES[code, bits]
+            extra["dims"] = struct.unpack_from(f"<{ndim}Q", spec.after, 8)
+        case "enum":
+            extra["names"] = tuple(m.name for m in spec.info[1])
+        case "flag":
+            extra["bits"] = flag_bits(spec.after)
+        case "literal":
+            extra["values"] = spec.info[0]
     return TypeDesc(
         spec.kind,
         spec.code,
@@ -162,6 +169,19 @@ def type_desc(spec: TypeSpec, classes: set[type]) -> TypeDesc:
         MappingProxyType(extra),
         spec.exact.__name__ if spec.exact is not None else "",
     )
+
+
+def flag_bits(body: bytes) -> tuple[tuple[str, int], ...]:
+    """Return the name and stored bits of each member in a flag description's `body`."""
+    found = []
+    at = 0
+    while at < len(body):
+        (length,) = struct.unpack_from("<H", body, at)
+        name = body[at + 2 : at + 2 + length].decode()
+        (bits,) = struct.unpack_from("<Q", body, at + 2 + length)
+        found.append((name, bits))
+        at += 10 + length
+    return tuple(found)
 
 
 def qualified(obj: object) -> str:

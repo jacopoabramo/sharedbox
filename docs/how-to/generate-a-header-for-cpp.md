@@ -326,6 +326,18 @@ would otherwise go unnoticed. It is the function
 call on any bytes. It accepts strict UTF-8 only: no overlong forms, no
 surrogates, nothing above U+10FFFF and no sequence cut short by the end.
 
+It also covers enums, flags, `Literal` types, optionals and unions. An enum
+or a `Literal` is stored as the `uint16_t` position of its value, and the
+header defines a constant for each position, named after the enum member or
+the value, with each `Literal` value in a comment beside its constant. A
+flag is stored as its `uint64_t` bits, with a constant for the bits of each
+member. An optional or a union gets a struct of its own that holds a
+`present` byte or a `tag`, then the value: `data` in an optional, and in a
+union one member per Python type, named after that type, with a tag
+constant for each. In C++, the optional's `value()` and the union's
+`as_<type>()` return a pointer to the value, or `nullptr` when the presence
+byte or the tag selects something else.
+
 For any other kind, such as a list or a `Decimal`, the generator stops with
 a message naming the type and the field.
 

@@ -1,8 +1,9 @@
 """Box classes and stream item types the header generator's tests describe and emit."""
 
+import enum
 from dataclasses import dataclass, make_dataclass
 from datetime import date, datetime, time, timedelta
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 import numpy as np
@@ -85,3 +86,37 @@ class Encoded(SharedBox):
     span: timedelta
     ident: UUID
     tagged: Labelled
+
+
+class Color(enum.Enum):
+    RED = 10
+    GREEN = 20
+    BLUE = 30
+
+
+class Access(enum.Flag):
+    READ = 1
+    WRITE = 4
+
+
+@dataclass(frozen=True)
+class Pick:
+    color: Color | None
+    tail: np.int8
+
+
+Either = Point | np.int8
+
+
+class Choices(SharedBox):
+    """One field of each choice kind, and choices inside a record."""
+
+    color: Color
+    access: Access
+    mode: Literal["fast", 3, None, True, b"x", Color.RED]  # noqa: PYI061
+    maybe: Point | None
+    samples: Annotated[np.ndarray, Shape((3,)), DType("int8")] | None
+    shape: Point | Color | np.int8
+    other: Point | Color | np.int8
+    pick: Pick
+    after: np.int8

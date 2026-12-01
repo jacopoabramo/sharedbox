@@ -12,12 +12,17 @@ from uuid import UUID
 import numpy as np
 import pytest
 from codegen_types import (
+    Access,
+    Choices,
     Cleaned,
+    Color,
+    Either,
     Encoded,
     Grid,
     Labelled,
     Nested,
     Pair,
+    Pick,
     Point,
     Scalars,
     Tagged,
@@ -66,6 +71,17 @@ EXPECTED: dict[type[SharedBox], dict[str, Any]] = {
         "ident": UUID("12345678-1234-5678-1234-567812345678"),
         "tagged": Labelled("xyz", np.int8(-2), np.int16(300)),
     },
+    Choices: {
+        "color": Color.BLUE,
+        "access": Access.READ | Access.WRITE,
+        "mode": b"x",
+        "maybe": Point(1.5, np.int16(-2)),
+        "samples": None,
+        "shape": Point(2.5, np.int16(3)),
+        "other": Color.GREEN,
+        "pick": Pick(Color.RED, np.int8(-5)),
+        "after": np.int8(9),
+    },
 }
 """The values roundtrip.cpp compares with and writes, each different from the one in INITIAL."""
 
@@ -108,6 +124,17 @@ INITIAL: dict[type[SharedBox], dict[str, Any]] = {
         "ident": UUID(int=1),
         "tagged": Labelled("", np.int8(1), np.int16(1)),
     },
+    Choices: {
+        "color": Color.RED,
+        "access": Access(0),
+        "mode": "fast",
+        "maybe": None,
+        "samples": np.array([1, 2, 3], dtype=np.int8),
+        "shape": np.int8(1),
+        "other": Point(0.5, np.int16(1)),
+        "pick": Pick(None, np.int8(1)),
+        "after": np.int8(1),
+    },
 }
 
 BOXES = [pytest.param(cls, id=cls.__name__) for cls in EXPECTED]
@@ -122,10 +149,13 @@ def program(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 def run(
-    program: Path, mode: str, type_name: str, name: str
+    program: Path, mode: str, type_name: str, name: str, *what: str
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [program, mode, type_name, name], capture_output=True, text=True, check=False
+        [program, mode, type_name, name, *what],
+        capture_output=True,
+        text=True,
+        check=False,
     )
 
 
@@ -166,6 +196,30 @@ def test_python_refuses_a_bool_cpp_wrote_as_2(program: Path, unique_name: str) -
             box.flag  # noqa: B018
 
 
+@pytest.mark.parametrize(
+    ("field", "index"),
+    [
+        ("color", 1),
+        ("access", 2),
+        ("mode", 3),
+        ("maybe", 4),
+        ("samples", 5),
+        ("shape", 6),
+        ("other", 7),
+        ("pick", 8),
+    ],
+)
+def test_python_refuses_a_choice_cpp_broke(
+    program: Path, unique_name: str, field: str, index: int
+) -> None:
+    """Name each choice field C++ broke in validate and refuse to read it in Python."""
+    with Choices.create(unique_name, **INITIAL[Choices]) as box:
+        result = run(program, "corrupt", "choices", unique_name, field)
+        assert (result.returncode, result.stdout.strip()) == (0, str(index))
+        with pytest.raises(ValueError, match=rf"Choices\.{field}"):
+            getattr(box, field)
+
+
 def test_check_refuses_another_layout(program: Path, unique_name: str) -> None:
     """Refuse a box with Scalars' schema hash whose count and rate fields swapped offsets."""
     layout = Scalars.__layout__
@@ -199,6 +253,8 @@ def test_check_refuses_another_layout(program: Path, unique_name: str) -> None:
         (Cleaned, "cleaned"),
         (Labelled, "labelled"),
         (Tagged, "tagged"),
+        (Pick, "pick"),
+        (Either, "either"),
     ],
 )
 def test_check_accepts_a_stream_of_the_item(
@@ -266,7 +322,7 @@ def test_validate_and_python_refuse_what_cpp_broke(
     """Name the broken field in validate and refuse to read it in Python, for each rule."""
     index = Encoded.__layout__.by_name[field].index + 1
     with Encoded.create(unique_name, **EXPECTED[Encoded]) as box:
-        result = run(program, f"break:{rule}", "encoded", unique_name)
+        result = run(program, "corrupt", "encoded", unique_name, rule)
         assert (result.returncode, result.stdout.strip()) == (0, str(index))
         with pytest.raises(ValueError, match=rf"Encoded\.{field}\b"):
             getattr(box, field)
@@ -277,7 +333,7 @@ def test_write_refuses_a_str_longer_than_its_capacity(
 ) -> None:
     """Refuse in C++ write a str field whose length is above its capacity, leaving the box as it was."""
     with Encoded.create(unique_name, **INITIAL[Encoded]) as box:
-        result = run(program, "break:label_len", "encoded", unique_name)
+        result = run(program, "corrupt", "encoded", unique_name, "label_len")
         assert (result.returncode, result.stdout.strip()) == (2, "1")
         assert plain(box.snapshot()) == plain(INITIAL[Encoded])
 
@@ -288,7 +344,7 @@ def test_validate_names_a_str_with_invalid_utf8(
     """Name the str field in validate after C++ wrote bytes that are not UTF-8 to it."""
     index = Encoded.__layout__.by_name["label"].index + 1
     with Encoded.create(unique_name, **EXPECTED[Encoded]):
-        result = run(program, "break:label_utf8", "encoded", unique_name)
+        result = run(program, "corrupt", "encoded", unique_name, "label_utf8")
     assert (result.returncode, result.stdout.strip()) == (0, str(index))
 
 

@@ -8,6 +8,7 @@ from pathlib import PurePath
 from typing import Protocol
 
 from .._arrays import DLPACK
+from . import _c_choices as choices
 from . import _c_encoded as encoded
 from . import _c_scalars as scalars
 from ._describe import BoxDesc, ItemDesc, MemberDesc, TypeDesc
@@ -213,6 +214,11 @@ EMITTERS: dict[str, KindEmitter] = {
     "datetime": encoded.DATETIME,
     "timedelta": encoded.TIMEDELTA,
     "uuid": encoded.UUID,
+    "enum": choices.POSITIONS,
+    "literal": choices.POSITIONS,
+    "flag": choices.FLAG,
+    "optional": choices.CHOICE,
+    "union": choices.CHOICE,
 }
 
 

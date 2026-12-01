@@ -12,12 +12,15 @@ from typing import Annotated
 import numpy as np
 import pytest
 from codegen_types import (
+    Choices,
     Cleaned,
+    Either,
     Encoded,
     Grid,
     Labelled,
     Nested,
     Pair,
+    Pick,
     Point,
     Scalars,
     Tagged,
@@ -58,6 +61,9 @@ def corpus() -> str:
             (Encoded, "Encoded"),
             (Labelled, "Labelled"),
             (Tagged, "Tagged"),
+            (Choices, "Choices"),
+            (Pick, "Pick"),
+            (Either, "Either"),
         ]
     ]
     return emit(units, HEADER, "codegen_types")
@@ -220,6 +226,24 @@ def test_two_names_for_one_tuple_type_compile_as_cpp(tmp_path: Path) -> None:
     )
     result = build(text, tmp_path, "header_cpp")
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_choice_constants_name_positions_bits_and_tags() -> None:
+    """Define enum and literal positions, flag bits and union tags, each literal value beside its position."""
+    text = corpus()
+    for line in [
+        "#define CHOICES_COLOR_BLUE 2",
+        "#define CHOICES_ACCESS_WRITE UINT64_C(0x4)",
+        "#define CHOICES_MODE_FAST 0 /* 'fast' */",
+        "#define CHOICES_MODE_3 1 /* 3 */",
+        "#define CHOICES_MODE_NONE 2 /* None */",
+        "#define CHOICES_MODE__4 4 /* b'x' */",
+        "#define CHOICES_MODE_RED 5 /* <Color.RED: 10> */",
+        "#define CHOICES_SHAPE_COLOR 1",
+        "#define CHOICES_SHAPE_COLOR_GREEN 1",
+        "#define CHOICES_PICK_COLOR_RED 0",
+    ]:
+        assert line in text
 
 
 def test_a_header_named_after_its_struct_is_refused() -> None:
