@@ -27,9 +27,12 @@ follows every edit to your Python types.
 
 ## Put the types in a module of their own
 
-The generator imports the module that defines your types, so keep them in a
-module that imports nothing more than `sharedbox` and the standard library.
-It then runs at build time, before your extension exists:
+The generator imports the module that defines your types, and Python runs
+your package's `__init__.py` before it. Both run at build time, before your
+extension exists, so neither may import the extension. Keep the types in a
+module that imports nothing more than `sharedbox` and the standard library,
+and have `__init__.py` import the extension only when something first uses
+it:
 
 ```python
 # src/my_package/_types.py
@@ -75,8 +78,8 @@ sharedbox_generate_header(_producer
 `TYPES` names each type as `module:attribute`. `PYTHONPATH` lets the
 generator import your package from its source folder, because the package
 is not installed yet while it builds. The function writes the header into
-`sharedbox_generated/` in the build folder, adds that folder to the target's include path and builds the header before the
-target. It runs the generator with `Python_EXECUTABLE`, so call
+`sharedbox_generated/` in the build folder, adds that folder to the
+target's include path and builds the header before the target. It runs the generator with `Python_EXECUTABLE`, so call
 `find_package(Python)` first; configure stops with a message if you
 don't. [Build against the header](accept-a-box-in-cpp.md#build-against-the-header)
 says how CMake finds `sharedbox` in the first place.
@@ -105,8 +108,8 @@ stops the build.
 
 ## Read the header
 
-For the two types above the header holds one packed struct each, members in
-declaration order at their stored offsets, with each field's documentation
+For the two types above the header holds one packed struct each, with the
+members in the order of their stored offsets and each field's documentation
 from Python as a comment:
 
 ```c
@@ -142,7 +145,9 @@ A struct member keeps the Python name unless that name is a C keyword, which
 gets a `_` suffix (`int_`), or is not an ASCII identifier, which becomes the
 field's position (`_1`); the comment beside the member gives the Python
 name either way. The C++ part sits in a namespace named after the header
-file, here `my_package_types`.
+file, here `my_package_types`. Because a namespace and a struct cannot share
+a name, the generator refuses a header named after one of its types, such
+as `settings.h` for `Settings`.
 
 !!! warning "Members can be unaligned"
     The structs are packed, so a member can sit at an address its type does
