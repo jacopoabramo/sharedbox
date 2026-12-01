@@ -114,6 +114,15 @@ def test_python_reads_what_cpp_wrote(
         assert plain(box.snapshot()) == plain(EXPECTED[cls])
 
 
+def test_python_refuses_a_bool_cpp_wrote_as_2(program: Path, unique_name: str) -> None:
+    """Name the bool in validate and refuse to read it in Python after C++ wrote 2 to it."""
+    with Scalars.create(unique_name, **INITIAL[Scalars]) as box:
+        result = run(program, "corrupt", "scalars", unique_name)
+        assert (result.returncode, result.stdout.strip()) == (0, "1")
+        with pytest.raises(ValueError, match=r"Scalars\.flag: the stored value"):
+            box.flag  # noqa: B018
+
+
 def test_check_refuses_another_layout(program: Path, unique_name: str) -> None:
     """Refuse a box with Scalars' schema hash whose count and rate fields swapped offsets."""
     layout = Scalars.__layout__
