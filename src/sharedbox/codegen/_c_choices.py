@@ -171,9 +171,15 @@ def choice_struct(t: TypeDesc, hint: str, ctx: Context) -> str:
         returned = f"{head} == {selector(t, i)} ? &{name} : nullptr"
         accessors.append(f"    auto *{function}() {{ return {returned}; }}")
         accessors.append(f"    const auto *{function}() const {{ return {returned}; }}")
-    lines.extend(["    union {", *body, "    };"] if union else body)
     end = start + max(m.type.size for m in t.members)
-    if t.size > end:
+    if union:
+        # A pad over the whole value area fixes the union's size, which C would otherwise round
+        # past the stored size when a member such as a str ends short of its alignment.
+        area = f"{ctx.pad(t.size - start)} /* offset {start} to the size, {t.size} */"
+        lines.extend(["    union {", *body, f"{indent}{area}", "    };"])
+    else:
+        lines.extend(body)
+    if not union and t.size > end:
         lines.append(
             f"    {ctx.pad(t.size - end)} /* offset {end} to the size, {t.size} */"
         )
