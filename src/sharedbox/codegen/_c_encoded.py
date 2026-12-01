@@ -71,16 +71,12 @@ class Text:
         return [f"#define {prefix}_CAPACITY {t.capacity}"]
 
     def cpp(self, t: TypeDesc, path: str, ctx: Context) -> list[str]:
-        struct, member = path.split(".", 1)
-        function = member.replace(".", "_")
-        ctx.claim(f"the C++ function {function} of struct {struct}", ctx.where)
-        ctx.declared.add(function)
-        return [
-            f"// The bytes of {member} in use, at most its capacity.",
-            f"inline std::string_view {function}(const struct {struct} &value) {{",
-            f"    return {{value.{member}, value.{member}_len < {t.capacity} ? value.{member}_len : {t.capacity}}};",
-            "}",
-        ]
+        cap = t.capacity
+        return ctx.view(
+            path,
+            "The bytes of {m} in use, at most its capacity.",
+            f"std::string_view({{v}}, {{v}}_len < {cap} ? {{v}}_len : {cap})",
+        )
 
 
 TEXT = Text()

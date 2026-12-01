@@ -85,6 +85,7 @@ EXPECTED: dict[type[SharedBox], dict[str, Any]] = {
         "word": "hey",
         "byte": np.int8(-7),
         "perms": Perms(0b1011),
+        "note": "ok",
     },
 }
 """The values roundtrip.cpp compares with and writes, each different from the one in INITIAL."""
@@ -141,6 +142,7 @@ INITIAL: dict[type[SharedBox], dict[str, Any]] = {
         "word": np.int8(1),
         "byte": "z",
         "perms": Perms(0),
+        "note": None,
     },
 }
 

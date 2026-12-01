@@ -199,6 +199,9 @@ static int expect_choices(const choices &v) {
     EXPECT(std::string_view(v.word.as_str()->data, v.word.as_str()->data_len) == "hey");
     EXPECT(v.byte.as_int8() != nullptr && *v.byte.as_int8() == -7 && v.byte.as_str() == nullptr);
     EXPECT(v.perms == (CHOICES_PERMS_READ | CHOICES_PERMS_WRITE | 8));
+    EXPECT(types::word_str(v) == std::optional<std::string_view>("hey"));
+    EXPECT(!types::byte_str(v));
+    EXPECT(types::note(v) == std::optional<std::string_view>("ok"));
     return 0;
 }
 
@@ -225,6 +228,9 @@ static void fill_choices(choices &v) {
     v.byte.tag = CHOICES_BYTE_INT8;
     v.byte.int8 = -7;
     v.perms = CHOICES_PERMS_READ | CHOICES_PERMS_WRITE | 8;
+    v.note.present = 1;
+    v.note.data_len = 2;
+    std::memcpy(v.note.data, "ok", 2);
 }
 
 static void corrupt_scalars(scalars &v, std::string_view) { v.flag = 2; }

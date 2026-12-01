@@ -128,3 +128,4 @@ class Choices(SharedBox):
     word: Annotated[str, Capacity(5)] | np.int8
     byte: Annotated[str, Capacity(5)] | np.int8
     perms: Perms
+    note: Annotated[str, Capacity(5)] | None

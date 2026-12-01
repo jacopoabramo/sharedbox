@@ -241,6 +241,44 @@ class Context:
         """The type and field being written, for the message of a refusal."""
         self.scope = ""
         """The C name of the struct being written."""
+        self.selected: list[tuple[str, str, str]] = []
+        """For each optional or union a C++ view is inside: the condition that selects the member,
+        the member's C path and the path its view is named after."""
+
+    def view(self, path: str, comment: str, expr: str) -> list[str]:
+        """Return a C++ function that gives the view `expr` of the member at `path`.
+
+        `expr` writes the member as `{v}`, and `comment` writes its name as `{m}`. The function is
+        named after the member's Python path below the struct. Inside an optional or a union it
+        returns a `std::optional` of the view, empty when the presence byte or a tag does not
+        select the member.
+
+        Raises
+        ------
+        ValueError
+            If another member's view of the struct has the function's name.
+        """
+        struct, member = path.split(".", 1)
+        named = member
+        for _, inner, outer in reversed(self.selected):
+            named = named.replace(inner, outer, 1)
+        function = named.replace(".", "_")
+        self.claim(f"the C++ function {function} of struct {struct}", self.where)
+        self.declared.add(function)
+        value = expr.format(v=f"value.{member}")
+        head = f"inline auto {function}(const struct {struct} &value) {{"
+        if not self.selected:
+            return [f"// {comment.format(m=named)}", head, f"    return {value};", "}"]
+        selects = " && ".join(condition for condition, _, _ in self.selected)
+        return [
+            f"// {comment.format(m=named)} Empty when the member is not selected.",
+            head,
+            f"    using view = decltype({value});",
+            f"    if (!({selects}))",
+            "        return std::optional<view>();",
+            f"    return std::optional<view>({value});",
+            "}",
+        ]
 
     def claim(self, what: str, owner: str, line: str = "") -> None:
         """Give the C name `what` to the Python name `owner`.
@@ -491,7 +529,7 @@ def emit(units: Sequence[BoxDesc | ItemDesc], header: str, source: str) -> str:
             "\n".join(ctx.asserts),
             *validates,
             f"#ifdef __cplusplus\n}} // namespace {namespace}\n#endif",
-            "#ifdef __cplusplus\n#include <sharedbox/sharedbox.hpp>\n"
+            "#ifdef __cplusplus\n#include <optional>\n#include <sharedbox/sharedbox.hpp>\n"
             f"namespace {namespace} {{\n"
             + "".join(f"{line}\n" for line in cpp)
             + f"}} // namespace {namespace}\n#endif",

@@ -340,8 +340,11 @@ union one member per Python type, named after that type, with a tag
 constant for each. A union member that takes two C members, such as a `str`,
 is a struct of its own holding `data_len` and `data`, so a `str` member
 reads as `<field>.str.data_len` and `<field>.str.data`. In C++, the
-optional's `value()` and the union's `as_<type>()` return a pointer to the value, or `nullptr` when the presence
-byte or the tag selects something else.
+optional's `value()` and the union's `as_<type>()` return a pointer to the
+value, or `nullptr` when the presence byte or the tag selects something else.
+A view of a member inside an optional or a union is named after the field and,
+in a union, the member, such as `note(v)` or `word_str(v)`. It returns a
+`std::optional` of the view, which is empty when the member is not selected.
 
 For any other kind, such as a list or a `Decimal`, the generator stops with
 a message naming the type and the field.

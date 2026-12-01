@@ -108,7 +108,22 @@ class Choice:
         return lines
 
     def cpp(self, t: TypeDesc, path: str, ctx: Context) -> list[str]:
-        return []
+        struct, member = path.split(".", 1)
+        head = head_of(t)
+        found = []
+        for i, (name, m) in enumerate(
+            zip(member_names(t, ctx), t.members, strict=True)
+        ):
+            inner, outer = f"{member}.{name}", member
+            if t.kind == "union":
+                outer = inner
+                if wrapped(t, m, ctx):
+                    inner = f"{inner}.data"
+            condition = f"value.{member}.{head} == {selector(t, i)}"
+            ctx.selected.append((condition, inner, outer))
+            found.extend(ctx.emitter(m.type).cpp(m.type, f"{struct}.{inner}", ctx))
+            ctx.selected.pop()
+        return found
 
 
 def choice_struct(t: TypeDesc, hint: str, ctx: Context) -> str:
