@@ -1,0 +1,18 @@
+cmake_minimum_required(VERSION 3.30.3)
+project(sharedbox_codegen LANGUAGES C CXX)
+
+# GENERATED_DIR holds codegen_types.h, which tests/test_codegen_c.py writes.
+find_package(sharedbox CONFIG REQUIRED)
+
+add_library(header_c OBJECT header.c)
+target_include_directories(header_c PRIVATE ${GENERATED_DIR})
+set_target_properties(header_c PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+
+add_library(header_cpp OBJECT header.cpp)
+target_include_directories(header_cpp PRIVATE ${GENERATED_DIR})
+target_link_libraries(header_cpp PRIVATE sharedbox::headers)
+set_target_properties(header_cpp PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+
+add_executable(validate validate.c)
+target_include_directories(validate PRIVATE ${GENERATED_DIR})
+set_target_properties(validate PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)

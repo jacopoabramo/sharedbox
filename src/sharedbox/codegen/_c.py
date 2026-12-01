@@ -1,0 +1,369 @@
+"""Write a C and C++ header from descriptions of box classes and stream item types."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Sequence
+from pathlib import PurePath
+from typing import Protocol
+
+from . import _c_scalars as scalars
+from ._describe import BoxDesc, ItemDesc, MemberDesc, TypeDesc
+
+KEYWORDS = frozenset(
+    [
+        "alignas",
+        "alignof",
+        "and",
+        "and_eq",
+        "asm",
+        "auto",
+        "bitand",
+        "bitor",
+        "bool",
+        "break",
+        "case",
+        "catch",
+        "char",
+        "char8_t",
+        "char16_t",
+        "char32_t",
+        "class",
+        "compl",
+        "concept",
+        "const",
+        "consteval",
+        "constexpr",
+        "constinit",
+        "const_cast",
+        "continue",
+        "co_await",
+        "co_return",
+        "co_yield",
+        "decltype",
+        "default",
+        "delete",
+        "do",
+        "double",
+        "dynamic_cast",
+        "else",
+        "enum",
+        "explicit",
+        "export",
+        "extern",
+        "false",
+        "float",
+        "for",
+        "friend",
+        "goto",
+        "if",
+        "inline",
+        "int",
+        "long",
+        "mutable",
+        "namespace",
+        "new",
+        "noexcept",
+        "not",
+        "not_eq",
+        "nullptr",
+        "operator",
+        "or",
+        "or_eq",
+        "private",
+        "protected",
+        "public",
+        "register",
+        "reinterpret_cast",
+        "requires",
+        "restrict",
+        "return",
+        "short",
+        "signed",
+        "sizeof",
+        "static",
+        "static_assert",
+        "static_cast",
+        "struct",
+        "switch",
+        "template",
+        "this",
+        "thread_local",
+        "throw",
+        "true",
+        "try",
+        "typedef",
+        "typeid",
+        "typename",
+        "union",
+        "unsigned",
+        "using",
+        "virtual",
+        "void",
+        "volatile",
+        "wchar_t",
+        "while",
+        "xor",
+        "xor_eq",
+    ]
+)
+"""Words a C or C++ compiler reserves, which a name in the header must not be."""
+
+ASSERT = """\
+#ifndef SHAREDBOX_LAYOUT_ASSERT
+#ifdef __cplusplus
+#define SHAREDBOX_LAYOUT_ASSERT(condition) static_assert(condition, "layout changed")
+#else
+#define SHAREDBOX_LAYOUT_ASSERT(condition) _Static_assert(condition, "layout changed")
+#endif
+#endif"""
+
+
+class KindEmitter(Protocol):
+    """Writes the C of one kind."""
+
+    def declare(self, t: TypeDesc, name: str, ctx: Context) -> list[str]:
+        """Return the member declarations of a value named `name`, `t.size` bytes in all."""
+        ...
+
+    def invalid(self, t: TypeDesc, expr: str, ctx: Context) -> list[str]:
+        """Return C conditions, each true when the value at `expr` breaks a rule of the kind."""
+        ...
+
+    def constants(self, t: TypeDesc, prefix: str, ctx: Context) -> list[str]:
+        """Return the `#define` lines of the kind, each name starting with `prefix`."""
+        ...
+
+    def cpp(self, t: TypeDesc, path: str, ctx: Context) -> list[str]:
+        """Return C++ helper definitions for the member at `path`, the struct's name and its members joined by dots."""
+        ...
+
+
+EMITTERS: dict[str, KindEmitter] = {
+    "bool": scalars.BOOL,
+    "int": scalars.INT,
+    "float": scalars.FLOAT,
+    "complex": scalars.COMPLEX_SCALAR,
+    "int8": scalars.INT8,
+    "int16": scalars.INT16,
+    "int32": scalars.INT32,
+    "uint8": scalars.UINT8,
+    "uint16": scalars.UINT16,
+    "uint32": scalars.UINT32,
+    "uint64": scalars.UINT64,
+    "float16": scalars.FLOAT16,
+    "float32": scalars.FLOAT32,
+    "complex64": scalars.COMPLEX64_SCALAR,
+    "datetime64": scalars.DATETIME64,
+    "record": scalars.COMPOUND,
+    "tuple": scalars.COMPOUND,
+    "array": scalars.ARRAY,
+}
+
+
+class Context:
+    """What one header has written so far: its structs, their asserts and the names they took."""
+
+    def __init__(self) -> None:
+        self.structs: list[str] = []
+        self.asserts: list[str] = []
+        self.known: list[tuple[TypeDesc, str]] = []
+        self.defined: set[str] = set()
+        self.taken: set[str] = set()
+        self.pads = 0
+        self.where = ""
+        """The type and field being written, for the message of a refusal."""
+        self.scope = ""
+        """The C name of the struct being written."""
+
+    def clean(self, name: str, index: int) -> str:
+        """Return `name` as a C identifier: `_<index>` if it is not an ASCII identifier, with `_` after a keyword."""
+        if not (name.isascii() and name.isidentifier()):
+            return f"_{index}"
+        return f"{name}_" if name in KEYWORDS else name
+
+    def pad(self, size: int) -> str:
+        self.pads += 1
+        return f"uint8_t _pad{self.pads - 1}[{size}];"
+
+    def emitter(self, t: TypeDesc) -> KindEmitter:
+        """Return the emitter of `t`'s kind.
+
+        Raises
+        ------
+        ValueError
+            If no emitter covers the kind.
+        """
+        try:
+            return EMITTERS[t.kind]
+        except KeyError:
+            raise ValueError(f"{self.where}: {t.kind} is not supported yet") from None
+
+    def name(self, hint: str) -> str:
+        """Return a struct name taken from `hint` that no other struct has."""
+        base = self.clean(snake(hint), 0)
+        name, n = base, 1
+        while name in self.taken:
+            n += 1
+            name = f"{base}_{n}"
+        self.taken.add(name)
+        return name
+
+    def struct(self, t: TypeDesc, name: str) -> str:
+        """Define the struct of the record or tuple `t` unless an equal one exists, and return its C name."""
+        cname = next((c for known, c in self.known if known == t), None)
+        if cname is None:
+            cname = self.name(name)
+            self.known.append((t, cname))
+        if cname not in self.defined:
+            self.define(cname, t.members, t.size, t.label if t.kind == "record" else "")
+        return cname
+
+    def define(
+        self,
+        cname: str,
+        members: Sequence[MemberDesc],
+        size: int,
+        comment: str,
+        unit: str = "",
+    ) -> None:
+        """Write `struct cname` with `members` at their offsets and padding up to `size`, and its asserts."""
+        self.defined.add(cname)
+        outer, self.scope = self.scope, cname
+        lines = [f"/* {text(comment)} */"] if comment else []
+        lines.append(f"struct {cname} {{")
+        at = 0
+        for i, m in sorted(enumerate(members), key=lambda pair: pair[1].offset):
+            if unit:
+                self.where = f"{unit}.{m.name}"
+            if m.offset > at:
+                lines.append(f"    {self.pad(m.offset - at)} /* offset {at} */")
+            name = self.clean(m.name, i)
+            declared = self.emitter(m.type).declare(m.type, name, self)
+            first = re.search(r"(\w+)(?:\[\d+\])*;$", declared[0])
+            assert first is not None, declared[0]
+            note = f"offset {m.offset}" + ("" if name == m.name else f", {m.name}")
+            if m.doc:
+                note += f"; {text(m.doc)}"
+            lines.append(f"    {declared[0]} /* {note} */")
+            lines.extend(f"    {line}" for line in declared[1:])
+            self.asserts.append(
+                f"SHAREDBOX_LAYOUT_ASSERT(offsetof(struct {cname}, {first[1]}) == {m.offset});"
+            )
+            at = m.offset + m.type.size
+        if size > at:
+            lines.append(
+                f"    {self.pad(size - at)} /* offset {at} to the size, {size} */"
+            )
+        lines.append("};")
+        self.structs.append("\n".join(lines))
+        self.asserts.append(
+            f"SHAREDBOX_LAYOUT_ASSERT(sizeof(struct {cname}) == {size});"
+        )
+        self.scope = outer
+
+
+def emit(units: Sequence[BoxDesc | ItemDesc], header: str, source: str) -> str:
+    """Return the text of the header file `header` for `units`, which the modules `source` define.
+
+    Raises
+    ------
+    ValueError
+        If a field or member has a kind no emitter covers.
+    """
+    ctx = Context()
+    names = [ctx.name(unit.name) for unit in units]
+    for unit, cname in zip(units, names, strict=True):
+        if isinstance(unit, ItemDesc) and unit.type.kind in ("record", "tuple"):
+            ctx.known.append((unit.type, cname))
+    constants: list[str] = []
+    validates: list[str] = []
+    cpp: list[str] = []
+    for unit, cname in zip(units, names, strict=True):
+        comment = unit.qualname + (f": {unit.doc}" if unit.doc else "")
+        prefix = cname.upper()
+        constants.append(
+            f"#define {prefix}_SCHEMA_HASH UINT64_C(0x{unit.schema_hash:016x})"
+        )
+        struct = cname
+        if isinstance(unit, BoxDesc):
+            members: Sequence[MemberDesc] = unit.fields
+            ctx.define(cname, members, unit.record_size, comment, unit.name)
+            constants.append(f"#define {prefix}_RECORD_SIZE {unit.record_size}")
+            constants.extend(
+                f"#define {prefix}_FIELD_{ctx.clean(m.name, i).upper()} {i}"
+                for i, m in enumerate(members)
+            )
+        elif unit.type.kind in ("record", "tuple"):
+            members = unit.type.members
+            struct = next(c for known, c in ctx.known if known == unit.type)
+            if struct not in ctx.defined:
+                ctx.define(struct, members, unit.type.size, comment, unit.name)
+        else:
+            members = (MemberDesc("value", 0, unit.type),)
+            ctx.define(cname, members, unit.type.size, comment, unit.name)
+        checks = []
+        for i, m in enumerate(members):
+            ctx.where = f"{unit.name}.{m.name}"
+            kind = ctx.emitter(m.type)
+            name = ctx.clean(m.name, i)
+            constants.extend(kind.constants(m.type, f"{prefix}_{name.upper()}", ctx))
+            cpp.extend(kind.cpp(m.type, f"{struct}.{name}", ctx))
+            if conditions := kind.invalid(m.type, f"v->{name}", ctx):
+                checks.append(
+                    f"    if ({' || '.join(conditions)}) return {i + 1}; /* {m.name} */"
+                )
+        validates.append(
+            "\n".join(
+                [
+                    f"static inline int {cname}_validate(const struct {struct} *v) {{",
+                    *(checks or ["    (void)v;"]),
+                    "    return 0;",
+                    "}",
+                ]
+            )
+        )
+    namespace = identifier(PurePath(header).stem)
+    guard = f"SHAREDBOX_GENERATED_{namespace.upper()}_H"
+    return "\n\n".join(
+        [
+            (
+                f"/* Generated by sharedbox.codegen from {source}. Do not edit. */\n"
+                f"#ifndef {guard}\n#define {guard}\n\n#include <stddef.h>\n#include <stdint.h>"
+            ),
+            (
+                "/* Members are packed, so a member may sit at an address unaligned for its type:\n"
+                "   read and write it by name or copy it out, never through a pointer to it. */"
+            ),
+            ASSERT,
+            "#pragma pack(push, 1)\n"
+            + "\n\n".join(ctx.structs)
+            + "\n#pragma pack(pop)",
+            "\n".join(constants),
+            "\n".join(ctx.asserts),
+            *validates,
+            "#ifdef __cplusplus\n#include <sharedbox/sharedbox.hpp>\n"
+            f"namespace {namespace} {{\n"
+            + "".join(f"{line}\n" for line in cpp)
+            + f"}} // namespace {namespace}\n#endif",
+            f"#endif /* {guard} */\n",
+        ]
+    )
+
+
+def snake(name: str) -> str:
+    """Return `name` in lower case, with `_` where a capital follows a lower-case letter or digit."""
+    return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name).lower()
+
+
+def identifier(text: str) -> str:
+    """Return `text` as a C identifier, each character outside one replaced by `_`."""
+    name = re.sub(r"\W", "_", text, flags=re.ASCII)
+    if name[:1].isdigit():
+        name = f"_{name}"
+    return f"{name}_" if name in KEYWORDS else name
+
+
+def text(doc: str) -> str:
+    """Return `doc` on one line that cannot end a C comment."""
+    return " ".join(doc.split()).replace("*/", "* /")

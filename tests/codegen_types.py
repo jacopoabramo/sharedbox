@@ -1,6 +1,6 @@
 """Box classes and stream item types the header generator's tests describe and emit."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, make_dataclass
 from typing import Annotated
 
 import numpy as np
@@ -46,3 +46,7 @@ class Grid(SharedBox):
 class Nested(SharedBox):
     point: Point
     tagged: tuple[np.int8, Point]
+
+
+Cleaned = make_dataclass("Cleaned", [("int", int), ("größe", float)], frozen=True)
+Cleaned.__module__ = __name__

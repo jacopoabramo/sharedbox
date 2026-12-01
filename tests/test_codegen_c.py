@@ -1,0 +1,115 @@
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+from codegen_types import Cleaned, Grid, Nested, Pair, Point, Scalars
+
+import sharedbox
+from sharedbox.codegen._c import EMITTERS, emit
+from sharedbox.codegen._describe import describe
+
+PROJECT = Path(__file__).parent / "cpp" / "codegen"
+HEADER = "codegen_types.h"
+
+
+def corpus() -> str:
+    units = [
+        describe(obj, name)
+        for obj, name in [
+            (Scalars, "Scalars"),
+            (Grid, "Grid"),
+            (Nested, "Nested"),
+            (Point, "Point"),
+            (Pair, "Pair"),
+            (Cleaned, "Cleaned"),
+        ]
+    ]
+    return emit(units, HEADER, "codegen_types")
+
+
+def build(text: str, folder: Path, *targets: str) -> subprocess.CompletedProcess[str]:
+    cmake = shutil.which("cmake")
+    if cmake is None:
+        if os.environ.get("SHAREDBOX_REQUIRE_C_CONSUMER"):
+            pytest.fail("building the generated header needs cmake")
+        pytest.skip("building the generated header needs cmake")
+    generated = folder / "generated"
+    generated.mkdir(parents=True)
+    (generated / HEADER).write_text(text, encoding="utf-8")
+    prefix = Path(sharedbox.get_include()).parent
+    subprocess.run(
+        [
+            cmake,
+            "-S",
+            str(PROJECT),
+            "-B",
+            str(folder / "build"),
+            f"-DCMAKE_PREFIX_PATH={prefix}",
+            f"-DGENERATED_DIR={generated}",
+        ],
+        check=True,
+        capture_output=True,
+    )
+    command = [cmake, "--build", str(folder / "build"), "--config", "Release"]
+    for target in targets:
+        command += ["--target", target]
+    return subprocess.run(command, capture_output=True, text=True, check=False)
+
+
+@pytest.fixture(scope="module")
+def corpus_build(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> tuple[Path, subprocess.CompletedProcess[str]]:
+    folder = tmp_path_factory.mktemp("codegen")
+    return folder / "build", build(corpus(), folder)
+
+
+def test_the_header_compiles_with_the_layout_asserts(
+    corpus_build: tuple[Path, subprocess.CompletedProcess[str]],
+) -> None:
+    """Compile the corpus header as C11 and as C++20 with every layout assert."""
+    result = corpus_build[1]
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_a_wrong_offset_fails_the_build(tmp_path: Path) -> None:
+    """Fail the build with "layout changed" when one asserted offset is off by one."""
+    text, count = re.subn(
+        r"offsetof\(struct scalars, flag\) == (\d+)",
+        lambda m: f"offsetof(struct scalars, flag) == {int(m[1]) + 1}",
+        corpus(),
+    )
+    assert count == 1
+    result = build(text, tmp_path, "header_c")
+    assert result.returncode != 0
+    assert "layout changed" in result.stdout + result.stderr
+
+
+def test_names_are_cleaned() -> None:
+    """Suffix a C keyword with an underscore and replace a non-ASCII name by its index."""
+    text = emit([describe(Cleaned, "Cleaned")], HEADER, "codegen_types")
+    assert re.search(r"int64_t int_;.*\bint\b", text)
+    assert re.search(r"double _1;.*größe", text)
+
+
+def test_an_unknown_kind_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refuse a kind no emitter covers, naming the type and the field."""
+    monkeypatch.delitem(EMITTERS, "int")
+    with pytest.raises(ValueError, match=r"Scalars\.count: int is not supported yet"):
+        emit([describe(Scalars, "Scalars")], HEADER, "codegen_types")
+
+
+def test_validate_names_a_bad_bool(
+    corpus_build: tuple[Path, subprocess.CompletedProcess[str]],
+) -> None:
+    """Return 0 for a zeroed Scalars and the index of its bool field once it holds 2."""
+    folder, built = corpus_build
+    assert built.returncode == 0, built.stdout + built.stderr
+    program = next(folder.rglob("validate.exe" if os.name == "nt" else "validate"))
+    result = subprocess.run([program], capture_output=True, text=True, check=True)
+    assert result.stdout.split() == ["0", "1"]
