@@ -39,12 +39,18 @@ class Positions:
 
 
 class Flag:
-    """A flag: its `uint64_t` bits, with each declared member's bits a constant."""
+    """A flag: its `uint64_t` bits, with each declared member's bits a constant.
+
+    Bits no member declares are refused only for a class with the STRICT boundary,
+    the one class whose read raises on them.
+    """
 
     def declare(self, t: TypeDesc, name: str, ctx: Context) -> list[str]:
         return [f"uint64_t {name};"]
 
     def invalid(self, t: TypeDesc, expr: str, ctx: Context) -> list[str]:
+        if not t.extra["strict"]:
+            return []
         declared = 0
         for _, bits in flag_bits(t):
             declared |= bits

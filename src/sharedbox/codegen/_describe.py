@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import enum
 import inspect
 import struct
 import textwrap
@@ -157,6 +158,7 @@ def type_desc(spec: TypeSpec, classes: set[type]) -> TypeDesc:
             extra["names"] = tuple(m.name for m in spec.info[1])
         case "flag":
             extra["bits"] = flag_bits(spec.after)
+            extra["strict"] = spec.info[0]._boundary_ is enum.FlagBoundary.STRICT
         case "literal":
             extra["values"] = spec.info[0]
     return TypeDesc(

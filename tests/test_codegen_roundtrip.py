@@ -22,6 +22,7 @@ from codegen_types import (
     Labelled,
     Nested,
     Pair,
+    Perms,
     Pick,
     Point,
     Scalars,
@@ -83,6 +84,7 @@ EXPECTED: dict[type[SharedBox], dict[str, Any]] = {
         "after": np.int8(9),
         "word": "hey",
         "byte": np.int8(-7),
+        "perms": Perms(0b1011),
     },
 }
 """The values roundtrip.cpp compares with and writes, each different from the one in INITIAL."""
@@ -138,6 +140,7 @@ INITIAL: dict[type[SharedBox], dict[str, Any]] = {
         "after": np.int8(1),
         "word": np.int8(1),
         "byte": "z",
+        "perms": Perms(0),
     },
 }
 

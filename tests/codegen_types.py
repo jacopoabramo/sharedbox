@@ -99,6 +99,11 @@ class Access(enum.Flag):
     WRITE = 4
 
 
+class Perms(enum.IntFlag):
+    READ = 1
+    WRITE = 2
+
+
 @dataclass(frozen=True)
 class Pick:
     color: Color | None
@@ -122,3 +127,4 @@ class Choices(SharedBox):
     after: np.int8
     word: Annotated[str, Capacity(5)] | np.int8
     byte: Annotated[str, Capacity(5)] | np.int8
+    perms: Perms

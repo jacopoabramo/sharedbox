@@ -331,7 +331,10 @@ or a `Literal` is stored as the `uint16_t` position of its value, and the
 header defines a constant for each position, named after the enum member or
 the value, with each `Literal` value in a comment beside its constant. A
 flag is stored as its `uint64_t` bits, with a constant for the bits of each
-member. An optional or a union gets a struct of its own that holds a
+member. `<type>_validate` refuses bits that no member declares only when the
+flag class has the `STRICT` boundary, the default of `enum.Flag`, because a
+class with any other boundary, such as `enum.IntFlag`, reads them without
+refusing them. An optional or a union gets a struct of its own that holds a
 `present` byte or a `tag`, then the value: `data` in an optional, and in a
 union one member per Python type, named after that type, with a tag
 constant for each. In C++, the optional's `value()` and the union's
