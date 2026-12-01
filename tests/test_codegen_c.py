@@ -31,6 +31,7 @@ from codegen_types import (
     Point,
     Scalars,
     Tagged,
+    Track,
     Waves,
 )
 from hypothesis import example, given
@@ -73,6 +74,8 @@ def corpus() -> str:
             (Either, "Either"),
             (Collections, "Collections"),
             (Burst, "Burst"),
+            (Track, "Track"),
+            (Track, "Replay"),
         ]
     ]
     return emit(units, HEADER, "codegen_types")

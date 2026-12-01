@@ -163,3 +163,10 @@ class Collections(SharedBox):
 
 
 Burst = Annotated[list[np.int16], Capacity(4)]
+
+
+@dataclass(frozen=True)
+class Track:
+    """A stream item type whose record holds a list."""
+
+    samples: Annotated[list[np.int16], Capacity(3)]
