@@ -11,7 +11,7 @@ When your C or C++ code reads a [box](../explanation/glossary.md#box) or a
 numbers out of Python by hand, as
 [How to accept a box in a C++ extension](accept-a-box-in-cpp.md) does, but
 then they go stale as soon as the class changes. `python -m sharedbox.codegen`
-writes them into a header for you: a packed struct per type, its schema hash
+writes them into a header for you: a struct per type, its schema hash
 and field positions as constants, and checks that make your build fail when
 the struct no longer matches the layout `sharedbox` computes. With CMake, the
 function `sharedbox_generate_header` runs it at build time, so the header
@@ -108,12 +108,11 @@ stops the build.
 
 ## Read the header
 
-For the two types above the header holds one packed struct each, with the
+For the two types above the header holds one struct each, with the
 members in the order of their stored offsets and each field's documentation
 from Python as a comment:
 
 ```c
-#pragma pack(push, 1)
 /* my_package._types.Settings */
 struct settings {
     double rate_hz; /* offset 0; Samples per second. */
@@ -125,7 +124,6 @@ struct sample {
     int64_t index; /* offset 0 */
     double value; /* offset 8 */
 };
-#pragma pack(pop)
 
 #define SETTINGS_SCHEMA_HASH UINT64_C(0x4895a50d4a575738)
 #define SETTINGS_RECORD_SIZE 16
@@ -136,7 +134,9 @@ struct sample {
 
 Where `sharedbox` leaves a gap between two fields, the struct fills it with
 a `uint8_t _padN[k]` member, so `sizeof(struct settings)` is the size of the
-record. The header asserts every member's offset and every struct's size
+record. `sharedbox` puts every field at a multiple of its alignment, so the
+compiler adds no padding of its own and every member is aligned for its
+type: you can take a pointer to one. The header asserts every member's offset and every struct's size
 with `_Static_assert`, or `static_assert` in C++, so if the struct ever
 disagrees with `sharedbox`'s layout, your build fails with "layout changed"
 before anything reads a wrong byte.
@@ -148,12 +148,6 @@ name either way. The C++ part sits in a namespace named after the header
 file, here `my_package_types`. Because a namespace and a struct cannot share
 a name, the generator refuses a header named after one of its types, such
 as `settings.h` for `Settings`.
-
-!!! warning "Members can be unaligned"
-    The structs are packed, so a member can sit at an address its type does
-    not normally allow. Read and write a member by name, or copy it out,
-    and never take a pointer to it, because using such a pointer is
-    undefined behaviour.
 
 ## Use it from C++
 

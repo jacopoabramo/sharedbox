@@ -71,7 +71,7 @@ class Array:
 
 
 class Compound:
-    """A record or a tuple, a nested packed struct whose members follow their own kinds."""
+    """A record or a tuple, a nested struct whose members follow their own kinds."""
 
     def declare(self, t: TypeDesc, name: str, ctx: Context) -> list[str]:
         hint = t.label if t.kind == "record" and t.label else f"{ctx.scope}_{name}"
