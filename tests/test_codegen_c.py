@@ -126,6 +126,19 @@ def test_a_wrong_offset_fails_the_build(tmp_path: Path) -> None:
     assert "layout changed" in result.stdout + result.stderr
 
 
+def test_text_members_say_what_validate_does_not_check() -> None:
+    """Put the content rule validate leaves unchecked on a str and on a decimal member."""
+    text = corpus()
+    assert re.search(
+        r"char label\[\d+\]; /\* UTF-8; validate does not check it \*/", text
+    )
+    assert re.search(
+        r"char price\[\d+\]; /\* text Decimal parses; validate does not check it \*/",
+        text,
+    )
+    assert re.search(r"char blob\[\d+\];$", text, re.MULTILINE)
+
+
 def test_names_are_cleaned() -> None:
     """Suffix a C keyword with an underscore and replace a non-ASCII name by its index."""
     text = emit([describe(Cleaned, "Cleaned")], HEADER, "codegen_types")

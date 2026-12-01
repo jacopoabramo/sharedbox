@@ -58,7 +58,14 @@ class Text:
     """A `str`, `bytes` or `decimal`: its length, then its capacity in bytes."""
 
     def declare(self, t: TypeDesc, name: str, ctx: Context) -> list[str]:
-        return [f"uint32_t {name}_len;", f"char {name}[{t.capacity}];"]
+        match t.kind:
+            case "str":
+                note = " /* UTF-8; validate does not check it */"
+            case "decimal":
+                note = " /* text Decimal parses; validate does not check it */"
+            case _:
+                note = ""
+        return [f"uint32_t {name}_len;", f"char {name}[{t.capacity}];{note}"]
 
     def invalid(self, t: TypeDesc, expr: str, ctx: Context) -> list[str]:
         return [f"{expr}_len > {t.capacity}"]
