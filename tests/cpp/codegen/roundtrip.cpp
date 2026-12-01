@@ -148,6 +148,8 @@ static bool break_encoded(encoded &v, std::string_view rule) {
         v.day = 0;
     else if (rule == "date_high")
         v.day = 3652060;
+    else if (rule == "time_negative")
+        v.clock.micros = -1;
     else if (rule == "time_day")
         v.clock.micros = 86400000000;
     else if (rule == "time_flags")
@@ -161,7 +163,15 @@ static bool break_encoded(encoded &v, std::string_view rule) {
         v.moment.flags = 8;
     else if (rule == "datetime_range")
         v.moment.micros = INT64_MAX;
-    else if (rule == "timedelta_days")
+    else if (rule == "datetime_micros_low")
+        v.moment.micros = INT64_MIN;
+    else if (rule == "datetime_wall_high") {
+        v.moment.micros = INT64_C(253402300799999999);
+        v.moment.offset_minutes = 60;
+    } else if (rule == "datetime_wall_low") {
+        v.moment.micros = INT64_C(-62135596800000000);
+        v.moment.offset_minutes = -60;
+    } else if (rule == "timedelta_days")
         v.span.days = 1000000000;
     else if (rule == "timedelta_seconds")
         v.span.seconds = 86400;
