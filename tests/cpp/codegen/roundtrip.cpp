@@ -293,6 +293,9 @@ static int expect_collections(const collections &v) {
     EXPECT(lookup.size() == 2);
     EXPECT(std::string_view(lookup[0].key, lookup[0].key_len) == "hi" && lookup[0].value == 5);
     EXPECT(std::string_view(lookup[1].key, lookup[1].key_len) == "abcde" && lookup[1].value == -6);
+    const auto spare = types::spare(v);
+    EXPECT(spare && spare->size() == 2 && (*spare)[0].value == 4 && (*spare)[1].value == -5);
+    EXPECT(!types::either_list(v) && v.either.as_int8() && *v.either.as_int8() == 3);
     return 0;
 }
 
@@ -334,6 +337,12 @@ static void fill_collections(collections &v) {
     v.lookup.items[1].key_len = 5;
     std::memcpy(v.lookup.items[1].key, "abcde", 5);
     v.lookup.items[1].value = -6;
+    v.spare.present = 1;
+    v.spare.data.length = 2;
+    v.spare.data.items[0].value = 4;
+    v.spare.data.items[1].value = -5;
+    v.either.tag = COLLECTIONS_EITHER_INT8;
+    v.either.int8 = 3;
 }
 
 static void corrupt_collections(collections &v, std::string_view) { v.flags.items[0].value = 2; }

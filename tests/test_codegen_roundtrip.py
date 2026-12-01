@@ -102,6 +102,8 @@ EXPECTED: dict[type[SharedBox], dict[str, Any]] = {
             Labelled("cdefg", np.int8(3), np.int16(4)),
         ],
         "lookup": {"hi": np.int8(5), "abcde": np.int8(-6)},
+        "spare": [np.int16(4), np.int16(-5)],
+        "either": np.int8(3),
     },
 }
 """The values roundtrip.cpp compares with and writes, each different from the one in INITIAL."""
@@ -169,6 +171,8 @@ INITIAL: dict[type[SharedBox], dict[str, Any]] = {
         "frame": np.zeros((1, 1), dtype=np.uint16),
         "names": [],
         "lookup": {"z": np.int8(1)},
+        "spare": None,
+        "either": [np.int16(1)],
     },
 }
 

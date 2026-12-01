@@ -117,14 +117,12 @@ class Collection:
         ]
 
     def cpp(self, t: TypeDesc, path: str, ctx: Context) -> list[str]:
-        struct, member = path.split(".", 1)
-        return [
-            f"// The items of {member} in use, at most its capacity.",
-            f"inline auto {member.replace('.', '_')}(const struct {struct} &value) {{",
-            f"    const std::size_t length = value.{member}.length;",
-            f"    return std::span(value.{member}.items, length < {t.capacity} ? length : {t.capacity});",
-            "}",
-        ]
+        cap = t.capacity
+        return ctx.view(
+            path,
+            "The items of {m} in use, at most its capacity.",
+            f"std::span({{v}}.items, {{v}}.length < {cap} ? std::size_t({{v}}.length) : std::size_t({cap}))",
+        )
 
 
 class MaxArray:
@@ -160,13 +158,11 @@ class MaxArray:
         return [f"#define {prefix}_MAX_DIM{i} {d}" for i, d in enumerate(dims_of(t))]
 
     def cpp(self, t: TypeDesc, path: str, ctx: Context) -> list[str]:
-        struct, member = path.split(".", 1)
-        return [
-            f"// The elements of {member} for its stored shape, each dimension at most its maximum.",
-            f"inline auto {member.replace('.', '_')}(const struct {struct} &value) {{",
-            f"    return std::span(value.{member}.data, {used_elements(t, f'value.{member}')});",
-            "}",
-        ]
+        return ctx.view(
+            path,
+            "The elements of {m} for its stored shape, each dimension at most its maximum.",
+            f"std::span({{v}}.data, {used_elements(t, '{v}')})",
+        )
 
 
 def used_elements(t: TypeDesc, expr: str) -> str:

@@ -162,6 +162,8 @@ class Collections(SharedBox):
     frame: Annotated[np.ndarray, MaxShape((3, 4)), DType("uint16")]
     names: Annotated[list[Labelled], Capacity(2)]
     lookup: Annotated[dict[Annotated[str, Capacity(5)], np.int8], Capacity(2)]
+    spare: Annotated[list[np.int16], Capacity(3)] | None
+    either: Annotated[list[np.int16], Capacity(3)] | np.int8
 
 
 Burst = Annotated[list[np.int16], Capacity(4)]
