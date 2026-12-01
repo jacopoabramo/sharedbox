@@ -260,7 +260,12 @@ A field of a kind the reader does not know is opened as opaque bytes: a
 kind below 64 is sized by its entry, one from 64 by its description's
 head. A member entry inside a description records no size, so a reader
 refuses, with `status::unsupported`, a description that holds a kind it
-does not know. Every described size is a multiple of its alignment.
+does not know. A described size is a multiple of its alignment, except an
+array's and a `max_array`'s: their size is their data, after the 64-byte
+shape line for a `max_array`, and their alignment 64. A `str`, `bytes` or
+`decimal` takes 4 bytes plus its capacity at alignment 4, so its size need
+not be a multiple of 4 either. A field or member that follows one of these
+starts at the next multiple of its own alignment, which may leave no gap.
 
 ### Encodings
 
@@ -378,9 +383,9 @@ array's code is one of 0, 1, 2, 4, 5, 6, its bits a multiple of 8 and every
 dimension at least 1. A failure refuses the segment. A reference may only
 be a field, and an array only a field, a record or tuple member, or the
 member of an optional or a `timed`. A `max_array` may only be a box field
-or a stream's item, or the member of a record, tuple or `timed` reached
-from one through records, tuples and `timed` values alone; a `max_array`
-under any other kind is refused. A `timed` may go wherever a record may.
+or a stream's item, the value or an argument of an `attr` field, or the
+member of a record, tuple or `timed` reached from one of these through
+records, tuples and `timed` values alone; a `max_array` under any other kind is refused. A `timed` may go wherever a record may.
 An `attr` may only be a box field, never a stream's item or a member, and
 its `T` and arguments may not be or hold a `timed`, an `attr` or a
 reference. A reader recomputes every offset and the size from the encoding
@@ -408,8 +413,8 @@ their count), lengths (at most the capacity), date ordinals (1 to
 and timedeltas (within Python's range), and treat a failure as a corrupt
 value.
 
-Only a `bool` inside a described kind has to be 0 or 1. A `bool` field
-(kind 0) whose byte is not 0 reads as `True`.
+A `bool` is 0 or 1 wherever it is stored, as a field (kind 0) or inside a
+described kind; any other byte is a corrupt value.
 
 ### Writing a max_array box field
 
@@ -505,6 +510,13 @@ under an absent optional and in padding are zero. A reader that finds an
 element or key by comparing slot bytes, as `BoundedSet` and `BoundedDict`
 do, relies on this and does not clear them, so an element or key another
 writer stores with nonzero bytes there is not found.
+
+The slots of a set or dict hold its elements or items in no specified
+order. Python writes a dict in insertion order and a set in whatever
+order it holds its elements, and a reader keeps the order it finds. A
+reader that finds the same set element or dict key in two slots keeps the
+first slot, and for a dict the later slot's value replaces the first
+one's.
 
 ## Schema identity
 
