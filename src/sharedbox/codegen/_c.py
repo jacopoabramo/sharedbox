@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from pathlib import PurePath
 from typing import Protocol
 
+from .._arrays import DLPACK
 from . import _c_scalars as scalars
 from ._describe import BoxDesc, ItemDesc, MemberDesc, TypeDesc
 
@@ -117,6 +118,11 @@ ASSERT = """\
 #define SHAREDBOX_LAYOUT_ASSERT(condition) _Static_assert(condition, "layout changed")
 #endif
 #endif"""
+
+TEMPLATES = """// check<T> is true when the box or stream holds T laid out as this header has it; call it before read or write.
+template <class T> bool check(const sharedbox::handle &box);
+template <class T> bool check(const sharedbox::stream &stream);
+template <class T> sharedbox::result<T> read(const sharedbox::handle &box);"""
 
 
 class KindEmitter(Protocol):
@@ -278,7 +284,8 @@ def emit(units: Sequence[BoxDesc | ItemDesc], header: str, source: str) -> str:
             ctx.known.append((unit.type, cname))
     constants: list[str] = []
     validates: list[str] = []
-    cpp: list[str] = []
+    cpp: list[str] = [TEMPLATES]
+    checked: set[str] = set()
     for unit, cname in zip(units, names, strict=True):
         comment = unit.qualname + (f": {unit.doc}" if unit.doc else "")
         prefix = cname.upper()
@@ -302,6 +309,11 @@ def emit(units: Sequence[BoxDesc | ItemDesc], header: str, source: str) -> str:
         else:
             members = (MemberDesc("value", 0, unit.type),)
             ctx.define(cname, members, unit.type.size, comment, unit.name)
+        if isinstance(unit, BoxDesc):
+            cpp.extend(box_functions(unit, cname, prefix))
+        elif struct not in checked:
+            checked.add(struct)
+            cpp.extend(item_check(unit, struct, prefix))
         checks = []
         for i, m in enumerate(members):
             ctx.where = f"{unit.name}.{m.name}"
@@ -349,6 +361,96 @@ def emit(units: Sequence[BoxDesc | ItemDesc], header: str, source: str) -> str:
             f"#endif /* {guard} */\n",
         ]
     )
+
+
+def mismatches(t: TypeDesc, view: str) -> list[str]:
+    """Return C++ conditions, each true when the `sharedbox::type_view` at `view` differs from `t`."""
+    found = [
+        f"{view}.kind() != {t.code}",
+        f"{view}.size() != {t.size}",
+        f"{view}.alignment() != {t.alignment}",
+    ]
+    if t.capacity:
+        found.append(f"{view}.capacity() != {t.capacity}")
+    found.extend(
+        f"{view}.{key}() != {t.extra[key]}"
+        for key in ("slots", "stride")
+        if key in t.extra
+    )
+    if "dtype" in t.extra:
+        code, bits = DLPACK[str(t.extra["dtype"])]
+        found.append(f"{view}.dtype().code != {code}")
+        found.append(f"{view}.dtype().bits != {bits}")
+    if "dims" in t.extra:
+        dims = scalars.dims_of(t)
+        found.append(f"{view}.shape().size() != {len(dims)}")
+        found.extend(f"{view}.shape()[{i}] != {d}" for i, d in enumerate(dims))
+    if t.members:
+        found.append(f"{view}.count() != {len(t.members)}")
+        for i, m in enumerate(t.members):
+            found.append(f"{view}.member_offset({i}) != {m.offset}")
+            found.extend(mismatches(m.type, f"{view}.member({i})"))
+    return found
+
+
+def returns_none_of(conditions: Sequence[str]) -> str:
+    """Return a C++ return statement that is true when none of `conditions` holds."""
+    return "    return !(" + " ||\n             ".join(conditions) + ");"
+
+
+def box_functions(unit: BoxDesc, cname: str, prefix: str) -> list[str]:
+    """Return the C++ `check`, `read` and `write` of the box `unit`, whose struct is `cname`."""
+    struct = f"struct {cname}"
+    conditions = [
+        f"box.schema_hash() != {prefix}_SCHEMA_HASH",
+        f"box.record_size() != {unit.record_size}",
+        f"box.field_count() != {len(unit.fields)}",
+    ]
+    for i, m in enumerate(unit.fields):
+        conditions.append(f"box.field({i}).offset != {m.offset}")
+        conditions.extend(mismatches(m.type, f"box.field_type({i})"))
+    values = [
+        f"        {{{i}, bytes.subspan({m.offset}, {m.type.size})}},"
+        for i, m in enumerate(unit.fields)
+    ]
+    return [
+        f"template <> inline bool check<{struct}>(const sharedbox::handle &box) {{",
+        returns_none_of(conditions),
+        "}",
+        f"template <> inline sharedbox::result<{struct}> read<{struct}>(const sharedbox::handle &box) {{",
+        f"    {struct} value{{}};",
+        "    if (box.record_size() != sizeof value)",
+        "        return sharedbox::unexpected(sharedbox::status::range);",
+        "    const sharedbox::result<std::uint64_t> done =",
+        "        box.read_record(std::as_writable_bytes(std::span{&value, std::size_t{1}}));",
+        "    if (!done)",
+        "        return sharedbox::unexpected(done.error());",
+        "    return value;",
+        "}",
+        f"inline sharedbox::result<void> write(sharedbox::handle &box, const {struct} &value,",
+        "                                     sharedbox::seconds lock_timeout = sharedbox::seconds(5.0)) {",
+        "    const std::span<const std::byte> bytes = std::as_bytes(std::span{&value, std::size_t{1}});",
+        "    const sharedbox::value values[] = {",
+        *values,
+        "    };",
+        "    return box.write(values, lock_timeout);",
+        "}",
+    ]
+
+
+def item_check(unit: ItemDesc, cname: str, prefix: str) -> list[str]:
+    """Return the C++ `check` of the stream item type `unit`, whose struct is `cname`."""
+    conditions = [
+        f"stream.schema_hash() != {prefix}_SCHEMA_HASH",
+        f"stream.item_size() != {unit.type.size}",
+        *mismatches(unit.type, "item"),
+    ]
+    return [
+        f"template <> inline bool check<struct {cname}>(const sharedbox::stream &stream) {{",
+        "    const sharedbox::type_view item = stream.item_type();",
+        returns_none_of(conditions),
+        "}",
+    ]
 
 
 def snake(name: str) -> str:

@@ -1,0 +1,130 @@
+// Usage: roundtrip expect|fill|stream <type> <name>. Exit status 0 when every value matches, 1 on the first
+// that differs, 2 when the box or stream cannot be opened, read or written, 3 when check refuses it.
+#include <cstdio>
+#include <string_view>
+
+#include "codegen_types.h"
+
+namespace types = codegen_types;
+
+#define EXPECT(condition)                                                                                         \
+    if (!(condition)) {                                                                                           \
+        std::printf("differs: %s\n", #condition);                                                                 \
+        return 1;                                                                                                 \
+    }
+
+static int expect_scalars(const scalars &v) {
+    EXPECT(v.flag == 1);
+    EXPECT(v.count == -123456789012);
+    EXPECT(v.rate == 2.5);
+    EXPECT(v.phase.real == 1.5 && v.phase.imag == -2.0);
+    EXPECT(v.i8 == -8);
+    EXPECT(v.i16 == -1600);
+    EXPECT(v.i32 == -320000);
+    EXPECT(v.u8 == 200);
+    EXPECT(v.u16 == 60000);
+    EXPECT(v.u32 == 4000000000u);
+    EXPECT(v.u64 == 9223372036854775813ull);
+    EXPECT(v.f16 == 0x3E00);
+    EXPECT(v.f32 == 0.25f);
+    EXPECT(v.c64.real == 0.5f && v.c64.imag == -0.25f);
+    EXPECT(v.stamp == 1234567890123);
+    return 0;
+}
+
+static void fill_scalars(scalars &v) {
+    v.flag = 1;
+    v.count = -123456789012;
+    v.rate = 2.5;
+    v.phase.real = 1.5;
+    v.phase.imag = -2.0;
+    v.i8 = -8;
+    v.i16 = -1600;
+    v.i32 = -320000;
+    v.u8 = 200;
+    v.u16 = 60000;
+    v.u32 = 4000000000u;
+    v.u64 = 9223372036854775813ull;
+    v.f16 = 0x3E00;
+    v.f32 = 0.25f;
+    v.c64.real = 0.5f;
+    v.c64.imag = -0.25f;
+    v.stamp = 1234567890123;
+}
+
+static int expect_grid(const grid &v) {
+    for (int i = 0; i < GRID_IMAGE_DIM0; ++i)
+        for (int j = 0; j < GRID_IMAGE_DIM1; ++j)
+            EXPECT(v.image[i][j] == static_cast<float>(i * 3 + j + 1));
+    EXPECT(v.count == 7);
+    return 0;
+}
+
+static void fill_grid(grid &v) {
+    for (int i = 0; i < GRID_IMAGE_DIM0; ++i)
+        for (int j = 0; j < GRID_IMAGE_DIM1; ++j)
+            v.image[i][j] = static_cast<float>(i * 3 + j + 1);
+    v.count = 7;
+}
+
+static int expect_nested(const nested &v) {
+    EXPECT(v.point.x == 1.25 && v.point.y == -3);
+    EXPECT(v.tagged._0 == -4);
+    EXPECT(v.tagged._1.x == 2.5 && v.tagged._1.y == 9);
+    return 0;
+}
+
+static void fill_nested(nested &v) {
+    v.point.x = 1.25;
+    v.point.y = -3;
+    v.tagged._0 = -4;
+    v.tagged._1.x = 2.5;
+    v.tagged._1.y = 9;
+}
+
+template <class T>
+static int run(std::string_view mode, sharedbox::handle &box, int (*validate)(const T *), int (*expect)(const T &),
+               void (*fill)(T &)) {
+    if (!types::check<T>(box)) {
+        std::puts("check refused");
+        return 3;
+    }
+    if (mode == "fill") {
+        T value{};
+        fill(value);
+        return types::write(box, value) ? 0 : 2;
+    }
+    const sharedbox::result<T> value = types::read<T>(box);
+    if (!value)
+        return 2;
+    EXPECT(validate(&*value) == 0);
+    return expect(*value);
+}
+
+static int check_stream(std::string_view type, const char *name) {
+    sharedbox::result<sharedbox::stream> stream = sharedbox::stream::open(name, sharedbox::seconds(5.0));
+    if (!stream)
+        return 2;
+    const bool same = type == "point"  ? types::check<point>(*stream)
+                      : type == "pair" ? types::check<pair>(*stream)
+                                       : types::check<cleaned>(*stream);
+    std::puts(same ? "check passed" : "check refused");
+    return same ? 0 : 3;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 4)
+        return 2;
+    const std::string_view mode = argv[1];
+    const std::string_view type = argv[2];
+    if (mode == "stream")
+        return check_stream(type, argv[3]);
+    sharedbox::result<sharedbox::handle> box = sharedbox::handle::open(argv[3], sharedbox::seconds(5.0));
+    if (!box)
+        return 2;
+    if (type == "scalars")
+        return run<scalars>(mode, *box, scalars_validate, expect_scalars, fill_scalars);
+    if (type == "grid")
+        return run<grid>(mode, *box, grid_validate, expect_grid, fill_grid);
+    return run<nested>(mode, *box, nested_validate, expect_nested, fill_nested);
+}

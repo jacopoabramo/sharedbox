@@ -16,3 +16,8 @@ set_target_properties(header_cpp PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRE
 add_executable(validate validate.c)
 target_include_directories(validate PRIVATE ${GENERATED_DIR})
 set_target_properties(validate PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+
+add_executable(roundtrip roundtrip.cpp)
+target_include_directories(roundtrip PRIVATE ${GENERATED_DIR})
+target_link_libraries(roundtrip PRIVATE sharedbox::headers)
+set_target_properties(roundtrip PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
