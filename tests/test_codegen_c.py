@@ -208,6 +208,16 @@ def test_two_item_types_of_one_layout_get_their_own_struct_and_check() -> None:
         assert re.search(rf"check<(struct )?{name}>\(const sharedbox::stream", text)
 
 
+def test_two_items_of_one_record_type_get_their_own_struct_and_views() -> None:
+    """Give each of two items of one record type with a list its own struct and its own view."""
+    text = emit(
+        [describe(Track, "Track"), describe(Track, "Replay")], HEADER, "codegen_types"
+    )
+    for name in ("track", "replay"):
+        assert f"struct {name} {{" in text
+        assert text.count(f"samples(const struct {name} &value)") == 1
+
+
 def test_a_packed_struct_fails_the_alignment_assert(tmp_path: Path) -> None:
     """Fail the build with "layout changed" when the structs are packed to 1 byte."""
     text = corpus().replace("\nstruct ", "\n#pragma pack(push, 1)\nstruct ", 1)

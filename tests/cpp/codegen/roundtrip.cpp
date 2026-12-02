@@ -261,24 +261,24 @@ static void corrupt_choices(types::choices &v, std::string_view field) {
         v.word.str.data_len = 6;
 }
 
-static int expect_collections(const collections &v) {
+static int expect_collections(const types::collections &v) {
     const auto points = types::points(v);
     EXPECT(points.size() == 2);
     EXPECT(points[0].x == 1.5 && points[0].y == -2);
     EXPECT(points[1].x == -0.25 && points[1].y == 7);
-    const std::span<const std::uint8_t> flags = types::flags(v);
-    EXPECT(flags.size() == 3 && flags[0] == 1 && flags[1] == 0 && flags[2] == 1);
+    const std::span<const sbx_bool> flags = types::flags(v);
+    EXPECT(flags.size() == 3 && flags[0] && !flags[1] && flags[2]);
     const auto ids = types::ids(v);
     EXPECT(ids.size() == 2);
     EXPECT((ids[0] == 3 && ids[1] == -5) || (ids[0] == -5 && ids[1] == 3));
     const auto marks = types::marks(v);
     EXPECT(marks.size() == 2);
-    EXPECT(marks[0].key == -300 && marks[0].value == 1 && marks[1].key == 12 && marks[1].value == 0);
+    EXPECT(marks[0].key == -300 && marks[0].value && marks[1].key == 12 && !marks[1].value);
     const auto frame = types::frame(v);
     EXPECT(v.frame.shape[0] == 2 && v.frame.shape[1] == 3 && frame.size() == 6);
     for (std::size_t i = 0; i < frame.size(); ++i)
         EXPECT(frame[i] == i + 1);
-    collections over = v;
+    types::collections over = v;
     over.flags.length = COLLECTIONS_FLAGS_CAPACITY + 3;
     over.frame.shape[0] = COLLECTIONS_FRAME_MAX_DIM0 + 6;
     EXPECT(types::flags(over).size() == COLLECTIONS_FLAGS_CAPACITY);
@@ -303,24 +303,24 @@ static int expect_collections(const collections &v) {
     return 0;
 }
 
-static void fill_collections(collections &v) {
+static void fill_collections(types::collections &v) {
     v.points.length = 2;
     v.points.items[0].x = 1.5;
     v.points.items[0].y = -2;
     v.points.items[1].x = -0.25;
     v.points.items[1].y = 7;
     v.flags.length = 3;
-    v.flags.items[0] = 1;
-    v.flags.items[1] = 0;
-    v.flags.items[2] = 1;
+    v.flags.items[0] = true;
+    v.flags.items[1] = false;
+    v.flags.items[2] = true;
     v.ids.length = 2;
     v.ids.items[0] = 3;
     v.ids.items[1] = -5;
     v.marks.length = 2;
     v.marks.items[0].key = -300;
-    v.marks.items[0].value = 1;
+    v.marks.items[0].value = true;
     v.marks.items[1].key = 12;
-    v.marks.items[1].value = 0;
+    v.marks.items[1].value = false;
     v.frame.shape[0] = 2;
     v.frame.shape[1] = 3;
     for (int i = 0; i < 6; ++i)
@@ -354,7 +354,7 @@ static void fill_collections(collections &v) {
     std::memcpy(v.words.items[1].value, "cdefg", 5);
 }
 
-static void corrupt_collections(collections &v, std::string_view) { v.flags.items[0] = 2; }
+static void corrupt_collections(types::collections &v, std::string_view) { v.flags.items[0].byte = 2; }
 
 template <class T>
 static int run(std::string_view mode, sharedbox::handle &box, int (*validate)(const T *), int (*expect)(const T &),
