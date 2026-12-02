@@ -360,8 +360,10 @@ with a message that names the values it found. An `IntEnum` numbered with
 The generator also refuses an enum whose type name is the name of the member
 that holds it, such as a class `mode` on a field `mode`, because C++ rejects
 that declaration. A union names each member after its type in snake case, so a
-union of `Color` has the member `color`. A union of a class named `color` is
-refused, because its member would also be `color`.
+union of `Color` has the member `color`, and a union of an enum class named
+`color` is refused for the same reason as the field `mode` above. A record
+named `color` is accepted, because its member is declared as
+`struct color color;`.
 
 A flag is stored as its `uint64_t` bits, with a constant for each member,
 including a member of several bits (`ADMIN = 12` gives a constant of `0xc`).
