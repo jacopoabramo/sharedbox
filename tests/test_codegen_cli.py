@@ -189,3 +189,49 @@ def test_cmake_regenerates_after_editing_another_packages_record(
     edited = compile_app()
     assert edited.returncode == 0, edited.stdout + edited.stderr
     assert "int64_t y;" in header.read_text(encoding="utf-8")
+
+
+BOXES = """\
+from sharedbox import SharedBox
+
+
+class Base(SharedBox):
+    rate_hz: float
+
+
+class Motor(SharedBox):
+    speed: int
+"""
+TYPES_WITH_BOXES = """\
+from boxes_pkg.boxes import Base, Motor
+
+
+class Derived(Base):
+    count: int
+"""
+
+
+@pytest.mark.parametrize("argument", ["app_types:Motor", "app_types:Derived"])
+def test_the_depfile_names_the_module_of_a_box_and_of_its_base(
+    tmp_path: Path, argument: str
+) -> None:
+    """List the module of a box another package defines, or whose base it defines."""
+    boxes = tmp_path / "boxes_pkg" / "boxes.py"
+    boxes.parent.mkdir()
+    (boxes.parent / "__init__.py").write_text("")
+    boxes.write_text(BOXES)
+    (tmp_path / "app_types.py").write_text(TYPES_WITH_BOXES)
+    result = generate(
+        argument,
+        "-o",
+        str(tmp_path / "out.h"),
+        "--depfile",
+        str(tmp_path / "out.h.d"),
+        path=tmp_path,
+        cwd=TESTS,
+    )
+    assert result.returncode == 0, result.stderr
+    _, _, dependencies = (tmp_path / "out.h.d").read_text().partition(": ")
+    listed = dependencies.split()
+    assert boxes.resolve().as_posix() in listed
+    assert not [f for f in listed if f.endswith("/sharedbox/_box.py")]

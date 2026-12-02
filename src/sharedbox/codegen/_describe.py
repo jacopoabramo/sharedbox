@@ -81,7 +81,8 @@ def describe(
 ) -> BoxDesc | ItemDesc:
     """Describe the `SharedBox` subclass or stream item type `obj`, naming it `name`.
 
-    Each record class met, at any depth, is added to `classes` when it is given.
+    A box class `obj`, each record class met at any depth and the base classes of both are added
+    to `classes` when it is given.
 
     Raises
     ------
@@ -93,6 +94,7 @@ def describe(
     if classes is None:
         classes = set()
     if is_box_class(obj):
+        classes.update(obj.__mro__)
         layout = obj.__layout__
         doc, attributes = docs(obj)
         written = {f.name: f.doc for f in fields(obj)}
@@ -130,11 +132,11 @@ def describe(
 
 
 def type_desc(spec: TypeSpec, classes: set[type]) -> TypeDesc:
-    """Describe how values of `spec` are stored, adding each record class met to `classes`."""
+    """Describe how values of `spec` are stored, adding each record class met, and its bases, to `classes`."""
     owner = spec.info[1] if spec.kind == "record" else None
     attributes: dict[str, str] = {}
     if isinstance(owner, type):
-        classes.add(owner)
+        classes.update(owner.__mro__)
         attributes = docs(owner)[1]
     members = tuple(
         MemberDesc(

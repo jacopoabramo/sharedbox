@@ -64,10 +64,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             if name.partition(".")[0] in tops
             and (file := getattr(loaded, "__file__", None)) is not None
         }
+        own = {"sharedbox", *sys.stdlib_module_names}
         files.update(
             Path(file).resolve().as_posix()
             for cls in classes
-            if (file := getattr(sys.modules.get(cls.__module__), "__file__", None))
+            if cls.__module__.partition(".")[0] not in own
+            and (file := getattr(sys.modules.get(cls.__module__), "__file__", None))
             is not None
         )
         files.update(

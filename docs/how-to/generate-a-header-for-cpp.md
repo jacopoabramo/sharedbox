@@ -90,11 +90,12 @@ says how CMake finds `sharedbox` in the first place.
 
 The generator also writes a dependency file naming the `.py` file of every
 module that can change the header: the modules of your types' top-level
-packages, the module of every record class a type holds, wherever it
-lives, and the modules of `sharedbox.codegen` itself. CMake reads it, so
-when you edit `_types.py`, edit a record in another package or upgrade
-`sharedbox`, the next build generates the header again. A build that
-changes nothing leaves the header alone.
+packages, the module of every box class you pass and of its base classes,
+the module of every record class a type holds, wherever they live, and the
+modules of `sharedbox.codegen` itself. CMake reads it, so when you edit
+`_types.py`, edit a box or record in another package, or upgrade
+`sharedbox`, the next build generates the header again. A build that changes
+nothing leaves the header alone.
 
 ## Generate the header without CMake
 
@@ -164,8 +165,8 @@ both languages.
 
 Some names would make the header fail to compile, so the generator refuses
 them with a message. Because a namespace and a struct cannot share a name,
-it refuses a header named after one of its structs or functions, such as
-`settings.h` or `settings_validate.h` for `Settings`. It also refuses two
+it refuses a header named after one of its structs or `validate` functions,
+such as `settings.h` or `settings_validate.h` for `Settings`. It also refuses two
 arguments whose structs would take one name, and two Python names that would
 become one C name, such as the fields `int` and `int_`, which both become
 the member `int_`, or `v` and `V`, which both become the constant

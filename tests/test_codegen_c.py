@@ -322,3 +322,14 @@ def test_a_class_named_update_gets_another_struct_name(tmp_path: Path) -> None:
         assert f"struct {name} {{" not in text
     result = build(text, tmp_path, "header_cpp")
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_a_header_named_like_a_generated_function_is_built(tmp_path: Path) -> None:
+    """Build update.h of a box Settings as C++ and still refuse settings.h."""
+    unit = describe(MotorA, "Settings")
+    with pytest.raises(ValueError, match=r"^settings\.h: the C\+\+ namespace settings"):
+        emit([unit], "settings.h", "x")
+    for name in ("check", "read", "write", "update", "record_values"):
+        emit([unit], f"{name}.h", "x")
+    result = build(emit([unit], "update.h", "x"), tmp_path, "header_cpp")
+    assert result.returncode == 0, result.stdout + result.stderr

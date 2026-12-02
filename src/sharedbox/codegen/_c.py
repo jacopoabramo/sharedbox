@@ -418,7 +418,8 @@ def emit(units: Sequence[BoxDesc | ItemDesc], header: str, source: str) -> str:
         )
     cpp.append(UPDATE)
     namespace = identifier(PurePath(header).stem)
-    if namespace in ctx.taken or namespace in {f"{c}_validate" for c in names}:
+    clashing = ctx.taken - FUNCTIONS | {f"{c}_validate" for c in names}
+    if namespace in clashing:
         raise ValueError(
             f"{header}: the C++ namespace {namespace} would have the name of a struct"
             " or function of the header; give the header another name"
