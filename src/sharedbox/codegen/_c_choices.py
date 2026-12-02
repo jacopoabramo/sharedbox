@@ -153,19 +153,22 @@ def choice_struct(t: TypeDesc, hint: str, ctx: Context) -> str:
         note = f"offset {m.offset}" + (
             f", {m.type.label}" if union and m.type.label else ""
         )
+        first, _, kind_note = declared[0].partition(" /* ")
+        if kind_note:
+            note += f"; {kind_note.removesuffix(' */')}"
         if wrapped(t, m, ctx):
             body.append(f"{indent}struct {{ /* {note} */")
             inner = ctx.emitter(m.type).declare(m.type, "data", ctx)
             body.extend(f"{indent}    {line}" for line in inner)
             body.append(f"{indent}}} {name};")
-            declared = [f"{name};"]
+            first = f"{name};"
         else:
-            body.append(f"{indent}{declared[0]} /* {note} */")
+            body.append(f"{indent}{first} /* {note} */")
             body.extend(f"{indent}{line}" for line in declared[1:])
-        first = re.search(r"(\w+)(?:\[\d+\])*;$", declared[0])
-        assert first is not None, declared[0]
+        member = re.search(r"(\w+)(?:\[\d+\])*;$", first)
+        assert member is not None, first
         ctx.asserts.append(
-            f"SHAREDBOX_LAYOUT_ASSERT(offsetof(struct {cname}, {first[1]}) == {m.offset});"
+            f"SHAREDBOX_LAYOUT_ASSERT(offsetof(struct {cname}, {member[1]}) == {m.offset});"
         )
         function = f"as_{name}" if union else "value"
         returned = f"{head} == {selector(t, i)} ? &{name} : nullptr"

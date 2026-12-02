@@ -5,6 +5,7 @@ import re
 import shutil
 import subprocess
 from collections.abc import Callable, Mapping
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from typing import Annotated
@@ -144,6 +145,18 @@ def test_members_carry_the_encoding_a_reader_needs() -> None:
     assert re.search(
         r"int32_t day; /\* offset \d+; ordinal of date\.toordinal\(\) \*/", text
     )
+
+
+class Dated(SharedBox):
+    day: date | None
+    when: date | np.int8
+
+
+def test_a_date_inside_a_choice_carries_its_note() -> None:
+    """Put a date's note in the comment of its member inside an optional and a union."""
+    text = emit([describe(Dated, "Dated")], "dated_types.h", "dated_types")
+    assert "int32_t data; /* offset 4; ordinal of date.toordinal() */" in text
+    assert "int32_t date; /* offset 4, date; ordinal of date.toordinal() */" in text
 
 
 def test_names_are_cleaned() -> None:
