@@ -111,6 +111,9 @@ KEYWORDS = frozenset(
 )
 """Words a C or C++ compiler reserves, which a name in the header must not be."""
 
+FUNCTIONS = frozenset(["check", "read", "write", "update", "record_values"])
+"""Names of the C++ functions every header declares, which no struct of its namespace may take."""
+
 ASSERT = """\
 #ifndef SHAREDBOX_LAYOUT_ASSERT
 #ifdef __cplusplus
@@ -127,8 +130,10 @@ template <class T> bool check(const sharedbox::stream &stream) = delete;
 template <class T> sharedbox::result<T> read(const sharedbox::handle &box) = delete;"""
 
 UPDATE = """// update<T> takes the write lock, copies the record into a T, calls change(T &), stores the fields and releases
-// the lock, counting a write only on the fields whose bytes changed, and returns the stored value. A change that
-// throws leaves the record as it was and releases the lock. Call check<T> first.
+// the lock, counting a write only on the fields whose bytes changed, and returns the stored value. It returns
+// the error of begin_record_write, such as status::lock_timeout, when the lock is not taken within lock_timeout,
+// and status::range when a value does not fit its field, leaving the record as it was. An exception from change
+// propagates after the lock is released, with the record as it was. Call check<T> first.
 template <class T, class F>
 sharedbox::result<T> update(sharedbox::handle &box, F &&change,
                             sharedbox::seconds lock_timeout = sharedbox::seconds(5.0)) {
@@ -187,7 +192,7 @@ class Context:
         self.asserts: list[str] = []
         self.known: list[tuple[TypeDesc, str]] = []
         self.defined: set[str] = set()
-        self.taken: set[str] = set()
+        self.taken: set[str] = set(FUNCTIONS)
         self.constants: list[str] = []
         self.claimed: dict[str, tuple[str, str]] = {}
         """For each C name, said with where it lives, the Python name it stands for and its line."""
@@ -341,14 +346,16 @@ def emit(units: Sequence[BoxDesc | ItemDesc], header: str, source: str) -> str:
         the C++ namespace, which is the stem of `header`.
     """
     ctx = Context()
-    names = [ctx.clean(snake(unit.name), 0) for unit in units]
-    for i, (unit, cname) in enumerate(zip(units, names, strict=True)):
-        if cname in names[:i]:
+    wanted = [ctx.clean(snake(unit.name), 0) for unit in units]
+    for i, (unit, cname) in enumerate(zip(units, wanted, strict=True)):
+        if cname in wanted[:i]:
             raise ValueError(
-                f"{header}: {units[names.index(cname)].name} and {unit.name} both become"
+                f"{header}: {units[wanted.index(cname)].name} and {unit.name} both become"
                 f" struct {cname}; rename one"
             )
-        ctx.taken.add(cname)
+    ctx.taken.update(wanted)
+    names = [ctx.name(cname) if cname in FUNCTIONS else cname for cname in wanted]
+    for unit, cname in zip(units, names, strict=True):
         if isinstance(unit, ItemDesc) and unit.type.kind in ("record", "tuple"):
             ctx.known.append((unit.type, cname))
     validates: list[str] = []

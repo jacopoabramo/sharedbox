@@ -39,9 +39,10 @@ struct boolean {
 static_assert(sizeof(boolean) == 1 && std::is_trivially_copyable_v<boolean> && std::is_standard_layout_v<boolean>);
 
 // Takes the write lock, copies the record into a T, calls change(T &), stores the fields values_of gives and
-// releases the lock, counting a write only on the fields whose bytes changed, and returns the stored value. A
-// change or values_of that throws releases the lock with the record untouched and the exception propagates.
-// status::range when the record is not a T's size, or a value does not fit its field.
+// releases the lock, counting a write only on the fields whose bytes changed, and returns the stored value.
+// Returns status::range when the record is not a T's size or a value does not fit its field, and the error of
+// begin_record_write, such as status::lock_timeout, when the lock is not taken within lock_timeout. An exception
+// from change or values_of propagates after the lock is released, with the record untouched.
 template <class T, class Values, class F>
 result<T> update_record(handle &box, Values &&values_of, F &&change, seconds lock_timeout) {
     static_assert(std::is_trivially_copyable_v<T>);

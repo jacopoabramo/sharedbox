@@ -175,11 +175,11 @@ def test_update_changes_one_field_and_counts_only_it(
     seen: queue.Queue[str] = queue.Queue()
     with Scalars.create(unique_name, **INITIAL[Scalars]) as box:
         watches = {name: box.watch(name) for name in INITIAL[Scalars]}
+        futures = {name: watch.future() for name, watch in watches.items()}
         box.events.connect(lambda info: seen.put(info.signal.name))
         result = run(program, "update", "scalars", unique_name)
         assert (result.returncode, result.stdout.strip()) == (0, "2")
         assert seen.get(timeout=5) == "count"
-        futures = {name: watch.future() for name, watch in watches.items()}
         futures.pop("count").result(timeout=5)
         done, _ = wait(futures.values(), timeout=0.3)
         assert not done

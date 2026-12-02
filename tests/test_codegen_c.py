@@ -194,6 +194,26 @@ class Typeof(SharedBox):
     typeof: int
 
 
+class Update(SharedBox):
+    count: int
+
+
+class Check(SharedBox):
+    count: int
+
+
+class Read(SharedBox):
+    count: int
+
+
+class Write(SharedBox):
+    count: int
+
+
+class RecordValues(SharedBox):
+    count: int
+
+
 class MotorA(SharedBox):
     speed: int
 
@@ -288,3 +308,17 @@ def test_assigning_an_int_to_a_boolean_fails_to_compile(tmp_path: Path) -> None:
     result = build(corpus(), tmp_path, "wrong_bool")
     assert result.returncode != 0
     assert re.search(r"wrong_bool\.cpp.*delete", result.stdout + result.stderr)
+
+
+def test_a_class_named_update_gets_another_struct_name(tmp_path: Path) -> None:
+    """Rename the struct of a class named like a generated function, and build the header."""
+    units = [
+        describe(cls, cls.__name__)
+        for cls in (Update, Check, Read, Write, RecordValues)
+    ]
+    text = emit(units, HEADER, "codegen_types")
+    for name in ("update", "check", "read", "write", "record_values"):
+        assert f"struct {name}_2 {{" in text
+        assert f"struct {name} {{" not in text
+    result = build(text, tmp_path, "header_cpp")
+    assert result.returncode == 0, result.stdout + result.stderr
