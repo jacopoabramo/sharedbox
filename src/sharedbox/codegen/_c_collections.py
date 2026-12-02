@@ -35,21 +35,17 @@ def slot_members(t: TypeDesc) -> tuple[MemberDesc, ...]:
     return (MemberDesc("value", 0, t.members[0].type),)
 
 
-def bare_items(t: TypeDesc, ctx: Context) -> str | None:
-    """Return the declaration of `items` as an array of the elements of the list or set `t`.
+def bare(t: TypeDesc) -> bool:
+    """Whether the items of `t` are its elements, declared as an array of them.
 
-    Return None for a dict, and for an element that takes several C members, such as a str's
-    length and characters, or leaves padding in its slot: those items need a struct of their own.
+    False for a dict, and for an element that takes several C members, a str's or bytes' length
+    and characters, or leaves padding in its slot: those items need a struct of their own. The
+    test reads the kind, because declaring a member can define a type.
     """
     if t.kind == "dict":
-        return None
+        return False
     element = t.members[0].type
-    if element.size != slots_of(t)[1]:
-        return None
-    declared = ctx.emitter(element).declare(element, "items", ctx)
-    if len(declared) != 1:
-        return None
-    return re.sub(r"\bitems\b", f"items[{t.capacity}]", declared[0], count=1)
+    return element.size == slots_of(t)[1] and element.kind not in ("str", "bytes")
 
 
 NOTES = {
@@ -75,17 +71,24 @@ class Collection:
 
     def define(self, t: TypeDesc, cname: str, ctx: Context) -> None:
         slots, stride = slots_of(t)
-        outer, ctx.scope = ctx.scope, cname
-        items = bare_items(t, ctx)
-        ctx.scope = outer
-        if items is None:
+        note = f"offset {slots}"
+        if bare(t):
+            element = t.members[0].type
+            outer, ctx.scope = ctx.scope, cname
+            declared = ctx.emitter(element).declare(element, "items", ctx)
+            ctx.scope = outer
+            first, _, kind_note = declared[0].partition(" /* ")
+            items = re.sub(r"\bitems\b", f"items[{t.capacity}]", first, count=1)
+            if kind_note:
+                note += f"; {kind_note.removesuffix(' */')}"
+        else:
             item = ctx.name(f"{cname}_item")
             ctx.define(item, slot_members(t), stride, "")
             items = f"struct {item} items[{t.capacity}];"
         lines = [f"struct {cname} {{", "    uint32_t length; /* offset 0 */"]
         if slots > 4:
             lines.append(f"    {ctx.pad(slots - 4)} /* offset 4 */")
-        lines.append(f"    {items} /* offset {slots}{NOTES.get(t.kind, '')} */")
+        lines.append(f"    {items} /* {note}{NOTES.get(t.kind, '')} */")
         end = slots + t.capacity * stride
         if t.size > end:
             lines.append(
@@ -103,12 +106,11 @@ class Collection:
         ctx.known.append((t, cname))
 
     def invalid(self, t: TypeDesc, expr: str, ctx: Context) -> list[str]:
-        bare = bare_items(t, ctx) is not None
         conditions = [
             condition
             for m in slot_members(t)
             for condition in ctx.emitter(m.type).invalid(
-                m.type, "v->items[i]" if bare else f"v->items[i].{m.name}", ctx
+                m.type, "v->items[i]" if bare(t) else f"v->items[i].{m.name}", ctx
             )
         ]
         if not conditions:
@@ -129,14 +131,13 @@ class Collection:
         return [f"{function}(&{expr})"]
 
     def constants(self, t: TypeDesc, prefix: str, ctx: Context) -> list[str]:
-        bare = bare_items(t, ctx) is not None
         return [
             f"#define {prefix}_CAPACITY {t.capacity}",
             *(
                 line
                 for m in slot_members(t)
                 for line in ctx.emitter(m.type).constants(
-                    m.type, prefix if bare else f"{prefix}_{m.name.upper()}", ctx
+                    m.type, prefix if bare(t) else f"{prefix}_{m.name.upper()}", ctx
                 )
             ),
         ]

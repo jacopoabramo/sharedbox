@@ -2,11 +2,12 @@
 // [<field>]. Exit status 0 when every value matches, 1 on the first that differs, 2 when the box or stream cannot
 // be opened, read or written, 3 when check refuses it. corrupt writes a scalars whose bool holds 2, a collections
 // whose first flag holds 2, a choices whose <field> breaks a rule, or an encoded that breaks the rule named
-// <field>, and prints what validate returns for it. level prints the integer a choices' level casts to. note prints the length and the bytes of a choices'
-// note, read through value(). update adds 1 to a scalars' count and prints the count it returns; update-throws
-// throws from the change, checks that count is still 1 and then writes the values fill writes. update-length makes
-// an encoded update set the length of its str, then of its bytes, above the capacity, checks that each returns
-// status::range and stores nothing, and then writes the values fill writes.
+// <field>, and prints what validate returns for it. level prints the integer a choices' level casts to. note
+// prints the length and the bytes of a choices' note, read through value(). update adds 1 to a scalars' count and
+// prints the count it returns; update-throws throws from the change, checks that count is still 1 and then writes
+// the values fill writes. update-length makes an encoded update set the length of its str, then of its bytes,
+// above the capacity, checks that each returns status::range and stores nothing, and then writes the values fill
+// writes.
 #include <cstdint>
 #include <cstdio>
 #include <cstring>

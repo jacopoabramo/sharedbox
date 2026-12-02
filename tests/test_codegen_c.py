@@ -218,6 +218,14 @@ def test_two_items_of_one_record_type_get_their_own_struct_and_views() -> None:
         assert text.count(f"samples(const struct {name} &value)") == 1
 
 
+def test_a_list_of_enum_or_literal_defines_its_enum_once() -> None:
+    """Define the enum of a list's Enum and of a list's Literal once each, as the items' type."""
+    text = emit([describe(ChoiceLists, "ChoiceLists")], HEADER, "codegen_types")
+    assert text.count("enum class ") == 2
+    assert "    Color items[3]; /* offset 4 */" in text
+    assert "    choice_lists_modes_items items[2]; /* offset 4 */" in text
+
+
 def test_a_packed_struct_fails_the_alignment_assert(tmp_path: Path) -> None:
     """Fail the build with "layout changed" when the structs are packed to 1 byte."""
     text = corpus().replace("\nstruct ", "\n#pragma pack(push, 1)\nstruct ", 1)
@@ -740,6 +748,11 @@ class LengthsFitClash(SharedBox):
 
 class Priced(SharedBox):
     price: Annotated[Decimal, Capacity(10)]
+
+
+class ChoiceLists(SharedBox):
+    colors: Annotated[list[Color], Capacity(3)]
+    modes: Annotated[list[Literal["a", "b"]], Capacity(2)]
 
 
 @pytest.mark.parametrize(
