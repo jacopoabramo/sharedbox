@@ -142,6 +142,7 @@ class Collection:
         ctx.asserts.append(
             f"SHAREDBOX_LAYOUT_ASSERT(sizeof(struct {cname}) == {t.size});"
         )
+        ctx.assert_alignment(cname, slot_members(t), 4)
         ctx.defined.add(cname)
         ctx.known.append((t, cname))
 

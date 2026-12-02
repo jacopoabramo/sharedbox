@@ -469,9 +469,11 @@ class Context:
         self.assert_alignment(cname, members)
         self.scope = outer
 
-    def assert_alignment(self, cname: str, members: Sequence[MemberDesc]) -> None:
-        """Assert that `struct cname` has the largest `c_alignment` of `members`, or 1 for none."""
-        alignment = max((c_alignment(m.type) for m in members), default=1)
+    def assert_alignment(
+        self, cname: str, members: Sequence[MemberDesc], least: int = 1
+    ) -> None:
+        """Assert that `struct cname` has the largest `c_alignment` of `members`, or `least` if that is larger."""
+        alignment = max([least, *(c_alignment(m.type) for m in members)])
         self.asserts.append(
             f"SHAREDBOX_LAYOUT_ASSERT(SHAREDBOX_ALIGNOF(struct {cname}) == {alignment});"
         )

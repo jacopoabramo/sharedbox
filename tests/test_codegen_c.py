@@ -936,6 +936,30 @@ def test_a_collection_or_a_timed_in_a_choice_builds(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+class Aligned(SharedBox):
+    narrow: Annotated[BoundedList[np.int8], Capacity(3)]
+    wide: Annotated[BoundedList[np.int64], Capacity(3)]
+    pairs: Annotated[BoundedDict[np.int8, float], Capacity(2)]
+    marks: Annotated[BoundedDict[np.int16, bool], Capacity(2)]
+
+
+def test_collection_structs_assert_their_alignment() -> None:
+    """Assert each collection and item struct's alignment: its length's 4 or its largest member's alignment."""
+    text = emit([describe(Aligned, "Aligned")], HEADER, "codegen_types")
+    for name, alignment in [
+        ("aligned_narrow", 4),
+        ("aligned_wide", 8),
+        ("aligned_pairs", 8),
+        ("aligned_pairs_item", 8),
+        ("aligned_marks", 4),
+        ("aligned_marks_item", 2),
+    ]:
+        assert (
+            f"SHAREDBOX_LAYOUT_ASSERT(SHAREDBOX_ALIGNOF(struct {name}) == {alignment});"
+            in text
+        ), name
+
+
 @pytest.mark.parametrize(
     ("unit", "message"),
     [
