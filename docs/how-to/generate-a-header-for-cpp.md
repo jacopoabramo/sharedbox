@@ -78,16 +78,23 @@ sharedbox_generate_header(_producer
 `TYPES` names each type as `module:attribute`. `PYTHONPATH` lets the
 generator import your package from its source folder, because the package
 is not installed yet while it builds. The function writes the header into
-`sharedbox_generated/` in the build folder, adds that folder to the
-target's include path and builds the header before the target. It runs the generator with `Python_EXECUTABLE`, so call
-`find_package(Python)` first; configure stops with a message if you
-don't. [Build against the header](accept-a-box-in-cpp.md#build-against-the-header)
+`sharedbox_generated/` in the build folder and builds it before the target.
+It puts two folders on the target's include path: that one and
+`sharedbox`'s own include folder. Every generated header includes
+`sharedbox/codegen.h`, so even a C target that doesn't link
+`sharedbox::headers` finds it. The function runs the generator with
+`Python_EXECUTABLE`, so call `find_package(Python)` first; configure stops
+with a message if you don't.
+[Build against the header](accept-a-box-in-cpp.md#build-against-the-header)
 says how CMake finds `sharedbox` in the first place.
 
-The generator also writes a dependency file listing every module of your
-package it imported. CMake reads it, so when you edit `_types.py` the next
-build generates the header again, and a build that changes nothing leaves
-the header alone.
+The generator also writes a dependency file naming the `.py` file of every
+module that can change the header: the modules of your types' top-level
+packages, the module of every record class a type holds, wherever it
+lives, and the modules of `sharedbox.codegen` itself. CMake reads it, so
+when you edit `_types.py`, edit a record in another package or upgrade
+`sharedbox`, the next build generates the header again. A build that
+changes nothing leaves the header alone.
 
 ## Generate the header without CMake
 
@@ -99,7 +106,9 @@ python -m sharedbox.codegen my_package._types:Settings my_package._types:Sample 
 ```
 
 `-o` names the header and `--depfile`, which is optional, names a
-Make-style dependency file. If an argument names something the generator
+Make-style dependency file. The header includes `sharedbox/codegen.h`, so
+your compiler needs the folder that `sharedbox.get_include()` returns on its
+include path. If an argument names something the generator
 cannot describe, such as a module that fails to import, an attribute that
 is neither a box class nor an item type, or a field of a kind the generator
 does not cover yet, the command prints a message naming the argument, or
@@ -136,21 +145,60 @@ Where `sharedbox` leaves a gap between two fields, the struct fills it with
 a `uint8_t _padN[k]` member, so `sizeof(struct settings)` is the size of the
 record. `sharedbox` puts every field at a multiple of its alignment, so the
 compiler adds no padding of its own and every member is aligned for its
-type: you can take a pointer to one. The header asserts every member's offset and every struct's size
-with `_Static_assert`, or `static_assert` in C++, so if the struct ever
-disagrees with `sharedbox`'s layout, your build fails with "layout changed"
-before anything reads a wrong byte.
+type: you can take a pointer to one. The header asserts every member's
+offset and every struct's size and alignment with `_Static_assert`, or
+`static_assert` in C++, so if the struct ever disagrees with `sharedbox`'s
+layout, your build fails with "layout changed" before anything reads a wrong
+byte.
 
 A struct member keeps the Python name unless that name is a C keyword, which
 gets a `_` suffix (`int_`), or is not an ASCII identifier, which becomes the
 field's position (`_1`); the comment beside the member gives the Python
-name either way. The C++ part sits in a namespace named after the header
-file, here `my_package_types`. Because a namespace and a struct cannot share
-a name, the generator refuses a header named after one of its types, such
-as `settings.h` for `Settings`. It also refuses two Python names that would
+name either way.
+
+In C++ the structs, their asserts, `validate` and the functions of the next
+section sit in a namespace named after the header file, here
+`my_package_types`, so you write `my_package_types::settings`. C has no
+namespaces, so the same names are global there. The macros are global in
+both languages.
+
+Some names would make the header fail to compile, so the generator refuses
+them with a message. Because a namespace and a struct cannot share a name,
+it refuses a header named after one of its structs or functions, such as
+`settings.h` or `settings_validate.h` for `Settings`. It also refuses two
+arguments whose structs would take one name, and two Python names that would
 become one C name, such as the fields `int` and `int_`, which both become
 the member `int_`, or `v` and `V`, which both become the constant
-`SETTINGS_FIELD_V`; the message names both, and renaming one fixes it.
+`SETTINGS_FIELD_V`. The message names both, and renaming one fixes it. A
+type named like a function the header declares in C++, such as `Update` or
+`Check`, is not refused: its struct takes the next free name, `update_2` or
+`check_2`.
+
+## Member types
+
+A plain integer type would misdescribe the bytes of some kinds, so the
+header declares a member of those kinds with a type from
+`sharedbox/codegen.h`, which every generated header includes:
+
+| Type | Stored as |
+| --- | --- |
+| `sbx_bool` | one byte, 0 or 1, for a `bool` |
+| `sbx_float16` | the bits of an IEEE binary16 number, in a `uint16_t` |
+| `sbx_bfloat16` | the bits of a bfloat16 number, in a `uint16_t` |
+| `sbx_datetime64` | an `int64_t` count of nanoseconds since 1970-01-01 UTC; `SBX_NAT` is the value of a not-a-time |
+
+`sbx_bool` is the one that differs between the languages. In C it is a
+`uint8_t`, so the compiler accepts any integer and `validate` catches a byte
+other than 0 or 1. In C++ it is `sharedbox::boolean`, a one-byte type that
+you set from a `bool` and read as one, so for a field `armed` the assignment
+`value.armed = 7` doesn't compile.
+
+The header doesn't use `bool` or `_Bool` for a stored boolean because an
+object of those types that holds a byte other than 0 or 1 is undefined
+behaviour. The compiler may assume such a byte away, and then `validate`
+couldn't see the 2 that `sharedbox` refuses to read. For the same reason
+`validate` reads the byte as a `uint8_t`, not through `operator bool`, which
+would turn a stored 2 into 1.
 
 ## Use it from C++
 
@@ -158,8 +206,8 @@ In C++, `check` tells you whether a box or stream holds the type laid out
 the way the header has it. It compares the schema hash and then every
 field's kind, offset, size and alignment, so it returns `false` for a box
 that another program laid out differently under the same hash. After it
-passes, `read` copies the whole record into the struct and `write`
-writes it back:
+passes, `read` copies the whole record into a struct and `write` stores a
+whole struct in the box:
 
 ```cpp
 #include <sharedbox/python.hpp>
@@ -169,30 +217,59 @@ namespace types = my_package_types;
 auto box = sharedbox::python::take_box(obj.ptr(), SETTINGS_SCHEMA_HASH);
 if (!box)
     throw nb::python_error();
-if (!types::check<settings>(*box))
+if (!types::check<types::settings>(*box))
     throw nb::type_error("Settings is laid out differently");
 
-auto value = types::read<settings>(*box);
+auto value = types::read<types::settings>(*box);
 double rate = value->rate_hz;
-value->count += 1;
-types::write(*box, *value);
+
+types::settings fresh{2000.0, 0};
+types::write(*box, fresh);
 ```
 
-For a stream, `types::check<sample>(stream)` does the same against the
-stream's item type, and the struct is the item you send:
+`write` stores the whole struct and counts a write on every field, so a
+watcher of any field wakes up. Between your `read` and your `write`, another
+process can write a field too, and `write` then puts your old bytes back.
+When the new value depends on the old one, or other processes write other
+fields of the same box, use `update`. It takes the write lock, copies the
+record into a struct, calls your function on it, stores the fields and
+releases the lock, so no other process writes in between. It counts a write
+only on the fields whose bytes changed, and it returns the stored struct:
 
 ```cpp
-sample item{i, i * 0.5};
+auto stored = types::update<types::settings>(*box, [](types::settings &value) {
+    value.count += 1;
+});
+if (!stored)
+    throw std::runtime_error("update failed");
+```
+
+`update` waits up to five seconds for the lock, or the `sharedbox::seconds`
+you pass as a third argument, and returns an error if it can't take it. If
+your function throws, the exception reaches you after `update` has released
+the lock, and the record is as it was. Keep `read` for when you only look at
+the record, and `write` for when you replace all of it whatever it held.
+
+For a stream, `types::check<types::sample>(stream)` does the same against
+the stream's item type, and the struct is the item you send:
+
+```cpp
+types::sample item{i, i * 0.5};
 sender.send(std::as_bytes(std::span{&item, 1}), sharedbox::seconds(1.0));
 ```
+
+Brace initialisation fills the members in their stored order, which is not
+always the order the Python class declares them in, so check the order in
+the generated struct before you rely on it, or assign the members one by one.
 
 ## Use it from C
 
 C code gets the structs and constants and, for each type,
 `<type>_validate`. It returns 0, or the position, counting from 1, of the
-first member whose value `sharedbox` would refuse to read, such as a `bool`
-member that holds 2. Call it before you write a struct you filled in C, and
-after you copy one out of a segment:
+first member whose value `sharedbox` would refuse to read, such as an
+`sbx_bool` member that holds 2. Call it before you write a struct you filled
+in C, and after you copy one out of a segment. C++ code finds the same
+function in the namespace, as `types::settings_validate`:
 
 ```c
 #include "my_package_types.h"

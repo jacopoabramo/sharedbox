@@ -17,6 +17,7 @@ sharedbox/
 |   |-- box.hpp                box layout 3.3 and its protocols: create, publish, open, lock, read, write, record write, metadata, capsule handle
 |   |-- stream.hpp             stream layout 1.5: create, open, the capsule handle, the sender, readers, the gate, dead ends, metadata
 |   |-- sharedbox.hpp          includes every kind; the header consumers include
+|   |-- codegen.h              what every generated header includes, C99: sbx_bool (sharedbox::boolean in C++), sbx_float16, sbx_bfloat16, sbx_datetime64, SBX_NAT, and sharedbox::update_record
 |   |-- python.hpp             optional, needs Python.h: sharedbox::python::take_box and take_stream, which take a box or stream from a Python object
 |   |-- sharedbox_c.h          minimal C interface: sbx_open, sbx_import, sbx_read, sbx_write, sbx_schema_hash, sbx_release, sbx_field_desc, typed sbx_read_* and sbx_write_*, sbx_metadata_head, sbx_read_metadata, sbx_add_metadata
 |   `-- sharedbox_c.cpp        its implementation, compiled by the consumer (CMake target sharedbox::c)
@@ -46,9 +47,9 @@ sharedbox/
 |   |-- _native.pyi            hand-written stub for the extension
 |   |-- py.typed
 |   |-- codegen/               python -m sharedbox.codegen: a C and C++ header of a box or item type's layout
-|   |   |-- __main__.py        the command line: imports MODULE:ATTR arguments, writes the header and its depfile
+|   |   |-- __main__.py        the command line: imports MODULE:ATTR arguments, writes the header and its depfile naming every module the header depends on
 |   |   |-- _describe.py       describe: box classes and item types as frozen dataclasses, from the layout
-|   |   |-- _c.py              emit: the header's frame, structs, constants, validate, C++ check, read and write
+|   |   |-- _c.py              emit: the header's frame, structs, constants, validate, C++ check, read, write and update
 |   |   `-- _c_scalars.py      the emitters of the fixed-size kinds, records, tuples and arrays
 |   |-- bluebox/               bluesky documents between processes (extra: bluebox); imports nothing from bluesky at run time
 |   |   |-- _channel.py        DocumentSender, DocumentReceiver, the errors, ChannelState (the N:state box), remove_channel
