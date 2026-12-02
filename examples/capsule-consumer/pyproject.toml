@@ -1,5 +1,5 @@
 [build-system]
-requires = ["scikit-build-core>=1.0,<1.1", "nanobind>=3.1.0", "sharedbox>=0.12"]
+requires = ["scikit-build-core>=1.0,<1.1", "nanobind>=3.1.0", "sharedbox>=0.13"]
 build-backend = "scikit_build_core.build"
 
 [project]
@@ -7,7 +7,7 @@ name = "capsule-consumer"
 version = "0.1.0"
 description = "A nanobind extension that sends sharedbox stream items from a C++ thread"
 requires-python = ">=3.11"
-dependencies = ["sharedbox>=0.12"]
+dependencies = ["sharedbox>=0.13"]
 
 [tool.scikit-build]
 cmake.version = ">=3.30.3"
