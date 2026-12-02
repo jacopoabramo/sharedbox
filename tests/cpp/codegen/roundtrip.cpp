@@ -181,7 +181,7 @@ static void corrupt_encoded(types::encoded &v, std::string_view rule) {
         v.span.microseconds = -1;
 }
 
-static int expect_choices(const choices &v) {
+static int expect_choices(const types::choices &v) {
     EXPECT(v.color == CHOICES_COLOR_BLUE);
     EXPECT(v.access == (CHOICES_ACCESS_READ | CHOICES_ACCESS_WRITE));
     EXPECT(v.mode == CHOICES_MODE__4);
@@ -205,7 +205,7 @@ static int expect_choices(const choices &v) {
     return 0;
 }
 
-static void fill_choices(choices &v) {
+static void fill_choices(types::choices &v) {
     v.color = CHOICES_COLOR_BLUE;
     v.access = CHOICES_ACCESS_READ | CHOICES_ACCESS_WRITE;
     v.mode = CHOICES_MODE__4;
@@ -233,9 +233,9 @@ static void fill_choices(choices &v) {
     std::memcpy(v.note.data, "ok", 2);
 }
 
-static void corrupt_scalars(scalars &v, std::string_view) { v.flag = 2; }
+static void corrupt_scalars(types::scalars &v, std::string_view) { v.flag.byte = 2; }
 
-static void corrupt_choices(choices &v, std::string_view field) {
+static void corrupt_choices(types::choices &v, std::string_view field) {
     if (field == "color")
         v.color = 3;
     else if (field == "access")
