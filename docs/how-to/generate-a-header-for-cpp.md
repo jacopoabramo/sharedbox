@@ -279,10 +279,11 @@ the generated struct before you rely on it, or assign the members one by one.
 
 C code gets the structs and constants and, for each type,
 `<type>_validate`. It returns 0, or the position, counting from 1, of the
-first member whose value `sharedbox` would refuse to read, such as an
-`sbx_bool` member that holds 2. Call it before you write a struct you filled
-in C, and after you copy one out of a segment. C++ code finds the same
-function in the namespace, as `types::settings_validate`:
+first member whose value `sharedbox` would refuse to read or would read
+differently, such as an `sbx_bool` member that holds 2 or a `str` that isn't
+UTF-8. Call it before you write a struct you filled in C, and after you copy
+one out of a segment. C++ code finds the same function in the namespace, as
+`types::settings_validate`:
 
 ```c
 #include "my_package_types.h"
@@ -301,20 +302,32 @@ The header covers fields and items of fixed size: `bool`, `int`, `float`,
 `complex`, the `numpy` numbers and `datetime64`, records, tuples and arrays
 of a fixed shape, and records and tuples nested in each other.
 
-It also covers `str`, `bytes` and `Decimal`. Each becomes two members: a
+It also covers `str` and `bytes`. Each becomes two members: a
 `uint32_t` named `<member>_len` that holds the length in bytes, then a
 `char` array as long as the capacity, of which only the first `_len` bytes
 are in use. In C++, a function named after the member returns a
 `std::string_view` over those bytes, cut at the capacity if `_len` is
-larger, and `write` refuses a field whose length is above its capacity.
+larger, and `write` refuses a field whose length is above its capacity. A
+stream item that is a `str` or `bytes` on its own is refused, because a
+struct of its two members would be rounded past the stored size; put it in a
+record instead.
+
 `date`, `time`, `datetime`, `timedelta` and `UUID` members hold the bytes
 the [segment layout](../reference/segment-layout.md) gives them, and
-`SBX_TIME_NAIVE` and `SBX_TIME_FOLD` name the bits of a time's `flags`.
-`<type>_validate` checks each length against its capacity and each date,
-time and duration against the range Python accepts.
+`SBX_TIME_NAIVE` and `SBX_TIME_FOLD` from `sharedbox/codegen.h` name the
+bits of a time's `flags`. `<type>_validate` checks each length against its
+capacity, each `str` for UTF-8, and each date, time and duration against the
+range Python accepts.
 
-For any other kind, such as a list, the generator stops with a message
-naming the type and the field.
+The UTF-8 check is there because Python reads bytes that aren't UTF-8 as
+replacement characters and reports no error, so a C program that wrote them
+would otherwise go unnoticed. It is the function
+`sbx_utf8_valid(bytes, length)` from `sharedbox/codegen.h`, which you can
+call on any bytes. It accepts strict UTF-8 only: no overlong forms, no
+surrogates, nothing above U+10FFFF and no sequence cut short by the end.
+
+For any other kind, such as a list or a `Decimal`, the generator stops with
+a message naming the type and the field.
 
 ## Next steps
 

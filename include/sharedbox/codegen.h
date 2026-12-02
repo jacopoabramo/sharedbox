@@ -11,6 +11,8 @@ typedef uint16_t sbx_float16;   /* IEEE binary16 bits */
 typedef uint16_t sbx_bfloat16;  /* bfloat16 bits */
 typedef int64_t sbx_datetime64; /* nanoseconds since 1970-01-01 UTC */
 #define SBX_NAT INT64_MIN       /* the sbx_datetime64 of NaT */
+#define SBX_TIME_NAIVE 1        /* flags bit of a naive time or datetime */
+#define SBX_TIME_FOLD 2         /* flags bit of the fold */
 
 #ifdef __cplusplus
 #define SHAREDBOX_ALIGNOF(type) alignof(type)
@@ -97,6 +99,48 @@ static inline int sbx_bools_valid(const void *bytes, size_t n) {
     for (size_t i = 0; i < n; ++i)
         if (b[i] > 1)
             return 0;
+    return 1;
+}
+
+/* 1 when the n bytes at s are strict UTF-8: no overlong form, no surrogate, nothing above U+10FFFF and no sequence
+ * cut short by the end; 0 otherwise. */
+static inline int sbx_utf8_valid(const char *s, uint32_t n) {
+    const unsigned char *p = (const unsigned char *)s;
+    uint32_t i = 0;
+    while (i < n) {
+        const unsigned char lead = p[i];
+        uint32_t more;                         /* continuation bytes after lead */
+        unsigned char low = 0x80, high = 0xBF; /* range of the first of them */
+        if (lead < 0x80) {
+            ++i;
+            continue;
+        }
+        if (lead < 0xC2) /* a continuation byte, or the lead of an overlong two-byte form */
+            return 0;
+        if (lead < 0xE0) {
+            more = 1;
+        } else if (lead < 0xF0) {
+            more = 2;
+            if (lead == 0xE0)
+                low = 0xA0; /* E0 80 to 9F is overlong */
+            if (lead == 0xED)
+                high = 0x9F; /* ED A0 to BF is a surrogate */
+        } else if (lead < 0xF5) {
+            more = 3;
+            if (lead == 0xF0)
+                low = 0x90; /* F0 80 to 8F is overlong */
+            if (lead == 0xF4)
+                high = 0x8F; /* F4 90 to BF is above U+10FFFF */
+        } else {
+            return 0;
+        }
+        if (n - i <= more || p[i + 1] < low || p[i + 1] > high)
+            return 0;
+        for (uint32_t k = 2; k <= more; ++k)
+            if ((p[i + k] & 0xC0) != 0x80)
+                return 0;
+        i += more + 1;
+    }
     return 1;
 }
 

@@ -5,7 +5,6 @@ import queue
 import subprocess
 from concurrent.futures import wait
 from datetime import UTC, date, datetime, time, timedelta, timezone
-from decimal import Decimal
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -60,7 +59,6 @@ EXPECTED: dict[type[SharedBox], dict[str, Any]] = {
         "small": np.int8(-8),
         "medium": np.int16(-1600),
         "blob": b"\x00\xff",
-        "price": Decimal("-12.50"),
         "day": date(2024, 2, 29),
         "clock": time(13, 45, 30, 250000, fold=1),
         "moment": datetime(2026, 12, 1, 8, 30, tzinfo=timezone(timedelta(hours=-5))),
@@ -103,7 +101,6 @@ INITIAL: dict[type[SharedBox], dict[str, Any]] = {
         "small": np.int8(1),
         "medium": np.int16(1),
         "blob": b"",
-        "price": Decimal(1),
         "day": date(2000, 1, 1),
         "clock": time(1, tzinfo=UTC),
         "moment": datetime(2000, 1, 1, tzinfo=UTC),
@@ -283,3 +280,13 @@ def test_write_refuses_a_str_longer_than_its_capacity(
         result = run(program, "break:label_len", "encoded", unique_name)
         assert (result.returncode, result.stdout.strip()) == (2, "1")
         assert plain(box.snapshot()) == plain(INITIAL[Encoded])
+
+
+def test_validate_names_a_str_with_invalid_utf8(
+    program: Path, unique_name: str
+) -> None:
+    """Name the str field in validate after C++ wrote bytes that are not UTF-8 to it."""
+    index = Encoded.__layout__.by_name["label"].index + 1
+    with Encoded.create(unique_name, **EXPECTED[Encoded]):
+        result = run(program, "break:label_utf8", "encoded", unique_name)
+    assert (result.returncode, result.stdout.strip()) == (0, str(index))

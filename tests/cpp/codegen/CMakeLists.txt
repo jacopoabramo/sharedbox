@@ -19,6 +19,10 @@ target_include_directories(validate PRIVATE ${GENERATED_DIR})
 target_link_libraries(validate PRIVATE sharedbox::headers)
 set_target_properties(validate PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
 
+add_executable(utf8_check utf8_check.c)
+target_link_libraries(utf8_check PRIVATE sharedbox::headers)
+set_target_properties(utf8_check PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON)
+
 add_executable(roundtrip roundtrip.cpp)
 target_include_directories(roundtrip PRIVATE ${GENERATED_DIR})
 target_link_libraries(roundtrip PRIVATE sharedbox::headers)

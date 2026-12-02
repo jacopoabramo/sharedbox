@@ -1,4 +1,4 @@
-"""C forms of the encoded scalar kinds: text, dates, times, durations and UUIDs."""
+"""C forms of the encoded kinds: text, dates, times, durations and UUIDs."""
 
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ if TYPE_CHECKING:
     from ._describe import TypeDesc
 
 CLOCK = "struct { int64_t micros; int16_t offset_minutes; uint8_t flags; uint8_t reserved[5]; }"
-TIME_FLAGS = ("#define SBX_TIME_NAIVE 1", "#define SBX_TIME_FOLD 2")
 MIN_WALL = -62135596800000000
 """Microseconds from 1970-01-01T00:00 to 0001-01-01T00:00."""
 MAX_WALL = 253402300799999999
@@ -36,39 +35,37 @@ class Encoded:
     ctype: str
     rules: tuple[str, ...] = ()
     """C conditions with `{v}` for the value, each true when the value breaks a rule."""
-    defines: tuple[str, ...] = ()
-    """Preprocessor lines the kind needs, written as they are."""
     suffix: str = ""
     """What follows the member's name, such as an array's size."""
+    note: str = ""
+    """What the member's comment says about its value."""
 
     def declare(self, t: TypeDesc, name: str, ctx: Context) -> list[str]:
-        return [f"{self.ctype} {name}{self.suffix};"]
+        comment = f" /* {self.note} */" if self.note else ""
+        return [f"{self.ctype} {name}{self.suffix};{comment}"]
 
     def invalid(self, t: TypeDesc, expr: str, ctx: Context) -> list[str]:
         return [rule.format(v=expr) for rule in self.rules]
 
     def constants(self, t: TypeDesc, prefix: str, ctx: Context) -> list[str]:
-        return list(self.defines)
+        return []
 
     def cpp(self, t: TypeDesc, path: str, ctx: Context) -> list[str]:
         return []
 
 
 class Text:
-    """A `str`, `bytes` or `decimal`: its length, then its capacity in bytes."""
+    """A `str` or `bytes`: its length, then its capacity in bytes."""
 
     def declare(self, t: TypeDesc, name: str, ctx: Context) -> list[str]:
-        match t.kind:
-            case "str":
-                note = " /* UTF-8; validate does not check it */"
-            case "decimal":
-                note = " /* text Decimal parses; validate does not check it */"
-            case _:
-                note = ""
+        note = f" /* UTF-8, at most {t.capacity} bytes */" if t.kind == "str" else ""
         return [f"uint32_t {name}_len;", f"char {name}[{t.capacity}];{note}"]
 
     def invalid(self, t: TypeDesc, expr: str, ctx: Context) -> list[str]:
-        return [f"{expr}_len > {t.capacity}"]
+        rules = [f"{expr}_len > {t.capacity}"]
+        if t.kind == "str":
+            rules.append(f"!sbx_utf8_valid({expr}, {expr}_len)")
+        return rules
 
     def constants(self, t: TypeDesc, prefix: str, ctx: Context) -> list[str]:
         return [f"#define {prefix}_CAPACITY {t.capacity}"]
@@ -86,10 +83,10 @@ class Text:
 
 
 TEXT = Text()
-DATE = Encoded("int32_t", ("{v} < 1", "{v} > 3652059"))
-TIME = Encoded(
-    CLOCK, ("{v}.micros < 0", f"{{v}}.micros >= {DAY}", *CLOCK_RULES), TIME_FLAGS
+DATE = Encoded(
+    "int32_t", ("{v} < 1", "{v} > 3652059"), note="ordinal of date.toordinal()"
 )
+TIME = Encoded(CLOCK, ("{v}.micros < 0", f"{{v}}.micros >= {DAY}", *CLOCK_RULES))
 DATETIME = Encoded(
     CLOCK,
     (
@@ -99,7 +96,6 @@ DATETIME = Encoded(
         f"{WALL} < {MIN_WALL}",
         f"{WALL} > {MAX_WALL}",
     ),
-    TIME_FLAGS,
 )
 TIMEDELTA = Encoded(
     "struct { int32_t days; int32_t seconds; int32_t microseconds; }",

@@ -99,7 +99,6 @@ static int expect_encoded(const types::encoded &v) {
     EXPECT(v.small == -8);
     EXPECT(v.medium == -1600);
     EXPECT(types::blob(v) == "\0\xff"sv);
-    EXPECT(types::price(v) == "-12.50");
     EXPECT(v.day == 738945);
     EXPECT(v.clock.micros == 49530250000 && v.clock.offset_minutes == 0 &&
            v.clock.flags == (SBX_TIME_NAIVE | SBX_TIME_FOLD));
@@ -121,8 +120,6 @@ static void fill_encoded(types::encoded &v) {
     v.medium = -1600;
     v.blob_len = 2;
     std::memcpy(v.blob, "\0\xff", 2);
-    v.price_len = 6;
-    std::memcpy(v.price, "-12.50", 6);
     v.day = 738945;
     v.clock.micros = 49530250000;
     v.clock.flags = SBX_TIME_NAIVE | SBX_TIME_FOLD;
@@ -142,7 +139,10 @@ static void fill_encoded(types::encoded &v) {
 static bool break_encoded(types::encoded &v, std::string_view rule) {
     if (rule == "label_len")
         v.label_len = ENCODED_LABEL_CAPACITY + 1;
-    else if (rule == "record_len")
+    else if (rule == "label_utf8") {
+        v.label_len = 3;
+        std::memcpy(v.label, "\xe9\x74\xe9", 3);
+    } else if (rule == "record_len")
         v.tagged.name_len = ENCODED_TAGGED_NAME_CAPACITY + 1;
     else if (rule == "date_low")
         v.day = 0;

@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass, make_dataclass
 from datetime import date, datetime, time, timedelta
-from decimal import Decimal
 from typing import Annotated
 from uuid import UUID
 
@@ -80,7 +79,6 @@ class Encoded(SharedBox):
     small: np.int8
     medium: np.int16
     blob: Annotated[bytes, Capacity(3)]
-    price: Annotated[Decimal, Capacity(10)]
     day: date
     clock: time
     moment: datetime

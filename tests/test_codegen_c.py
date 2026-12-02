@@ -5,6 +5,7 @@ import re
 import shutil
 import subprocess
 from collections.abc import Callable, Mapping
+from decimal import Decimal
 from pathlib import Path
 from typing import Annotated
 
@@ -22,6 +23,8 @@ from codegen_types import (
     Tagged,
     Waves,
 )
+from hypothesis import example, given
+from hypothesis import strategies as st
 
 import sharedbox
 from sharedbox import Capacity, SharedBox
@@ -127,17 +130,14 @@ def test_a_wrong_offset_fails_the_build(tmp_path: Path) -> None:
     assert "layout changed" in result.stdout + result.stderr
 
 
-def test_text_members_say_what_validate_does_not_check() -> None:
-    """Put the content rule validate leaves unchecked on a str and on a decimal member."""
+def test_members_carry_the_encoding_a_reader_needs() -> None:
+    """Mark a str member UTF-8 and a date member as a date.toordinal() value, and leave a bytes member bare."""
     text = corpus()
+    assert re.search(r"char label\[5\]; /\* UTF-8, at most 5 bytes \*/", text)
+    assert re.search(r"char blob\[3\];$", text, re.MULTILINE)
     assert re.search(
-        r"char label\[\d+\]; /\* UTF-8; validate does not check it \*/", text
+        r"int32_t day; /\* offset \d+; ordinal of date\.toordinal\(\) \*/", text
     )
-    assert re.search(
-        r"char price\[\d+\]; /\* text Decimal parses; validate does not check it \*/",
-        text,
-    )
-    assert re.search(r"char blob\[\d+\];$", text, re.MULTILINE)
 
 
 def test_names_are_cleaned() -> None:
@@ -282,6 +282,10 @@ class ViewClash(SharedBox):
     label_name: Annotated[str, Capacity(5)]
 
 
+class Priced(SharedBox):
+    price: Annotated[Decimal, Capacity(10)]
+
+
 @pytest.mark.parametrize(
     ("unit", "message"),
     [
@@ -407,3 +411,76 @@ def test_a_header_named_like_a_name_it_declares_or_uses_is_refused(name: str) ->
         ValueError, match=rf"^{name}\.h: the C\+\+ namespace {name} would"
     ):
         emit([describe(MotorA, "Settings")], f"{name}.h", "x")
+
+
+def utf8_samples() -> st.SearchStrategy[list[bytes]]:
+    """Byte strings that are mostly invalid UTF-8, valid text, and valid text cut by one byte."""
+    return st.lists(
+        st.one_of(
+            st.binary(max_size=12),
+            st.text(max_size=3).map(str.encode),
+            st.text(min_size=1, max_size=3).map(lambda text: text.encode()[:-1]),
+        ),
+        min_size=1,
+        max_size=100,
+    )
+
+
+UTF8_EDGES = [
+    b"",
+    b"\xc0\x80",
+    b"\xed\xa0\x80",
+    b"\xf4\x90\x80\x80",
+    b"\xe2\x82",
+    *(c.encode() for c in "\x7f\u0080߿ࠀ퟿￿\U00010000\U0010ffff"),
+]
+"""The overlong form, surrogate, code point above U+10FFFF and cut sequence to refuse, and the first and last code point of each length to accept."""
+
+
+def decodes(sample: bytes) -> bool:
+    try:
+        sample.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+@given(utf8_samples())
+@example(UTF8_EDGES)
+def test_utf8_check_agrees_with_python(
+    corpus_build: tuple[Path, subprocess.CompletedProcess[str]], samples: list[bytes]
+) -> None:
+    """Accept exactly the byte strings Python decodes as UTF-8, in one run of the C program per example."""
+    folder, built = corpus_build
+    assert built.returncode == 0, built.stdout + built.stderr
+    program = next(folder.rglob("utf8_check.exe" if os.name == "nt" else "utf8_check"))
+    result = subprocess.run(
+        [program],
+        input="".join(f"{sample.hex()}\n" for sample in samples),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result.stdout.split() == [str(int(decodes(s))) for s in samples]
+
+
+def test_decimal_is_refused() -> None:
+    """Refuse a Decimal field, naming the type, the field and the kind."""
+    with pytest.raises(
+        ValueError,
+        match=r"^Priced\.price: decimal is not supported in a generated header$",
+    ):
+        emit([describe(Priced, "Priced")], HEADER, "codegen_types")
+
+
+@pytest.mark.parametrize("kind", [str, bytes])
+def test_a_bare_str_stream_item_is_refused(kind: type) -> None:
+    """Refuse a stream item that is a str or bytes on its own, naming it and pointing to a record."""
+    with pytest.raises(
+        ValueError,
+        match=(
+            r"^Name: a str or bytes stream item has no C struct of its size;"
+            r" hold it in a record$"
+        ),
+    ):
+        emit([describe(Annotated[kind, Capacity(5)], "Name")], HEADER, "codegen_types")

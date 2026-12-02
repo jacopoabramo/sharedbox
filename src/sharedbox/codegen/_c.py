@@ -129,7 +129,7 @@ GLOBALS = frozenset(
 )
 """Names the C++ part of a header uses at global scope, which its namespace must not be."""
 
-PREFIXED = frozenset(["str", "bytes", "decimal"])
+PREFIXED = frozenset(["str", "bytes"])
 """Kinds stored as a 4-byte length before their bytes, which a write of the field passes without it."""
 
 ASSERT = """\
@@ -201,7 +201,6 @@ EMITTERS: dict[str, KindEmitter] = {
     "array": scalars.ARRAY,
     "str": encoded.TEXT,
     "bytes": encoded.TEXT,
-    "decimal": encoded.TEXT,
     "date": encoded.DATE,
     "time": encoded.TIME,
     "datetime": encoded.DATETIME,
@@ -331,15 +330,18 @@ class Context:
                 lines.append(f"    {pad} /* offset {at} */")
             name = self.clean(m.name, i)
             declared = self.emitter(m.type).declare(m.type, name, self)
+            first, _, kind_note = declared[0].partition(" /* ")
             for line in declared:
                 self.claim(
                     f"the member {member_of(line)} of struct {cname}",
                     f"{parent}.{m.name}",
                 )
             note = f"offset {m.offset}" + ("" if name == m.name else f", {m.name}")
+            if kind_note:
+                note += f"; {kind_note.removesuffix(' */')}"
             if m.doc:
                 note += f"; {text(m.doc)}"
-            lines.append(f"    {declared[0]} /* {note} */")
+            lines.append(f"    {first} /* {note} */")
             lines.extend(f"    {line}" for line in declared[1:])
             self.asserts.append(
                 f"SHAREDBOX_LAYOUT_ASSERT(offsetof(struct {cname}, {member_of(declared[0])}) == {m.offset});"
@@ -410,6 +412,11 @@ def emit(units: Sequence[BoxDesc | ItemDesc], header: str, source: str) -> str:
             if cname not in ctx.defined:
                 ctx.define(cname, members, unit.type.size, comment, unit.name)
         else:
+            if unit.type.kind in PREFIXED:
+                raise ValueError(
+                    f"{unit.name}: a str or bytes stream item has no C struct of its size;"
+                    " hold it in a record"
+                )
             members = (MemberDesc("value", 0, unit.type),)
             ctx.define(cname, members, unit.type.size, comment, unit.name)
         if isinstance(unit, BoxDesc):
@@ -531,8 +538,8 @@ def returns_none_of(conditions: Sequence[str]) -> str:
 def box_functions(unit: BoxDesc, cname: str, prefix: str, ctx: Context) -> list[str]:
     """Return the C++ `check`, `read`, `record_values` and `write` of the box `unit`, whose struct is `cname`.
 
-    `record_values` passes a `str`, `bytes` or `decimal` field as the bytes in use, without the
-    length before them, and `write` refuses one whose length is above its capacity.
+    `record_values` passes a `str` or `bytes` field as the bytes in use, without the length
+    before them, and `write` refuses one whose length is above its capacity.
     """
     struct = f"struct {cname}"
     conditions = [
