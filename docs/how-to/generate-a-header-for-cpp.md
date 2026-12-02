@@ -147,7 +147,10 @@ field's position (`_1`); the comment beside the member gives the Python
 name either way. The C++ part sits in a namespace named after the header
 file, here `my_package_types`. Because a namespace and a struct cannot share
 a name, the generator refuses a header named after one of its types, such
-as `settings.h` for `Settings`.
+as `settings.h` for `Settings`. It also refuses two Python names that would
+become one C name, such as the fields `int` and `int_`, which both become
+the member `int_`, or `v` and `V`, which both become the constant
+`SETTINGS_FIELD_V`; the message names both, and renaming one fixes it.
 
 ## Use it from C++
 

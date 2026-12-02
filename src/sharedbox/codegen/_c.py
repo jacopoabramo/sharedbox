@@ -177,11 +177,42 @@ class Context:
         self.known: list[tuple[TypeDesc, str]] = []
         self.defined: set[str] = set()
         self.taken: set[str] = set()
+        self.constants: list[str] = []
+        self.claimed: dict[str, tuple[str, str]] = {}
+        """For each C name, said with where it lives, the Python name it stands for and its line."""
         self.pads = 0
         self.where = ""
         """The type and field being written, for the message of a refusal."""
         self.scope = ""
         """The C name of the struct being written."""
+
+    def claim(self, what: str, owner: str, line: str = "") -> None:
+        """Give the C name `what` to the Python name `owner`.
+
+        A name given again with the same non-empty `line` is the same definition, such as a
+        constant several fields need, and is accepted.
+
+        Raises
+        ------
+        ValueError
+            If `what` stands for another Python name already.
+        """
+        first, known = self.claimed.setdefault(what, (owner, line))
+        if (known != line) if line else (first != owner):
+            raise ValueError(f"{first} and {owner} both become {what}; rename one")
+
+    def add_constants(self, lines: Sequence[str], owner: str) -> None:
+        """Add the `#define` lines of the Python name `owner`, each once.
+
+        Raises
+        ------
+        ValueError
+            If a line defines a macro another Python name defined differently.
+        """
+        for line in lines:
+            self.claim(f"the macro {line.split()[1]}", owner, line)
+            if line not in self.constants:
+                self.constants.append(line)
 
     def clean(self, name: str, index: int) -> str:
         """Return `name` as a C identifier: `_<index>` if it is not an ASCII identifier, with `_` after a keyword."""
@@ -234,9 +265,16 @@ class Context:
         comment: str,
         unit: str = "",
     ) -> None:
-        """Write `struct cname` with `members` at their offsets and padding up to `size`, and its asserts."""
+        """Write `struct cname` with `members` at their offsets and padding up to `size`, and its asserts.
+
+        Raises
+        ------
+        ValueError
+            If two members, or a member and a padding member, take one C name.
+        """
         self.defined.add(cname)
         outer, self.scope = self.scope, cname
+        parent = unit or comment or cname
         lines = [f"/* {text(comment)} */"] if comment else []
         lines.append(f"struct {cname} {{")
         at = 0
@@ -244,18 +282,23 @@ class Context:
             if unit:
                 self.where = f"{unit}.{m.name}"
             if m.offset > at:
-                lines.append(f"    {self.pad(m.offset - at)} /* offset {at} */")
+                pad = self.pad(m.offset - at)
+                self.claim(f"the member {member_of(pad)} of struct {cname}", "padding")
+                lines.append(f"    {pad} /* offset {at} */")
             name = self.clean(m.name, i)
             declared = self.emitter(m.type).declare(m.type, name, self)
-            first = re.search(r"(\w+)(?:\[\d+\])*;$", declared[0])
-            assert first is not None, declared[0]
+            for line in declared:
+                self.claim(
+                    f"the member {member_of(line)} of struct {cname}",
+                    f"{parent}.{m.name}",
+                )
             note = f"offset {m.offset}" + ("" if name == m.name else f", {m.name}")
             if m.doc:
                 note += f"; {text(m.doc)}"
             lines.append(f"    {declared[0]} /* {note} */")
             lines.extend(f"    {line}" for line in declared[1:])
             self.asserts.append(
-                f"SHAREDBOX_LAYOUT_ASSERT(offsetof(struct {cname}, {first[1]}) == {m.offset});"
+                f"SHAREDBOX_LAYOUT_ASSERT(offsetof(struct {cname}, {member_of(declared[0])}) == {m.offset});"
             )
             at = m.offset + m.type.size
         if size > at:
@@ -276,33 +319,36 @@ def emit(units: Sequence[BoxDesc | ItemDesc], header: str, source: str) -> str:
     Raises
     ------
     ValueError
-        If a field or member has a kind no emitter covers, or a struct takes the name of the C++
-        namespace, which is the stem of `header`.
+        If a field or member has a kind no emitter covers, two Python names become one C name,
+        or a struct takes the name of the C++ namespace, which is the stem of `header`.
     """
     ctx = Context()
     names = [ctx.name(unit.name) for unit in units]
     for unit, cname in zip(units, names, strict=True):
         if isinstance(unit, ItemDesc) and unit.type.kind in ("record", "tuple"):
             ctx.known.append((unit.type, cname))
-    constants: list[str] = []
     validates: list[str] = []
     cpp: list[str] = [TEMPLATES]
     checked: set[str] = set()
     for unit, cname in zip(units, names, strict=True):
         comment = unit.qualname + (f": {unit.doc}" if unit.doc else "")
         prefix = cname.upper()
-        constants.append(
-            f"#define {prefix}_SCHEMA_HASH UINT64_C(0x{unit.schema_hash:016x})"
+        ctx.add_constants(
+            [f"#define {prefix}_SCHEMA_HASH UINT64_C(0x{unit.schema_hash:016x})"],
+            unit.name,
         )
         struct = cname
         if isinstance(unit, BoxDesc):
             members: Sequence[MemberDesc] = unit.fields
             ctx.define(cname, members, unit.record_size, comment, unit.name)
-            constants.append(f"#define {prefix}_RECORD_SIZE {unit.record_size}")
-            constants.extend(
-                f"#define {prefix}_FIELD_{ctx.clean(m.name, i).upper()} {i}"
-                for i, m in enumerate(members)
+            ctx.add_constants(
+                [f"#define {prefix}_RECORD_SIZE {unit.record_size}"], unit.name
             )
+            for i, m in enumerate(members):
+                ctx.add_constants(
+                    [f"#define {prefix}_FIELD_{ctx.clean(m.name, i).upper()} {i}"],
+                    f"{unit.name}.{m.name}",
+                )
         elif unit.type.kind in ("record", "tuple"):
             members = unit.type.members
             struct = next(c for known, c in ctx.known if known == unit.type)
@@ -321,7 +367,9 @@ def emit(units: Sequence[BoxDesc | ItemDesc], header: str, source: str) -> str:
             ctx.where = f"{unit.name}.{m.name}"
             kind = ctx.emitter(m.type)
             name = ctx.clean(m.name, i)
-            constants.extend(kind.constants(m.type, f"{prefix}_{name.upper()}", ctx))
+            ctx.add_constants(
+                kind.constants(m.type, f"{prefix}_{name.upper()}", ctx), ctx.where
+            )
             cpp.extend(kind.cpp(m.type, f"{struct}.{name}", ctx))
             if conditions := kind.invalid(m.type, f"v->{name}", ctx):
                 checks.append(
@@ -352,7 +400,7 @@ def emit(units: Sequence[BoxDesc | ItemDesc], header: str, source: str) -> str:
             ),
             ASSERT,
             "\n\n".join(ctx.structs),
-            "\n".join(constants),
+            "\n".join(ctx.constants),
             "\n".join(ctx.asserts),
             *validates,
             "#ifdef __cplusplus\n#include <sharedbox/sharedbox.hpp>\n"
@@ -452,6 +500,13 @@ def item_check(unit: ItemDesc, cname: str, prefix: str) -> list[str]:
         returns_none_of(conditions),
         "}",
     ]
+
+
+def member_of(line: str) -> str:
+    """Return the name a C member declaration such as `char x[4];` declares, before any comment."""
+    found = re.search(r"(\w+)(?:\[\d+\])*;\s*(?:/\*.*\*/\s*)?$", line)
+    assert found is not None, line
+    return found[1]
 
 
 def snake(name: str) -> str:

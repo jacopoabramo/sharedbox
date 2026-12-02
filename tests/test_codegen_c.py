@@ -6,10 +6,12 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import numpy as np
 import pytest
 from codegen_types import Cleaned, Grid, Nested, Pair, Point, Scalars
 
 import sharedbox
+from sharedbox import SharedBox
 from sharedbox.codegen._c import EMITTERS, emit
 from sharedbox.codegen._describe import describe
 
@@ -101,6 +103,43 @@ def test_a_header_named_after_its_struct_is_refused() -> None:
     """Refuse a header whose C++ namespace would take the name of one of its structs."""
     with pytest.raises(ValueError, match=r"point\.h: the C\+\+ namespace point"):
         emit([describe(Point, "Point")], "point.h", "codegen_types")
+
+
+class MemberClash(SharedBox):
+    int: np.int32
+    int_: np.int32
+
+
+class CaseClash(SharedBox):
+    v: np.int32
+    V: np.int32
+
+
+@pytest.mark.parametrize(
+    ("unit", "message"),
+    [
+        (
+            MemberClash,
+            (
+                r"^MemberClash\.int and MemberClash\.int_ both become the member int_ of"
+                r" struct member_clash; rename one$"
+            ),
+        ),
+        (
+            CaseClash,
+            (
+                r"^CaseClash\.v and CaseClash\.V both become the macro CASE_CLASH_FIELD_V;"
+                r" rename one$"
+            ),
+        ),
+    ],
+)
+def test_two_names_of_one_c_name_are_refused(
+    unit: type[SharedBox], message: str
+) -> None:
+    """Refuse two fields that become one C member or one macro, naming both."""
+    with pytest.raises(ValueError, match=message):
+        emit([describe(unit, unit.__name__)], HEADER, "codegen_types")
 
 
 def test_check_of_a_type_the_header_lacks_fails_to_compile(tmp_path: Path) -> None:
