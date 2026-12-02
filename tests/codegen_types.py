@@ -3,7 +3,7 @@
 import enum
 from dataclasses import dataclass, make_dataclass
 from datetime import date, datetime, time, timedelta
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 import numpy as np
@@ -94,6 +94,19 @@ class Color(enum.Enum):
     BLUE = 30
 
 
+class Level(enum.IntEnum):
+    """An integer enum that numbers itself from 0, as the header needs."""
+
+    @staticmethod
+    def _generate_next_value_(
+        name: str, start: int, count: int, last_values: list[Any]
+    ) -> int:
+        return count
+
+    LOW = enum.auto()
+    HIGH = enum.auto()
+
+
 class Access(enum.Flag):
     READ = 1
     WRITE = 4
@@ -121,11 +134,18 @@ class Choices(SharedBox):
     mode: Literal["fast", 3, None, True, b"x", Color.RED]  # noqa: PYI061
     maybe: Point | None
     samples: Annotated[np.ndarray, Shape((3,)), DType("int8")] | None
-    shape: Point | Color | np.int8
-    other: Point | Color | np.int8
+    shape: Point | Literal["low", "high"] | np.int8
+    other: Point | Literal["low", "high"] | np.int8
     pick: Pick
     after: np.int8
     word: Annotated[str, Capacity(5)] | np.int8
     byte: Annotated[str, Capacity(5)] | np.int8
     perms: Perms
     note: Annotated[str, Capacity(5)] | None
+    level: Level
+
+
+class Cased(SharedBox):
+    """A literal whose values need cleaning to be enumerators."""
+
+    mode: Literal["default", "x y", "Fast", "fast"]

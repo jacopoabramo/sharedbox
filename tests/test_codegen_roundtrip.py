@@ -20,6 +20,7 @@ from codegen_types import (
     Encoded,
     Grid,
     Labelled,
+    Level,
     Nested,
     Pair,
     Perms,
@@ -79,13 +80,14 @@ EXPECTED: dict[type[SharedBox], dict[str, Any]] = {
         "maybe": Point(1.5, np.int16(-2)),
         "samples": None,
         "shape": Point(2.5, np.int16(3)),
-        "other": Color.GREEN,
+        "other": "high",
         "pick": Pick(Color.RED, np.int8(-5)),
         "after": np.int8(9),
         "word": "hey",
         "byte": np.int8(-7),
         "perms": Perms(0b1011),
         "note": "ok",
+        "level": Level.HIGH,
     },
 }
 """The values roundtrip.cpp compares with and writes, each different from the one in INITIAL."""
@@ -143,6 +145,7 @@ INITIAL: dict[type[SharedBox], dict[str, Any]] = {
         "byte": "z",
         "perms": Perms(0),
         "note": None,
+        "level": Level.LOW,
     },
 }
 
@@ -185,6 +188,19 @@ def test_cpp_reads_what_python_wrote(
     assert result.returncode == 0, result.stdout
 
 
+@pytest.mark.parametrize("level", list(Level))
+def test_an_int_enum_cast_matches_python(
+    program: Path, unique_name: str, level: Level
+) -> None:
+    """Cast an IntEnum member read in C++ to an integer and find the int() Python gives."""
+    with Choices.create(unique_name, **{**INITIAL[Choices], "level": level}) as box:
+        result = run(program, "level", "choices", unique_name)
+        assert (result.returncode, result.stdout.split()) == (
+            0,
+            [str(int(box.level))],
+        )
+
+
 @pytest.mark.parametrize("cls", BOXES)
 def test_python_reads_what_cpp_wrote(
     program: Path, unique_name: str, cls: type[SharedBox]
@@ -217,6 +233,7 @@ def test_python_refuses_a_bool_cpp_wrote_as_2(program: Path, unique_name: str) -
         ("other", 7),
         ("pick", 8),
         ("word", 10),
+        ("level", 14),
     ],
 )
 def test_python_refuses_a_choice_cpp_broke(

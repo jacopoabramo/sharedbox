@@ -76,11 +76,19 @@ def test_describe_refuses_what_is_neither() -> None:
 
 
 def test_choice_descriptions_carry_names_bits_and_values() -> None:
-    """Give an enum its member names, a flag its stored bits and boundary and a literal its values."""
+    """Give an enum its names and values, an integer enum its integers, a flag its bits and boundary and a literal its values."""
     desc = describe(Choices, "Choices")
     assert isinstance(desc, BoxDesc)
     extra = {f.name: dict(f.type.extra) for f in desc.fields}
-    assert extra["color"] == {"names": ("RED", "GREEN", "BLUE")}
+    assert extra["color"] == {
+        "names": ("RED", "GREEN", "BLUE"),
+        "values": (10, 20, 30),
+    }
+    assert extra["level"] == {
+        "names": ("LOW", "HIGH"),
+        "values": (0, 1),
+        "numbers": (0, 1),
+    }
     assert extra["access"] == {"bits": (("READ", 1), ("WRITE", 4)), "strict": True}
     assert extra["perms"] == {"bits": (("READ", 1), ("WRITE", 2)), "strict": False}
     assert extra["mode"] == {"values": ("fast", 3, None, True, b"x", Color.RED)}

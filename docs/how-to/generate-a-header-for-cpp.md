@@ -166,13 +166,14 @@ global there. The macros are global in both languages.
 Some names would break the header or the code that uses it, so the
 generator refuses them with a message. The namespace can't take the name of
 anything the header declares in it, because after `using namespace` that
-name would be ambiguous. So it refuses a header named after a struct, a
-`validate` function or the C++ function of a `str` or `bytes` member, such
-as `settings.h` or `settings_validate.h` for `Settings`, or after a C++
-function every header declares, such as `update.h` or `check.h`. Nor can it take a name the C++ part uses at global
-scope, because the namespace would clash with that name or put the header's
-names inside it, so `sharedbox.h`, `std.h` and a header named after a name
-of `sharedbox/codegen.h`, such as `sbx_bool.h`, are refused too.
+name would be ambiguous. So it refuses a header named after a struct, an
+enum, a `validate` function or the C++ function of a `str` or `bytes`
+member, such as `settings.h` or `settings_validate.h` for `Settings`, or
+after a C++ function every header declares, such as `update.h` or
+`check.h`. Nor can it take a name the C++ part uses at global scope,
+because the namespace would clash with that name or put the header's names
+inside it, so `sharedbox.h`, `std.h` and a header named after a name of
+`sharedbox/codegen.h`, such as `sbx_bool.h`, are refused too.
 
 The generator also refuses two arguments whose structs would take one name,
 and two Python names that would become one C name, such as the fields `int`
@@ -328,9 +329,33 @@ surrogates, nothing above U+10FFFF and no sequence cut short by the end.
 
 It also covers enums, flags, `Literal` types, optionals and unions. An enum
 or a `Literal` is stored as the `uint16_t` position of its value, and the
-header defines a constant for each position, named after the enum member or
-the value, with each `Literal` value in a comment beside its constant. A
-flag is stored as its `uint64_t` bits, with a constant for the bits of each
+header gives that position a type of its own. In C++ the type is an
+`enum class` of `std::uint16_t`, so `value.color = 1` does not compile and
+you write `value.color = types::Color::BLUE`. C cannot fix the size of an
+enum before C23, so there the type is a `uint16_t` with the same name and
+the header defines a constant for each member, such as `COLOR_BLUE`. An enum
+takes its class's name. A `Literal` takes the name of its struct and field,
+such as `choices_mode`, and its enumerators are named after its values, or
+after their positions (`_1`) where a value is not an identifier. A comment
+beside each enumerator gives the Python value. The header defines each type
+once, before the first struct that uses it.
+
+The position is not the Python value, so an `Enum` whose members are 10, 20
+and 30 is still 0, 1 and 2 in the header. That is safe for an `Enum` or a
+`StrEnum`, because their members are not integers in Python. An `IntEnum`, a
+class that mixes `int` into `Enum` and a `Literal` of only integers (`bool`
+included) are integers, so a C++ cast to an integer must give the number
+that `int()` gives in Python. The generator therefore accepts them only when
+their values are 0, 1, 2 and so on in order, and otherwise refuses the type
+with a message that names the values it found. An `IntEnum` numbered with
+`auto()` counts from 1, which the message says; give the class a
+`_generate_next_value_` that returns `count`, or declare it as an `Enum`.
+The generator also refuses an enum whose type name is the name of the member
+that holds it, such as a class `mode` on a field `mode`, because C++ rejects
+that declaration. A union names each member after its type, so a union
+cannot hold an enum class directly; hold the enum in a record instead.
+
+A flag is stored as its `uint64_t` bits, with a constant for the bits of each
 member. `<type>_validate` refuses bits that no member declares only when the
 flag class has the `STRICT` boundary, the default of `enum.Flag`, because a
 class with any other boundary, such as `enum.IntFlag`, reads them without

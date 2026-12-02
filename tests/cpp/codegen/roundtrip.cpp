@@ -1,11 +1,11 @@
-// Usage: roundtrip expect|fill|corrupt|update|update-throws|update-length|stream <type> <name> [<field>]. Exit
-// status 0 when every value matches, 1 on the first that differs, 2 when the box or stream cannot be opened, read
-// or written, 3 when check refuses it. corrupt writes a scalars whose bool holds 2, a choices whose <field> breaks
-// a rule, or an encoded that breaks the rule named <field>, and prints what validate returns for it. update adds 1
-// to a scalars' count and prints the count it returns; update-throws throws from the change, checks that count is
-// still 1 and then writes the values fill writes. update-length makes an encoded update set the length of its str,
-// then of its bytes, above the capacity, checks that each returns status::range and stores nothing, and then
-// writes the values fill writes.
+// Usage: roundtrip expect|fill|corrupt|level|update|update-throws|update-length|stream <type> <name> [<field>].
+// Exit status 0 when every value matches, 1 on the first that differs, 2 when the box or stream cannot be opened,
+// read or written, 3 when check refuses it. corrupt writes a scalars whose bool holds 2, a choices whose <field>
+// breaks a rule, or an encoded that breaks the rule named <field>, and prints what validate returns for it. level
+// prints the integer a choices' level casts to. update adds 1 to a scalars' count and prints the count it returns;
+// update-throws throws from the change, checks that count is still 1 and then writes the values fill writes.
+// update-length makes an encoded update set the length of its str, then of its bytes, above the capacity, checks
+// that each returns status::range and stores nothing, and then writes the values fill writes.
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -182,17 +182,18 @@ static void corrupt_encoded(types::encoded &v, std::string_view rule) {
 }
 
 static int expect_choices(const types::choices &v) {
-    EXPECT(v.color == CHOICES_COLOR_BLUE);
+    EXPECT(v.color == types::Color::BLUE);
+    EXPECT(v.level == types::Level::HIGH);
     EXPECT(v.access == (CHOICES_ACCESS_READ | CHOICES_ACCESS_WRITE));
-    EXPECT(v.mode == CHOICES_MODE__4);
+    EXPECT(v.mode == types::choices_mode::_4);
     EXPECT(v.maybe.value() != nullptr && v.maybe.value()->x == 1.5 && v.maybe.value()->y == -2);
     EXPECT(v.samples.present == 0 && v.samples.value() == nullptr);
     EXPECT(v.shape.tag == CHOICES_SHAPE_POINT && v.shape.as_Point() != nullptr);
     EXPECT(v.shape.as_Point()->x == 2.5 && v.shape.as_Point()->y == 3);
-    EXPECT(v.shape.as_Color() == nullptr && v.shape.as_int8() == nullptr);
-    EXPECT(v.other.as_Color() != nullptr && *v.other.as_Color() == CHOICES_OTHER_COLOR_GREEN);
+    EXPECT(v.shape.as__1() == nullptr && v.shape.as_int8() == nullptr);
+    EXPECT(v.other.as__1() != nullptr && *v.other.as__1() == types::choices_shape__1::high);
     EXPECT(v.other.as_Point() == nullptr && v.other.as_int8() == nullptr);
-    EXPECT(v.pick.color.value() != nullptr && v.pick.color.data == CHOICES_PICK_COLOR_RED);
+    EXPECT(v.pick.color.value() != nullptr && v.pick.color.data == types::Color::RED);
     EXPECT(v.pick.tail == -5);
     EXPECT(v.after == 9);
     EXPECT(v.word.as_str() != nullptr && v.word.as_int8() == nullptr);
@@ -206,9 +207,10 @@ static int expect_choices(const types::choices &v) {
 }
 
 static void fill_choices(types::choices &v) {
-    v.color = CHOICES_COLOR_BLUE;
+    v.color = types::Color::BLUE;
+    v.level = types::Level::HIGH;
     v.access = CHOICES_ACCESS_READ | CHOICES_ACCESS_WRITE;
-    v.mode = CHOICES_MODE__4;
+    v.mode = types::choices_mode::_4;
     v.maybe.present = 1;
     v.maybe.data.x = 1.5;
     v.maybe.data.y = -2;
@@ -216,10 +218,10 @@ static void fill_choices(types::choices &v) {
     v.shape.tag = CHOICES_SHAPE_POINT;
     v.shape.Point.x = 2.5;
     v.shape.Point.y = 3;
-    v.other.tag = CHOICES_OTHER_COLOR;
-    v.other.Color = CHOICES_OTHER_COLOR_GREEN;
+    v.other.tag = CHOICES_OTHER__1;
+    v.other._1 = types::choices_shape__1::high;
     v.pick.color.present = 1;
-    v.pick.color.data = CHOICES_PICK_COLOR_RED;
+    v.pick.color.data = types::Color::RED;
     v.pick.tail = -5;
     v.after = 9;
     v.word.tag = CHOICES_WORD_STR;
@@ -237,11 +239,13 @@ static void corrupt_scalars(types::scalars &v, std::string_view) { v.flag.byte =
 
 static void corrupt_choices(types::choices &v, std::string_view field) {
     if (field == "color")
-        v.color = 3;
+        v.color = static_cast<types::Color>(3);
+    else if (field == "level")
+        v.level = static_cast<types::Level>(2);
     else if (field == "access")
         v.access = 2;
     else if (field == "mode")
-        v.mode = 6;
+        v.mode = static_cast<types::choices_mode>(6);
     else if (field == "maybe")
         v.maybe.present = 2;
     else if (field == "samples")
@@ -249,9 +253,9 @@ static void corrupt_choices(types::choices &v, std::string_view field) {
     else if (field == "shape")
         v.shape.tag = 3;
     else if (field == "other")
-        v.other.Color = 3;
+        v.other._1 = static_cast<types::choices_shape__1>(2);
     else if (field == "pick")
-        v.pick.color.data = 3;
+        v.pick.color.data = static_cast<types::Color>(3);
     else if (field == "word")
         v.word.str.data_len = 6;
 }
@@ -336,6 +340,18 @@ static int run(std::string_view mode, sharedbox::handle &box, int (*validate)(co
     return expect(*value);
 }
 
+static int print_level(sharedbox::handle &box) {
+    if (!types::check<types::choices>(box)) {
+        std::puts("check refused");
+        return 3;
+    }
+    const sharedbox::result<types::choices> value = types::read<types::choices>(box);
+    if (!value)
+        return 2;
+    std::printf("%lld\n", static_cast<long long>(static_cast<std::int64_t>(value->level)));
+    return 0;
+}
+
 static int check_stream(std::string_view type, const char *name) {
     sharedbox::result<sharedbox::stream> stream = sharedbox::stream::open(name, sharedbox::seconds(5.0));
     if (!stream)
@@ -361,6 +377,8 @@ int main(int argc, char **argv) {
     sharedbox::result<sharedbox::handle> box = sharedbox::handle::open(argv[3], sharedbox::seconds(5.0));
     if (!box)
         return 2;
+    if (mode == "level")
+        return print_level(*box);
     if (type == "scalars")
         return run<types::scalars>(mode, *box, types::scalars_validate, expect_scalars, fill_scalars,
                                    corrupt_scalars);

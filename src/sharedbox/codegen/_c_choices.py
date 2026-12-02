@@ -13,26 +13,20 @@ if TYPE_CHECKING:
 
 
 class Positions:
-    """An enum or a literal: the `uint16_t` position of the value among the declared ones."""
+    """An enum or a literal: the position of the value among the declared ones, as a native enum of `uint16_t`.
+
+    In C++ the type is an `enum class`; in C it is a `uint16_t` with the enumerators as constants. A Python
+    enum class is one type however many members use it, and a literal has a type of its own.
+    """
 
     def declare(self, t: TypeDesc, name: str, ctx: Context) -> list[str]:
-        return [f"uint16_t {name};"]
+        return [f"{native_enum(t, name, ctx)} {name};"]
 
     def invalid(self, t: TypeDesc, expr: str, ctx: Context) -> list[str]:
-        return [f"{expr} >= {len(choices(t))}"]
+        return [f"(uint16_t)({expr}) >= {len(choices(t))}"]
 
     def constants(self, t: TypeDesc, prefix: str, ctx: Context) -> list[str]:
-        values = choices(t)
-        if t.kind == "enum":
-            return [
-                f"#define {prefix}_{name.upper()} {i}"
-                for i, name in enumerate(unique(values))
-            ]
-        names = unique([literal_name(value) for value in values])
-        return [
-            f"#define {prefix}_{name.upper()} {i} /* {repr(value).replace('*/', '* /')} */"
-            for i, (name, value) in enumerate(zip(names, values, strict=True))
-        ]
+        return []
 
     def cpp(self, t: TypeDesc, path: str, ctx: Context) -> list[str]:
         return []
@@ -194,11 +188,135 @@ def choice_struct(t: TypeDesc, hint: str, ctx: Context) -> str:
     return cname
 
 
-def wrapped(t: TypeDesc, m: MemberDesc, ctx: Context) -> bool:
-    """Whether union member `m` takes several C members, so it sits in a named struct of its own."""
-    return (
-        t.kind == "union" and len(ctx.emitter(m.type).declare(m.type, "data", ctx)) > 1
+def native_enum(t: TypeDesc, name: str, ctx: Context) -> str:
+    """Define the native enum of the enum or literal `t`, the type of member `name`, once, and return its C name.
+
+    An enum class takes its class's name, a literal the name of the struct being written and `name`. The
+    definition goes before the struct that first uses it.
+
+    Raises
+    ------
+    ValueError
+        If `t` is an integer enum or a literal of integers whose values are not 0, 1, ...; if the
+        type has the name of the member that holds it, which C++ rejects; or if another type or
+        struct takes its name or one of its constants.
+    """
+    refuse_other_numbers(t, ctx)
+    cname = next((c for known, c in ctx.known if known == t), None)
+    first = cname is None
+    if cname is None:
+        cname = enum_name(t, name, ctx)
+    if cname == name:
+        raise ValueError(
+            f"{ctx.where}: the enum {cname} has the name of the member that holds it, which C++"
+            " rejects; rename the class or the field, or in a union hold the enum in a record"
+        )
+    if first:
+        ctx.structs.append(enum_text(t, cname, ctx))
+    return cname
+
+
+def enum_name(t: TypeDesc, name: str, ctx: Context) -> str:
+    """Return the C name of the enum or literal `t`, the type of member `name`, and take it."""
+    if t.kind != "enum":
+        return ctx.name(f"{ctx.scope}_{name}")
+    cname = ctx.clean(t.label, 0)
+    ctx.claim(f"the type {cname}", ctx.where)
+    if cname in ctx.taken:
+        raise ValueError(
+            f"{ctx.where}: the enum {cname} has the name of a struct or function of the header;"
+            " rename it"
+        )
+    ctx.taken.add(cname)
+    ctx.known.append((t, cname))
+    return cname
+
+
+def enum_text(t: TypeDesc, cname: str, ctx: Context) -> str:
+    """Return the C++ `enum class` and the C `typedef` and constants of the enum or literal `t`, named `cname`."""
+    names = enumerators(t, ctx)
+    constants = [f"{cname.upper()}_{n.upper()}" for n in names]
+    for constant in constants:
+        ctx.claim(f"the macro {constant}", ctx.where)
+    if t.kind == "enum":
+        values = t.extra["values"]
+        assert isinstance(values, tuple)
+        notes = [
+            f"{t.label}.{member} = {value!r}"
+            for member, value in zip(choices(t), values, strict=True)
+        ]
+    else:
+        notes = [repr(value) for value in choices(t)]
+    lines = ["#ifdef __cplusplus", f"enum class {cname} : std::uint16_t {{"]
+    lines.extend(
+        f"    {n} = {i}, /* {note.replace('*/', '* /')} */"
+        for i, (n, note) in enumerate(zip(names, notes, strict=True))
     )
+    lines.extend(
+        [
+            "};",
+            "#else",
+            f"typedef uint16_t {cname};",
+            "enum { "
+            + ", ".join(f"{c} = {i}" for i, c in enumerate(constants))
+            + " };",
+            "#endif",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def refuse_other_numbers(t: TypeDesc, ctx: Context) -> None:
+    """Refuse an integer enum or a literal of integers whose values are not 0, 1, ... in order.
+
+    Raises
+    ------
+    ValueError
+        If the values differ from 0, 1, ..., n - 1.
+    """
+    numbers = integers(t)
+    if numbers is None or numbers == tuple(range(len(numbers))):
+        return
+    found = ", ".join(map(str, numbers))
+    needs = ", ".join(map(str, range(len(numbers))))
+    what = f"IntEnum {t.label}" if t.kind == "enum" else "Literal"
+    counts = (
+        " (auto() counts from 1)"
+        if t.kind == "enum" and numbers == tuple(range(1, len(numbers) + 1))
+        else ""
+    )
+    raise ValueError(
+        f"{ctx.where}: {what} has values {found} where the header needs {needs};"
+        f" number the members from 0 in order, or declare it as Enum{counts}"
+    )
+
+
+def integers(t: TypeDesc) -> tuple[int, ...] | None:
+    """Return the integers a class mixing `int` into `Enum`, or a literal of integers, stands for, or `None`."""
+    if t.kind == "enum":
+        found = t.extra.get("numbers")
+        assert found is None or isinstance(found, tuple)
+        return found
+    values = choices(t)
+    numbers = [int(value) for value in values if isinstance(value, int)]
+    return tuple(numbers) if len(numbers) == len(values) else None
+
+
+def enumerators(t: TypeDesc, ctx: Context) -> list[str]:
+    """Return the C++ name of each position of the enum or literal `t`: its member or value, cleaned like a member."""
+    values = choices(t)
+    names = [
+        str(value) if t.kind == "enum" else literal_name(value) for value in values
+    ]
+    return unique([ctx.clean(name, i) for i, name in enumerate(names)])
+
+
+def wrapped(t: TypeDesc, m: MemberDesc, ctx: Context) -> bool:
+    """Whether union member `m` takes several C members, so it sits in a named struct of its own.
+
+    Only a `str` or `bytes` does; the test reads the kind, because declaring a member can define a type.
+    """
+    return t.kind == "union" and m.type.kind in ("str", "bytes")
 
 
 def head_of(t: TypeDesc) -> str:

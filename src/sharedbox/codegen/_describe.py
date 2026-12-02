@@ -156,6 +156,9 @@ def type_desc(spec: TypeSpec, classes: set[type]) -> TypeDesc:
             extra["dims"] = struct.unpack_from(f"<{ndim}Q", spec.after, 8)
         case "enum":
             extra["names"] = tuple(m.name for m in spec.info[1])
+            extra["values"] = tuple(m.value for m in spec.info[1])
+            if issubclass(spec.info[0], int):
+                extra["numbers"] = tuple(int(m) for m in spec.info[1])
         case "flag":
             extra["bits"] = flag_bits(spec.after)
             extra["strict"] = spec.info[0]._boundary_ is enum.FlagBoundary.STRICT

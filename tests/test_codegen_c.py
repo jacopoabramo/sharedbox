@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import enum
 import os
 import re
 import shutil
@@ -8,13 +9,15 @@ from collections.abc import Callable, Mapping
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 import numpy as np
 import pytest
 from codegen_types import (
+    Cased,
     Choices,
     Cleaned,
+    Color,
     Either,
     Encoded,
     Grid,
@@ -241,22 +244,245 @@ def test_two_names_for_one_tuple_type_compile_as_cpp(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_choice_constants_name_positions_bits_and_tags() -> None:
-    """Define enum and literal positions, flag bits and union tags, each literal value beside its position."""
+def test_choice_constants_name_bits_and_tags() -> None:
+    """Define flag bits and union tags as macros, and no macro for the position of an enum or literal."""
     text = corpus()
     for line in [
-        "#define CHOICES_COLOR_BLUE 2",
         "#define CHOICES_ACCESS_WRITE UINT64_C(0x4)",
-        "#define CHOICES_MODE_FAST 0 /* 'fast' */",
-        "#define CHOICES_MODE_3 1 /* 3 */",
-        "#define CHOICES_MODE_NONE 2 /* None */",
-        "#define CHOICES_MODE__4 4 /* b'x' */",
-        "#define CHOICES_MODE_RED 5 /* <Color.RED: 10> */",
-        "#define CHOICES_SHAPE_COLOR 1",
-        "#define CHOICES_SHAPE_COLOR_GREEN 1",
-        "#define CHOICES_PICK_COLOR_RED 0",
+        "#define CHOICES_SHAPE__1 1",
+        "#define CHOICES_OTHER_INT8 2",
     ]:
         assert line in text
+    assert "#define CHOICES_COLOR" not in text
+    assert "#define CHOICES_MODE" not in text
+
+
+def test_an_enum_is_a_native_enum_of_its_positions_defined_once() -> None:
+    """Define an enum class once, before its first struct, as an enum class in C++ and a uint16_t in C."""
+    text = corpus()
+    block = """\
+#ifdef __cplusplus
+enum class Color : std::uint16_t {
+    RED = 0, /* Color.RED = 10 */
+    GREEN = 1, /* Color.GREEN = 20 */
+    BLUE = 2, /* Color.BLUE = 30 */
+};
+#else
+typedef uint16_t Color;
+enum { COLOR_RED = 0, COLOR_GREEN = 1, COLOR_BLUE = 2 };
+#endif
+"""
+    assert text.count(block) == 1
+    assert text.count("enum class Color") == 1
+    assert text.index(block) < text.index("struct choices {")
+    assert "    Color color; /* offset" in text
+    assert "    Color data; /* offset" in text
+
+
+def test_a_literal_is_a_native_enum_named_after_its_field() -> None:
+    """Name a literal's enum after its struct and field, its enumerators after its values and note each value."""
+    text = corpus()
+    block = """\
+#ifdef __cplusplus
+enum class choices_mode : std::uint16_t {
+    fast = 0, /* 'fast' */
+    _1 = 1, /* 3 */
+    None = 2, /* None */
+    True = 3, /* True */
+    _4 = 4, /* b'x' */
+    RED = 5, /* <Color.RED: 10> */
+};
+#else
+typedef uint16_t choices_mode;
+enum { CHOICES_MODE_FAST = 0, CHOICES_MODE__1 = 1, CHOICES_MODE_NONE = 2, CHOICES_MODE_TRUE = 3, CHOICES_MODE__4 = 4, CHOICES_MODE_RED = 5 };
+#endif
+"""
+    assert block in text
+    assert "    choices_mode mode; /* offset" in text
+    assert "enum class choices_shape__1 : std::uint16_t {" in text
+
+
+def test_a_mixed_literal_is_accepted() -> None:
+    """Accept a Literal of a str, an int, None, a bool, bytes and an enum member, as positions."""
+    assert "typedef uint16_t choices_mode;" in corpus()
+
+
+def test_enumerators_are_cleaned_like_members() -> None:
+    """Suffix a keyword with an underscore and number a value that is not an identifier or repeats another."""
+    text = emit([describe(Cased, "Cased")], HEADER, "codegen_types")
+    for line in [
+        "    default_ = 0, /* 'default' */",
+        "    _1 = 1, /* 'x y' */",
+        "    Fast = 2, /* 'Fast' */",
+        "    _3 = 3, /* 'fast' */",
+    ]:
+        assert line in text
+
+
+class Sparse(enum.IntEnum):
+    LOW = 3
+    HIGH = 7
+
+
+class Counted(enum.IntEnum):
+    LOW = enum.auto()
+    HIGH = enum.auto()
+
+
+class Plain(int, enum.Enum):
+    LOW = 2
+    HIGH = 3
+
+
+class Zeroed(int, enum.Enum):
+    LOW = 0
+    HIGH = 1
+
+
+class Named(enum.StrEnum):
+    LOW = "low"
+    HIGH = "high"
+
+
+class Numbered(SharedBox):
+    sparse: Sparse
+
+
+class AutoNumbered(SharedBox):
+    counted: Counted
+
+
+class MixedIn(SharedBox):
+    plain: Plain
+
+
+class Reversed(SharedBox):
+    mode: Literal[1, 0]
+
+
+class Flagged(SharedBox):
+    mode: Literal[True, False]
+
+
+class Skipping(SharedBox):
+    mode: Literal[0, 1, 3]
+
+
+NEEDS = (
+    "where the header needs 0, 1; number the members from 0 in order, or declare it as"
+    " Enum"
+)
+
+
+@pytest.mark.parametrize(
+    ("unit", "message"),
+    [
+        (Numbered, rf"^Numbered\.sparse: IntEnum Sparse has values 3, 7 {NEEDS}$"),
+        (MixedIn, rf"^MixedIn\.plain: IntEnum Plain has values 2, 3 {NEEDS}$"),
+        (Reversed, rf"^Reversed\.mode: Literal has values 1, 0 {NEEDS}$"),
+        (Flagged, rf"^Flagged\.mode: Literal has values 1, 0 {NEEDS}$"),
+        (
+            Skipping,
+            (
+                r"^Skipping\.mode: Literal has values 0, 1, 3 where the header needs"
+                r" 0, 1, 2; number the members from 0 in order, or declare it as Enum$"
+            ),
+        ),
+    ],
+)
+def test_an_integer_enum_or_literal_out_of_order_is_refused(
+    unit: type[SharedBox], message: str
+) -> None:
+    """Refuse an IntEnum, a class mixing int into Enum and a Literal of integers numbered other than 0, 1, ..."""
+    with pytest.raises(ValueError, match=message):
+        emit([describe(unit, unit.__name__)], HEADER, "codegen_types")
+
+
+def test_an_auto_int_enum_names_auto() -> None:
+    """Add that auto() counts from 1 to the refusal of an IntEnum numbered 1, 2."""
+    with pytest.raises(
+        ValueError,
+        match=rf"^AutoNumbered\.counted: IntEnum Counted has values 1, 2 {NEEDS}"
+        r" \(auto\(\) counts from 1\)$",
+    ):
+        emit([describe(AutoNumbered, "AutoNumbered")], HEADER, "codegen_types")
+
+
+class Accepted(SharedBox):
+    zeroed: Zeroed
+    named: Named
+    flags: Literal[False, True]
+    counting: Literal[0, 1, 2]
+
+
+def test_enums_that_are_not_integers_or_start_at_0_are_accepted() -> None:
+    """Accept a StrEnum, an int-mixing Enum numbered 0, 1 and a Literal of integers or bools numbered 0, 1, ..."""
+    text = emit([describe(Accepted, "Accepted")], HEADER, "codegen_types")
+    assert "enum class Zeroed : std::uint16_t {" in text
+    assert "enum class Named : std::uint16_t {" in text
+    assert "enum class accepted_flags : std::uint16_t {" in text
+    assert "enum class accepted_counting : std::uint16_t {" in text
+
+
+class mode(enum.Enum):
+    FAST = 1
+
+
+class Moded(SharedBox):
+    mode: mode
+
+
+class Shade(enum.Enum):
+    DARK = 1
+
+
+class Shaded(SharedBox):
+    shape: Point | Shade
+
+
+@pytest.mark.parametrize(
+    ("unit", "message"),
+    [
+        (
+            Moded,
+            r"^Moded\.mode: the enum mode has the name of the member that holds it",
+        ),
+        (
+            Shaded,
+            r"^Shaded\.shape: the enum Shade has the name of the member that holds it",
+        ),
+    ],
+)
+def test_an_enum_named_as_the_member_that_holds_it_is_refused(
+    unit: type[SharedBox], message: str
+) -> None:
+    """Refuse an enum whose type name is the name of a field or of the union member that holds it."""
+    with pytest.raises(ValueError, match=message):
+        emit([describe(unit, unit.__name__)], HEADER, "codegen_types")
+
+
+class OtherColor(enum.Enum):
+    CYAN = 1
+
+
+OtherColor.__name__ = "Color"
+
+
+class TwoColors(SharedBox):
+    first: Color
+    second: OtherColor
+
+
+def test_two_enums_with_one_name_are_refused() -> None:
+    """Refuse two different enum classes that both become the type Color, naming both fields."""
+    with pytest.raises(
+        ValueError,
+        match=(
+            r"^TwoColors\.first and TwoColors\.second both become the type Color;"
+            r" rename one$"
+        ),
+    ):
+        emit([describe(TwoColors, "TwoColors")], HEADER, "codegen_types")
 
 
 def test_choice_structs_assert_their_alignment() -> None:
@@ -274,6 +500,12 @@ def test_choice_structs_assert_their_alignment() -> None:
             f"SHAREDBOX_LAYOUT_ASSERT(SHAREDBOX_ALIGNOF(struct {name}) == {alignment});"
             in text
         ), name
+
+
+def test_a_header_named_after_an_enum_is_refused() -> None:
+    """Refuse a header whose C++ namespace would take the name of one of its enums."""
+    with pytest.raises(ValueError, match=r"Color\.h: the C\+\+ namespace Color"):
+        emit([describe(Pick, "Pick")], "Color.h", "codegen_types")
 
 
 def test_a_header_named_after_its_struct_is_refused() -> None:
@@ -442,7 +674,23 @@ def test_validate_names_a_bad_bool_array_element(
     corpus_build: tuple[Path, subprocess.CompletedProcess[str]],
 ) -> None:
     """Return 0 for a zeroed Grid and the index of its bool array once an element holds 2."""
-    assert validate_output(corpus_build)[2:] == ["0", "3"]
+    assert validate_output(corpus_build)[2:4] == ["0", "3"]
+
+
+def test_validate_names_an_enum_position_past_the_last(
+    corpus_build: tuple[Path, subprocess.CompletedProcess[str]],
+) -> None:
+    """Return 0 for the last position of an enum and of a literal, and the field's index for one past it."""
+    assert validate_output(corpus_build)[4:] == ["0", "1", "3"]
+
+
+def test_assigning_an_int_to_an_enum_fails_to_compile(tmp_path: Path) -> None:
+    """Fail to compile a C++ assignment of 1 to an enum member."""
+    result = build(corpus(), tmp_path, "wrong_enum")
+    assert result.returncode != 0
+    assert re.search(
+        r"wrong_enum\.cpp.*cannot convert.*Color", result.stdout + result.stderr
+    )
 
 
 def test_bools_are_declared_as_sbx_bool() -> None:
