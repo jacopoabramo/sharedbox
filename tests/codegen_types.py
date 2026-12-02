@@ -164,6 +164,7 @@ class Collections(SharedBox):
     lookup: Annotated[dict[Annotated[str, Capacity(5)], np.int8], Capacity(2)]
     spare: Annotated[list[np.int16], Capacity(3)] | None
     either: Annotated[list[np.int16], Capacity(3)] | np.int8
+    words: Annotated[list[Annotated[str, Capacity(5)]], Capacity(2)]
 
 
 Burst = Annotated[list[np.int16], Capacity(4)]

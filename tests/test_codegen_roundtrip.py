@@ -104,6 +104,7 @@ EXPECTED: dict[type[SharedBox], dict[str, Any]] = {
         "lookup": {"hi": np.int8(5), "abcde": np.int8(-6)},
         "spare": [np.int16(4), np.int16(-5)],
         "either": np.int8(3),
+        "words": ["ab", "cdefg"],
     },
 }
 """The values roundtrip.cpp compares with and writes, each different from the one in INITIAL."""
@@ -173,6 +174,7 @@ INITIAL: dict[type[SharedBox], dict[str, Any]] = {
         "lookup": {"z": np.int8(1)},
         "spare": None,
         "either": [np.int16(1)],
+        "words": [],
     },
 }
 

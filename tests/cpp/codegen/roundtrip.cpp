@@ -264,13 +264,13 @@ static void corrupt_choices(types::choices &v, std::string_view field) {
 static int expect_collections(const collections &v) {
     const auto points = types::points(v);
     EXPECT(points.size() == 2);
-    EXPECT(points[0].value.x == 1.5 && points[0].value.y == -2);
-    EXPECT(points[1].value.x == -0.25 && points[1].value.y == 7);
-    const auto flags = types::flags(v);
-    EXPECT(flags.size() == 3 && flags[0].value == 1 && flags[1].value == 0 && flags[2].value == 1);
+    EXPECT(points[0].x == 1.5 && points[0].y == -2);
+    EXPECT(points[1].x == -0.25 && points[1].y == 7);
+    const std::span<const std::uint8_t> flags = types::flags(v);
+    EXPECT(flags.size() == 3 && flags[0] == 1 && flags[1] == 0 && flags[2] == 1);
     const auto ids = types::ids(v);
     EXPECT(ids.size() == 2);
-    EXPECT((ids[0].value == 3 && ids[1].value == -5) || (ids[0].value == -5 && ids[1].value == 3));
+    EXPECT((ids[0] == 3 && ids[1] == -5) || (ids[0] == -5 && ids[1] == 3));
     const auto marks = types::marks(v);
     EXPECT(marks.size() == 2);
     EXPECT(marks[0].key == -300 && marks[0].value == 1 && marks[1].key == 12 && marks[1].value == 0);
@@ -285,33 +285,37 @@ static int expect_collections(const collections &v) {
     EXPECT(types::frame(over).size() == COLLECTIONS_FRAME_MAX_DIM0 * 3);
     const auto names = types::names(v);
     EXPECT(names.size() == 2);
-    EXPECT(std::string_view(names[0].value.name, names[0].value.name_len) == "ab");
-    EXPECT(names[0].value.a == 1 && names[0].value.b == -2);
-    EXPECT(std::string_view(names[1].value.name, names[1].value.name_len) == "cdefg");
-    EXPECT(names[1].value.a == 3 && names[1].value.b == 4);
+    EXPECT(std::string_view(names[0].name, names[0].name_len) == "ab");
+    EXPECT(names[0].a == 1 && names[0].b == -2);
+    EXPECT(std::string_view(names[1].name, names[1].name_len) == "cdefg");
+    EXPECT(names[1].a == 3 && names[1].b == 4);
     const auto lookup = types::lookup(v);
     EXPECT(lookup.size() == 2);
     EXPECT(std::string_view(lookup[0].key, lookup[0].key_len) == "hi" && lookup[0].value == 5);
     EXPECT(std::string_view(lookup[1].key, lookup[1].key_len) == "abcde" && lookup[1].value == -6);
     const auto spare = types::spare(v);
-    EXPECT(spare && spare->size() == 2 && (*spare)[0].value == 4 && (*spare)[1].value == -5);
+    EXPECT(spare && spare->size() == 2 && (*spare)[0] == 4 && (*spare)[1] == -5);
     EXPECT(!types::either_list(v) && v.either.as_int8() && *v.either.as_int8() == 3);
+    const auto words = types::words(v);
+    EXPECT(words.size() == 2);
+    EXPECT(std::string_view(words[0].value, words[0].value_len) == "ab");
+    EXPECT(std::string_view(words[1].value, words[1].value_len) == "cdefg");
     return 0;
 }
 
 static void fill_collections(collections &v) {
     v.points.length = 2;
-    v.points.items[0].value.x = 1.5;
-    v.points.items[0].value.y = -2;
-    v.points.items[1].value.x = -0.25;
-    v.points.items[1].value.y = 7;
+    v.points.items[0].x = 1.5;
+    v.points.items[0].y = -2;
+    v.points.items[1].x = -0.25;
+    v.points.items[1].y = 7;
     v.flags.length = 3;
-    v.flags.items[0].value = 1;
-    v.flags.items[1].value = 0;
-    v.flags.items[2].value = 1;
+    v.flags.items[0] = 1;
+    v.flags.items[1] = 0;
+    v.flags.items[2] = 1;
     v.ids.length = 2;
-    v.ids.items[0].value = 3;
-    v.ids.items[1].value = -5;
+    v.ids.items[0] = 3;
+    v.ids.items[1] = -5;
     v.marks.length = 2;
     v.marks.items[0].key = -300;
     v.marks.items[0].value = 1;
@@ -322,14 +326,14 @@ static void fill_collections(collections &v) {
     for (int i = 0; i < 6; ++i)
         v.frame.data[i] = static_cast<std::uint16_t>(i + 1);
     v.names.length = 2;
-    v.names.items[0].value.name_len = 2;
-    std::memcpy(v.names.items[0].value.name, "ab", 2);
-    v.names.items[0].value.a = 1;
-    v.names.items[0].value.b = -2;
-    v.names.items[1].value.name_len = 5;
-    std::memcpy(v.names.items[1].value.name, "cdefg", 5);
-    v.names.items[1].value.a = 3;
-    v.names.items[1].value.b = 4;
+    v.names.items[0].name_len = 2;
+    std::memcpy(v.names.items[0].name, "ab", 2);
+    v.names.items[0].a = 1;
+    v.names.items[0].b = -2;
+    v.names.items[1].name_len = 5;
+    std::memcpy(v.names.items[1].name, "cdefg", 5);
+    v.names.items[1].a = 3;
+    v.names.items[1].b = 4;
     v.lookup.length = 2;
     v.lookup.items[0].key_len = 2;
     std::memcpy(v.lookup.items[0].key, "hi", 2);
@@ -339,13 +343,18 @@ static void fill_collections(collections &v) {
     v.lookup.items[1].value = -6;
     v.spare.present = 1;
     v.spare.data.length = 2;
-    v.spare.data.items[0].value = 4;
-    v.spare.data.items[1].value = -5;
+    v.spare.data.items[0] = 4;
+    v.spare.data.items[1] = -5;
     v.either.tag = COLLECTIONS_EITHER_INT8;
     v.either.int8 = 3;
+    v.words.length = 2;
+    v.words.items[0].value_len = 2;
+    std::memcpy(v.words.items[0].value, "ab", 2);
+    v.words.items[1].value_len = 5;
+    std::memcpy(v.words.items[1].value, "cdefg", 5);
 }
 
-static void corrupt_collections(collections &v, std::string_view) { v.flags.items[0].value = 2; }
+static void corrupt_collections(collections &v, std::string_view) { v.flags.items[0] = 2; }
 
 template <class T>
 static int run(std::string_view mode, sharedbox::handle &box, int (*validate)(const T *), int (*expect)(const T &),

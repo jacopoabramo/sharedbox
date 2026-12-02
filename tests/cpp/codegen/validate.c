@@ -44,7 +44,7 @@ static void bad_collections(void) {
     printf("%d ", collections_validate(&value));
     memset(&value, 0, sizeof value);
     value.flags.length = 2;
-    value.flags.items[1].value = 2;
+    value.flags.items[1] = 2;
     printf("%d ", collections_validate(&value));
     memset(&value, 0, sizeof value);
     value.ids.length = COLLECTIONS_IDS_CAPACITY + 1;
@@ -60,7 +60,7 @@ static void bad_collections(void) {
     value.frame.shape[1] = COLLECTIONS_FRAME_MAX_DIM1 + 1;
     printf("%d ", collections_validate(&value));
     memset(&value, 0, sizeof value);
-    value.flags.items[3].value = 2;
+    value.flags.items[3] = 2;
     printf("%d\n", collections_validate(&value));
 }
 

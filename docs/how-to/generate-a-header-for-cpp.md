@@ -394,8 +394,12 @@ in a union, the member, such as `note(v)` or `word_str(v)`. It returns a
 
 It also covers lists, sets, dicts and arrays declared with a `MaxShape`.
 A list, set or dict becomes a struct of its `length` and
-`items[capacity]`. Each item is a struct padded to the size of one slot,
-holding the element as `value`, or a dict's `key` and `value`. An array
+`items[capacity]`. In a list or set each item is the element itself, as in
+`int16_t items[3]`. An element that takes two C members, as a `str`,
+`bytes` or `Decimal` does with its length and its characters, sits instead
+in an item struct padded to the size of one slot, which holds it as `value`
+(`items[i].value_len`); a dict's item is such a struct too, holding `key`
+and `value`. An array
 declared with a `MaxShape` becomes a struct of `shape[8]`, which holds the
 stored dimensions, and `data`, which has room for every element of the
 maximum shape but uses only the first ones, in C order for the stored
