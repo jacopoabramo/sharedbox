@@ -93,7 +93,7 @@ static void fill_nested(types::nested &v) {
     v.tagged._1.y = 9;
 }
 
-static int expect_encoded(const encoded &v) {
+static int expect_encoded(const types::encoded &v) {
     using namespace std::string_view_literals;
     EXPECT(v.label_len == 3 && types::label(v) == "abc");
     EXPECT(v.small == -8);
@@ -108,13 +108,13 @@ static int expect_encoded(const encoded &v) {
     for (int i = 0; i < 16; ++i)
         EXPECT(v.ident[i] == (0x12345678u >> (24 - 8 * (i % 4)) & 0xff));
     EXPECT(types::tagged_name(v) == "xyz" && v.tagged.a == -2 && v.tagged.b == 300);
-    encoded longer = v;
+    types::encoded longer = v;
     longer.label_len = 99;
     EXPECT(types::label(longer).size() == ENCODED_LABEL_CAPACITY);
     return 0;
 }
 
-static void fill_encoded(encoded &v) {
+static void fill_encoded(types::encoded &v) {
     v.label_len = 3;
     std::memcpy(v.label, "abc", 3);
     v.small = -8;
@@ -139,7 +139,7 @@ static void fill_encoded(encoded &v) {
     v.tagged.b = 300;
 }
 
-static bool break_encoded(encoded &v, std::string_view rule) {
+static bool break_encoded(types::encoded &v, std::string_view rule) {
     if (rule == "label_len")
         v.label_len = ENCODED_LABEL_CAPACITY + 1;
     else if (rule == "record_len")
@@ -229,7 +229,7 @@ static int run(std::string_view mode, sharedbox::handle &box, int (*validate)(co
             return types::write(box, value) ? 0 : 2;
         }
     }
-    if constexpr (std::is_same_v<T, encoded>) {
+    if constexpr (std::is_same_v<T, types::encoded>) {
         if (mode.starts_with("break:")) {
             T value{};
             fill(value);
