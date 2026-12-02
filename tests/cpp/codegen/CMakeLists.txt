@@ -33,3 +33,13 @@ add_library(wrong_bool OBJECT EXCLUDE_FROM_ALL wrong_bool.cpp)
 target_include_directories(wrong_bool PRIVATE ${GENERATED_DIR})
 target_link_libraries(wrong_bool PRIVATE sharedbox::headers)
 set_target_properties(wrong_bool PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+
+# Two headers that each define struct motor, linked into one program in both orders.
+foreach(target odr_main odr_main_reversed)
+  add_executable(${target} EXCLUDE_FROM_ALL odr_main.cpp)
+  target_include_directories(${target} PRIVATE ${GENERATED_DIR})
+  target_link_libraries(${target} PRIVATE sharedbox::headers)
+  set_target_properties(${target} PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+endforeach()
+target_sources(odr_main PRIVATE odr_a.cpp odr_b.cpp)
+target_sources(odr_main_reversed PRIVATE odr_b.cpp odr_a.cpp)

@@ -51,3 +51,10 @@ class Nested(SharedBox):
 
 Cleaned = make_dataclass("Cleaned", [("int", int), ("größe", float)], frozen=True)
 Cleaned.__module__ = __name__
+
+
+class Waves(SharedBox):
+    """Complex arrays, whose C alignment is half their element size."""
+
+    small: Annotated[np.ndarray, Shape((2,)), DType("complex64")]
+    large: Annotated[np.ndarray, Shape((2,)), DType("complex128")]

@@ -4,11 +4,12 @@ import os
 import re
 import shutil
 import subprocess
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 import numpy as np
 import pytest
-from codegen_types import Cleaned, Grid, Nested, Pair, Point, Scalars
+from codegen_types import Cleaned, Grid, Nested, Pair, Point, Scalars, Waves
 
 import sharedbox
 from sharedbox import SharedBox
@@ -29,12 +30,21 @@ def corpus() -> str:
             (Point, "Point"),
             (Pair, "Pair"),
             (Cleaned, "Cleaned"),
+            (Waves, "Waves"),
         ]
     ]
     return emit(units, HEADER, "codegen_types")
 
 
-def build(text: str, folder: Path, *targets: str) -> subprocess.CompletedProcess[str]:
+def build(
+    headers: str | Mapping[str, str], folder: Path, *targets: str
+) -> subprocess.CompletedProcess[str]:
+    """Build `targets` of the test project with `headers`, each header's text by its file name.
+
+    A string is the text of `codegen_types.h`.
+    """
+    if isinstance(headers, str):
+        headers = {HEADER: headers}
     cmake = shutil.which("cmake")
     if cmake is None:
         if os.environ.get("SHAREDBOX_REQUIRE_C_CONSUMER"):
@@ -42,7 +52,8 @@ def build(text: str, folder: Path, *targets: str) -> subprocess.CompletedProcess
         pytest.skip("building the generated header needs cmake")
     generated = folder / "generated"
     generated.mkdir(parents=True)
-    (generated / HEADER).write_text(text, encoding="utf-8")
+    for name, text in headers.items():
+        (generated / name).write_text(text, encoding="utf-8")
     prefix = Path(sharedbox.get_include()).parent
     subprocess.run(
         [
@@ -99,6 +110,70 @@ def test_names_are_cleaned() -> None:
     assert re.search(r"double _1;.*größe", text)
 
 
+def test_a_field_named_typeof_is_cleaned() -> None:
+    """Suffix a field named typeof, which GCC and C23 reserve, with an underscore."""
+    assert "int64_t typeof_;" in emit([describe(Typeof, "Typeof")], HEADER, "x")
+
+
+def test_a_header_named_after_a_validate_function_is_refused() -> None:
+    """Refuse a header whose C++ namespace would take the name of a validate function."""
+    with pytest.raises(
+        ValueError, match=r"^point_validate\.h: the C\+\+ namespace point_validate"
+    ):
+        emit([describe(Point, "Point")], "point_validate.h", "codegen_types")
+
+
+def test_two_arguments_of_one_struct_name_are_refused() -> None:
+    """Refuse two arguments whose structs would both be named motor, naming both."""
+    with pytest.raises(
+        ValueError,
+        match=r"^odr\.h: Motor and Motor both become struct motor; rename one$",
+    ):
+        emit([describe(MotorA, "Motor"), describe(MotorB, "Motor")], "odr.h", "x")
+
+
+def test_two_item_types_of_one_layout_get_their_own_struct_and_check() -> None:
+    """Give each of two equal item types its own struct and its own check."""
+    pt = tuple[np.int8]
+    text = emit([describe(pt, "PtA"), describe(pt, "PtB")], HEADER, "codegen_types")
+    for name in ("pt_a", "pt_b"):
+        assert f"struct {name} {{" in text
+        assert re.search(rf"check<(struct )?{name}>\(const sharedbox::stream", text)
+
+
+def test_a_packed_struct_fails_the_alignment_assert(tmp_path: Path) -> None:
+    """Fail the build with "layout changed" when the structs are packed to 1 byte."""
+    text = corpus().replace("\nstruct ", "\n#pragma pack(push, 1)\nstruct ", 1)
+    result = build(text, tmp_path, "header_c")
+    assert result.returncode != 0
+    assert "layout changed" in result.stdout + result.stderr
+
+
+def test_two_headers_with_one_struct_name_link_in_one_program(
+    tmp_path: Path, names: Callable[[str], str]
+) -> None:
+    """Read back what each of two headers' struct motor wrote, linked in either order."""
+    headers = {
+        "odr_a.h": emit([describe(MotorA, "Motor")], "odr_a.h", "odr_a"),
+        "odr_b.h": emit([describe(MotorB, "Motor")], "odr_b.h", "odr_b"),
+    }
+    built = build(headers, tmp_path, "odr_main", "odr_main_reversed")
+    assert built.returncode == 0, built.stdout + built.stderr
+    a, b = names("a"), names("b")
+    with MotorA.create(a, 0), MotorB.create(b, 0, 0, 0):
+        for target in ("odr_main", "odr_main_reversed"):
+            program = next(
+                tmp_path.rglob(f"{target}.exe" if os.name == "nt" else target)
+            )
+            result = subprocess.run(
+                [program, a, b], capture_output=True, text=True, check=False
+            )
+            assert (result.returncode, result.stdout.split()) == (
+                0,
+                ["42", "1", "2", "3"],
+            ), target
+
+
 def test_a_header_named_after_its_struct_is_refused() -> None:
     """Refuse a header whose C++ namespace would take the name of one of its structs."""
     with pytest.raises(ValueError, match=r"point\.h: the C\+\+ namespace point"):
@@ -113,6 +188,20 @@ class MemberClash(SharedBox):
 class CaseClash(SharedBox):
     v: np.int32
     V: np.int32
+
+
+class Typeof(SharedBox):
+    typeof: int
+
+
+class MotorA(SharedBox):
+    speed: int
+
+
+class MotorB(SharedBox):
+    a: np.int64
+    b: np.int64
+    c: np.int64
 
 
 @pytest.mark.parametrize(
@@ -146,13 +235,16 @@ def test_check_of_a_type_the_header_lacks_fails_to_compile(tmp_path: Path) -> No
     """Fail to compile check<int>, which the header does not define."""
     result = build(corpus(), tmp_path, "wrong_type")
     assert result.returncode != 0
-    assert "delete" in result.stdout + result.stderr
+    assert re.search(r"wrong_type\.cpp.*delete", result.stdout + result.stderr)
 
 
 def test_an_unknown_kind_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     """Refuse a kind no emitter covers, naming the type and the field."""
     monkeypatch.delitem(EMITTERS, "int")
-    with pytest.raises(ValueError, match=r"Scalars\.count: int is not supported yet"):
+    with pytest.raises(
+        ValueError,
+        match=r"^Scalars\.count: int is not supported in a generated header$",
+    ):
         emit([describe(Scalars, "Scalars")], HEADER, "codegen_types")
 
 
@@ -195,4 +287,4 @@ def test_assigning_an_int_to_a_boolean_fails_to_compile(tmp_path: Path) -> None:
     """Fail to compile a C++ assignment of 7 to a bool member."""
     result = build(corpus(), tmp_path, "wrong_bool")
     assert result.returncode != 0
-    assert "delete" in result.stdout + result.stderr
+    assert re.search(r"wrong_bool\.cpp.*delete", result.stdout + result.stderr)

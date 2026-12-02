@@ -96,6 +96,7 @@ KEYWORDS = frozenset(
         "typedef",
         "typeid",
         "typename",
+        "typeof",
         "union",
         "unsigned",
         "using",
@@ -235,7 +236,9 @@ class Context:
         try:
             return EMITTERS[t.kind]
         except KeyError:
-            raise ValueError(f"{self.where}: {t.kind} is not supported yet") from None
+            raise ValueError(
+                f"{self.where}: {t.kind} is not supported in a generated header"
+            ) from None
 
     def name(self, hint: str) -> str:
         """Return a struct name taken from `hint` that no other struct has."""
@@ -310,6 +313,10 @@ class Context:
         self.asserts.append(
             f"SHAREDBOX_LAYOUT_ASSERT(sizeof(struct {cname}) == {size});"
         )
+        alignment = max((c_alignment(m.type) for m in members), default=1)
+        self.asserts.append(
+            f"SHAREDBOX_LAYOUT_ASSERT(SHAREDBOX_ALIGNOF(struct {cname}) == {alignment});"
+        )
         self.scope = outer
 
 
@@ -320,16 +327,22 @@ def emit(units: Sequence[BoxDesc | ItemDesc], header: str, source: str) -> str:
     ------
     ValueError
         If a field or member has a kind no emitter covers, two Python names become one C name,
-        or a struct takes the name of the C++ namespace, which is the stem of `header`.
+        two of `units` become one struct, or a struct or a `validate` function takes the name of
+        the C++ namespace, which is the stem of `header`.
     """
     ctx = Context()
-    names = [ctx.name(unit.name) for unit in units]
-    for unit, cname in zip(units, names, strict=True):
+    names = [ctx.clean(snake(unit.name), 0) for unit in units]
+    for i, (unit, cname) in enumerate(zip(units, names, strict=True)):
+        if cname in names[:i]:
+            raise ValueError(
+                f"{header}: {units[names.index(cname)].name} and {unit.name} both become"
+                f" struct {cname}; rename one"
+            )
+        ctx.taken.add(cname)
         if isinstance(unit, ItemDesc) and unit.type.kind in ("record", "tuple"):
             ctx.known.append((unit.type, cname))
     validates: list[str] = []
     cpp: list[str] = [TEMPLATES]
-    checked: set[str] = set()
     for unit, cname in zip(units, names, strict=True):
         comment = unit.qualname + (f": {unit.doc}" if unit.doc else "")
         prefix = cname.upper()
@@ -337,7 +350,6 @@ def emit(units: Sequence[BoxDesc | ItemDesc], header: str, source: str) -> str:
             [f"#define {prefix}_SCHEMA_HASH UINT64_C(0x{unit.schema_hash:016x})"],
             unit.name,
         )
-        struct = cname
         if isinstance(unit, BoxDesc):
             members: Sequence[MemberDesc] = unit.fields
             ctx.define(cname, members, unit.record_size, comment, unit.name)
@@ -351,17 +363,15 @@ def emit(units: Sequence[BoxDesc | ItemDesc], header: str, source: str) -> str:
                 )
         elif unit.type.kind in ("record", "tuple"):
             members = unit.type.members
-            struct = next(c for known, c in ctx.known if known == unit.type)
-            if struct not in ctx.defined:
-                ctx.define(struct, members, unit.type.size, comment, unit.name)
+            if cname not in ctx.defined:
+                ctx.define(cname, members, unit.type.size, comment, unit.name)
         else:
             members = (MemberDesc("value", 0, unit.type),)
             ctx.define(cname, members, unit.type.size, comment, unit.name)
         if isinstance(unit, BoxDesc):
             cpp.extend(box_functions(unit, cname, prefix))
-        elif struct not in checked:
-            checked.add(struct)
-            cpp.extend(item_check(unit, struct, prefix))
+        else:
+            cpp.extend(item_check(unit, cname, prefix))
         checks = []
         for i, m in enumerate(members):
             ctx.where = f"{unit.name}.{m.name}"
@@ -370,7 +380,7 @@ def emit(units: Sequence[BoxDesc | ItemDesc], header: str, source: str) -> str:
             ctx.add_constants(
                 kind.constants(m.type, f"{prefix}_{name.upper()}", ctx), ctx.where
             )
-            cpp.extend(kind.cpp(m.type, f"{struct}.{name}", ctx))
+            cpp.extend(kind.cpp(m.type, f"{cname}.{name}", ctx))
             if conditions := kind.invalid(m.type, f"v->{name}", ctx):
                 checks.append(
                     f"    if ({' || '.join(conditions)}) return {i + 1}; /* {m.name} */"
@@ -378,7 +388,7 @@ def emit(units: Sequence[BoxDesc | ItemDesc], header: str, source: str) -> str:
         validates.append(
             "\n".join(
                 [
-                    f"static inline int {cname}_validate(const struct {struct} *v) {{",
+                    f"static inline int {cname}_validate(const struct {cname} *v) {{",
                     *(checks or ["    (void)v;"]),
                     "    return 0;",
                     "}",
@@ -386,10 +396,10 @@ def emit(units: Sequence[BoxDesc | ItemDesc], header: str, source: str) -> str:
             )
         )
     namespace = identifier(PurePath(header).stem)
-    if namespace in ctx.taken:
+    if namespace in ctx.taken or namespace in {f"{c}_validate" for c in names}:
         raise ValueError(
             f"{header}: the C++ namespace {namespace} would have the name of a struct"
-            " of the header; give the header another name"
+            " or function of the header; give the header another name"
         )
     guard = f"SHAREDBOX_GENERATED_{namespace.upper()}_H"
     return "\n\n".join(
@@ -399,10 +409,12 @@ def emit(units: Sequence[BoxDesc | ItemDesc], header: str, source: str) -> str:
                 f"#ifndef {guard}\n#define {guard}\n\n#include <stddef.h>\n#include <stdint.h>\n#include <sharedbox/codegen.h>"
             ),
             ASSERT,
-            "\n\n".join(ctx.structs),
             "\n".join(ctx.constants),
+            f"#ifdef __cplusplus\nnamespace {namespace} {{\n#endif",
+            "\n\n".join(ctx.structs),
             "\n".join(ctx.asserts),
             *validates,
+            f"#ifdef __cplusplus\n}} // namespace {namespace}\n#endif",
             "#ifdef __cplusplus\n#include <sharedbox/sharedbox.hpp>\n"
             f"namespace {namespace} {{\n"
             + "".join(f"{line}\n" for line in cpp)
@@ -410,6 +422,25 @@ def emit(units: Sequence[BoxDesc | ItemDesc], header: str, source: str) -> str:
             f"#endif /* {guard} */\n",
         ]
     )
+
+
+def c_alignment(t: TypeDesc) -> int:
+    """Return the alignment a C compiler gives the declaration of `t`.
+
+    It differs from `t.alignment` only for an array, which is stored at a multiple of 64 but
+    declared as a C array of its elements, and for a type holding one.
+    """
+    if t.kind == "array":
+        dtype = str(t.extra["dtype"])
+        size = DLPACK[dtype][1] // 8
+        # A complex element is a struct of its real and imaginary parts.
+        return size // 2 if dtype.startswith("complex") else size
+    if t.members:
+        header = (
+            4 if t.kind in ("list", "set", "dict") else 8 if t.kind == "timed" else 1
+        )
+        return max(header, *(c_alignment(m.type) for m in t.members))
+    return t.alignment
 
 
 def mismatches(t: TypeDesc, view: str) -> list[str]:

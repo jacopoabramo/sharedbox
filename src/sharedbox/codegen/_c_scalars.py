@@ -59,7 +59,7 @@ class Array:
         return [f"{ELEMENTS[str(t.extra['dtype'])]} {name}{dims};"]
 
     def invalid(self, t: TypeDesc, expr: str, ctx: Context) -> list[str]:
-        if t.extra["dtype"] == "bool":
+        if str(t.extra["dtype"]) == "bool":
             return [f"!sbx_bools_valid({expr}, sizeof {expr})"]
         return []
 

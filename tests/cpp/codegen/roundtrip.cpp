@@ -15,7 +15,7 @@ namespace types = codegen_types;
         return 1;                                                                                                 \
     }
 
-static int expect_scalars(const scalars &v) {
+static int expect_scalars(const types::scalars &v) {
     EXPECT(v.flag);
     EXPECT(v.count == -123456789012);
     EXPECT(v.rate == 2.5);
@@ -34,7 +34,7 @@ static int expect_scalars(const scalars &v) {
     return 0;
 }
 
-static void fill_scalars(scalars &v) {
+static void fill_scalars(types::scalars &v) {
     v.flag = true;
     v.count = -123456789012;
     v.rate = 2.5;
@@ -54,7 +54,7 @@ static void fill_scalars(scalars &v) {
     v.stamp = 1234567890123;
 }
 
-static int expect_grid(const grid &v) {
+static int expect_grid(const types::grid &v) {
     for (int i = 0; i < GRID_IMAGE_DIM0; ++i)
         for (int j = 0; j < GRID_IMAGE_DIM1; ++j)
             EXPECT(v.image[i][j] == static_cast<float>(i * 3 + j + 1));
@@ -63,7 +63,7 @@ static int expect_grid(const grid &v) {
     return 0;
 }
 
-static void fill_grid(grid &v) {
+static void fill_grid(types::grid &v) {
     for (int i = 0; i < GRID_IMAGE_DIM0; ++i)
         for (int j = 0; j < GRID_IMAGE_DIM1; ++j)
             v.image[i][j] = static_cast<float>(i * 3 + j + 1);
@@ -72,14 +72,14 @@ static void fill_grid(grid &v) {
     v.mask[2] = true;
 }
 
-static int expect_nested(const nested &v) {
+static int expect_nested(const types::nested &v) {
     EXPECT(v.point.x == 1.25 && v.point.y == -3);
     EXPECT(v.tagged._0 == -4);
     EXPECT(v.tagged._1.x == 2.5 && v.tagged._1.y == 9);
     return 0;
 }
 
-static void fill_nested(nested &v) {
+static void fill_nested(types::nested &v) {
     v.point.x = 1.25;
     v.point.y = -3;
     v.tagged._0 = -4;
@@ -99,7 +99,7 @@ static int run(std::string_view mode, sharedbox::handle &box, int (*validate)(co
         fill(value);
         return types::write(box, value) ? 0 : 2;
     }
-    if constexpr (std::is_same_v<T, scalars>) {
+    if constexpr (std::is_same_v<T, types::scalars>) {
         if (mode == "corrupt") {
             T value{};
             fill(value);
@@ -119,9 +119,9 @@ static int check_stream(std::string_view type, const char *name) {
     sharedbox::result<sharedbox::stream> stream = sharedbox::stream::open(name, sharedbox::seconds(5.0));
     if (!stream)
         return 2;
-    const bool same = type == "point"  ? types::check<point>(*stream)
-                      : type == "pair" ? types::check<pair>(*stream)
-                                       : types::check<cleaned>(*stream);
+    const bool same = type == "point"  ? types::check<types::point>(*stream)
+                      : type == "pair" ? types::check<types::pair>(*stream)
+                                       : types::check<types::cleaned>(*stream);
     std::puts(same ? "check passed" : "check refused");
     return same ? 0 : 3;
 }
@@ -137,8 +137,8 @@ int main(int argc, char **argv) {
     if (!box)
         return 2;
     if (type == "scalars")
-        return run<scalars>(mode, *box, scalars_validate, expect_scalars, fill_scalars);
+        return run<types::scalars>(mode, *box, types::scalars_validate, expect_scalars, fill_scalars);
     if (type == "grid")
-        return run<grid>(mode, *box, grid_validate, expect_grid, fill_grid);
-    return run<nested>(mode, *box, nested_validate, expect_nested, fill_nested);
+        return run<types::grid>(mode, *box, types::grid_validate, expect_grid, fill_grid);
+    return run<types::nested>(mode, *box, types::nested_validate, expect_nested, fill_nested);
 }
