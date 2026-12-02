@@ -126,6 +126,16 @@ template <class T> bool check(const sharedbox::handle &box) = delete;
 template <class T> bool check(const sharedbox::stream &stream) = delete;
 template <class T> sharedbox::result<T> read(const sharedbox::handle &box) = delete;"""
 
+UPDATE = """// update<T> takes the write lock, copies the record into a T, calls change(T &), stores the fields and releases
+// the lock, counting a write only on the fields whose bytes changed, and returns the stored value. A change that
+// throws leaves the record as it was and releases the lock. Call check<T> first.
+template <class T, class F>
+sharedbox::result<T> update(sharedbox::handle &box, F &&change,
+                            sharedbox::seconds lock_timeout = sharedbox::seconds(5.0)) {
+    return sharedbox::update_record<T>(box, [](const T &v) { return record_values(v); },
+                                       std::forward<F>(change), lock_timeout);
+}"""
+
 
 class KindEmitter(Protocol):
     """Writes the C of one kind."""
@@ -369,6 +379,10 @@ def emit(units: Sequence[BoxDesc | ItemDesc], header: str, source: str) -> str:
             members = (MemberDesc("value", 0, unit.type),)
             ctx.define(cname, members, unit.type.size, comment, unit.name)
         if isinstance(unit, BoxDesc):
+            ctx.claim(
+                f"the C++ function record_values of struct {cname}",
+                f"{unit.name}'s generated record_values",
+            )
             cpp.extend(box_functions(unit, cname, prefix))
         else:
             cpp.extend(item_check(unit, cname, prefix))
@@ -395,6 +409,7 @@ def emit(units: Sequence[BoxDesc | ItemDesc], header: str, source: str) -> str:
                 ]
             )
         )
+    cpp.append(UPDATE)
     namespace = identifier(PurePath(header).stem)
     if namespace in ctx.taken or namespace in {f"{c}_validate" for c in names}:
         raise ValueError(
@@ -479,7 +494,7 @@ def returns_none_of(conditions: Sequence[str]) -> str:
 
 
 def box_functions(unit: BoxDesc, cname: str, prefix: str) -> list[str]:
-    """Return the C++ `check`, `read` and `write` of the box `unit`, whose struct is `cname`."""
+    """Return the C++ `check`, `read`, `record_values` and `write` of the box `unit`, whose struct is `cname`."""
     struct = f"struct {cname}"
     conditions = [
         f"box.schema_hash() != {prefix}_SCHEMA_HASH",
@@ -507,13 +522,15 @@ def box_functions(unit: BoxDesc, cname: str, prefix: str) -> list[str]:
         "        return sharedbox::unexpected(done.error());",
         "    return value;",
         "}",
+        f"inline std::array<sharedbox::value, {len(unit.fields)}> record_values(const {struct} &value) {{",
+        "    const std::span<const std::byte> bytes = std::as_bytes(std::span{&value, std::size_t{1}});",
+        "    return {{",
+        *values,
+        "    }};",
+        "}",
         f"inline sharedbox::result<void> write(sharedbox::handle &box, const {struct} &value,",
         "                                     sharedbox::seconds lock_timeout = sharedbox::seconds(5.0)) {",
-        "    const std::span<const std::byte> bytes = std::as_bytes(std::span{&value, std::size_t{1}});",
-        "    const sharedbox::value values[] = {",
-        *values,
-        "    };",
-        "    return box.write(values, lock_timeout);",
+        "    return box.write(record_values(value), lock_timeout);",
         "}",
     ]
 

@@ -1,7 +1,10 @@
-// Usage: roundtrip expect|fill|corrupt|stream <type> <name>. Exit status 0 when every value matches, 1 on the
-// first that differs, 2 when the box or stream cannot be opened, read or written, 3 when check refuses it.
-// corrupt writes a scalars whose bool holds 2 and prints what validate returns for it.
+// Usage: roundtrip expect|fill|corrupt|update|update-throws|stream <type> <name>. Exit status 0 when every value
+// matches, 1 on the first that differs, 2 when the box or stream cannot be opened, read or written, 3 when check
+// refuses it. corrupt writes a scalars whose bool holds 2 and prints what validate returns for it. update adds 1
+// to a scalars' count and prints the count it returns; update-throws throws from the change, checks that count is
+// still 1 and then writes the values fill writes.
 #include <cstdio>
+#include <stdexcept>
 #include <string_view>
 #include <type_traits>
 
@@ -105,6 +108,32 @@ static int run(std::string_view mode, sharedbox::handle &box, int (*validate)(co
             fill(value);
             value.flag.byte = 2;
             std::printf("%d\n", validate(&value));
+            return types::write(box, value) ? 0 : 2;
+        }
+        if (mode == "update") {
+            const sharedbox::result<T> updated = types::update<T>(box, [](T &v) { v.count += 1; });
+            if (!updated)
+                return 2;
+            std::printf("%lld\n", static_cast<long long>(updated->count));
+            return 0;
+        }
+        if (mode == "update-throws") {
+            bool thrown = false;
+            try {
+                (void)types::update<T>(box, [](T &v) {
+                    v.count = 99;
+                    throw std::runtime_error("refused");
+                });
+            } catch (const std::runtime_error &) {
+                thrown = true;
+            }
+            EXPECT(thrown);
+            const sharedbox::result<T> after = types::read<T>(box);
+            if (!after)
+                return 2;
+            EXPECT(after->count == 1);
+            T value{};
+            fill(value);
             return types::write(box, value) ? 0 : 2;
         }
     }

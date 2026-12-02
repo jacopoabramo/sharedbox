@@ -1,5 +1,6 @@
 /* What every header that python -m sharedbox.codegen writes shares: the names of the stored types whose bytes
- * a plain integer type would misdescribe, and the checks of them. C99, header-only. */
+ * a plain integer type would misdescribe, the checks of them, and in C++ the update every box shares. C99,
+ * header-only. */
 #ifndef SHAREDBOX_CODEGEN_H
 #define SHAREDBOX_CODEGEN_H
 
@@ -18,8 +19,14 @@ typedef int64_t sbx_datetime64; /* nanoseconds since 1970-01-01 UTC */
 #endif
 
 #ifdef __cplusplus
+#include <array>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <type_traits>
+#include <utility>
+
+#include <sharedbox/sharedbox.hpp>
 
 namespace sharedbox {
 struct boolean {
@@ -30,6 +37,53 @@ struct boolean {
     constexpr operator bool() const noexcept { return byte != 0; }
 };
 static_assert(sizeof(boolean) == 1 && std::is_trivially_copyable_v<boolean> && std::is_standard_layout_v<boolean>);
+
+// Takes the write lock, copies the record into a T, calls change(T &), stores the fields values_of gives and
+// releases the lock, counting a write only on the fields whose bytes changed, and returns the stored value. A
+// change or values_of that throws releases the lock with the record untouched and the exception propagates.
+// status::range when the record is not a T's size, or a value does not fit its field.
+template <class T, class Values, class F>
+result<T> update_record(handle &box, Values &&values_of, F &&change, seconds lock_timeout) {
+    static_assert(std::is_trivially_copyable_v<T>);
+    if (box.record_size() != sizeof(T))
+        return unexpected(status::range);
+    const result<record_write> w = box.begin_record_write(lock_timeout);
+    if (!w)
+        return unexpected(w.error());
+    T record{};
+    std::byte *const bytes = reinterpret_cast<std::byte *>(&record);
+    for (std::uint16_t i = 0; i < box.field_count(); ++i) {
+        const std::span<const std::byte> held = box.held_bytes(*w, i);
+        std::memcpy(bytes + box.field(i).offset, held.data(), held.size());
+    }
+    const T before = record;
+    result<void> stored;
+    try {
+        std::forward<F>(change)(record);
+        // Inside the try, so a values_of that throws also releases the lock; nothing is stored before it returns.
+        stored = box.write_held(*w, values_of(std::as_const(record)));
+    } catch (...) {
+        box.abort_record_write(*w);
+        throw;
+    }
+    if (!stored) {
+        box.abort_record_write(*w);
+        return unexpected(stored.error());
+    }
+    // A fixed array, since an allocation that throws here would leave the lock held.
+    std::array<std::uint16_t, max_fields> changed;
+    std::size_t n = 0;
+    for (std::uint16_t i = 0; i < box.field_count(); ++i) {
+        const std::span<const std::byte> held = box.held_bytes(*w, i);
+        const std::size_t offset = box.field(i).offset;
+        if (std::memcmp(held.data(), reinterpret_cast<const std::byte *>(&before) + offset, held.size()) != 0)
+            changed[n++] = i;
+        // A store can write other bytes than change left, so the caller gets back what the box now holds.
+        std::memcpy(bytes + offset, held.data(), held.size());
+    }
+    box.end_record_write(*w, std::span{changed.data(), n});
+    return record;
+}
 } // namespace sharedbox
 typedef sharedbox::boolean sbx_bool;
 #else

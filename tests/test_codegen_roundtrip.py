@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import os
+import queue
 import subprocess
+from concurrent.futures import wait
 from pathlib import Path
 from typing import Any
 
@@ -164,3 +166,32 @@ def test_check_accepts_a_stream_of_the_item(
     with SharedStream.create(item, unique_name, capacity=2):
         result = run(program, "stream", type_name, unique_name)
     assert (result.returncode, result.stdout.strip()) == (0, "check passed")
+
+
+def test_update_changes_one_field_and_counts_only_it(
+    program: Path, unique_name: str
+) -> None:
+    """Add 1 to count with update and count a write on count alone."""
+    seen: queue.Queue[str] = queue.Queue()
+    with Scalars.create(unique_name, **INITIAL[Scalars]) as box:
+        watches = {name: box.watch(name) for name in INITIAL[Scalars]}
+        box.events.connect(lambda info: seen.put(info.signal.name))
+        result = run(program, "update", "scalars", unique_name)
+        assert (result.returncode, result.stdout.strip()) == (0, "2")
+        assert seen.get(timeout=5) == "count"
+        futures = {name: watch.future() for name, watch in watches.items()}
+        futures.pop("count").result(timeout=5)
+        done, _ = wait(futures.values(), timeout=0.3)
+        assert not done
+        assert seen.empty()
+        assert plain(box.snapshot()) == plain({**INITIAL[Scalars], "count": 2})
+
+
+def test_update_that_throws_leaves_the_record_and_releases_the_lock(
+    program: Path, unique_name: str
+) -> None:
+    """Leave the record unchanged and the lock free when the change of an update throws."""
+    with Scalars.create(unique_name, **INITIAL[Scalars]) as box:
+        result = run(program, "update-throws", "scalars", unique_name)
+        assert result.returncode == 0, result.stdout
+        assert plain(box.snapshot()) == plain(EXPECTED[Scalars])
