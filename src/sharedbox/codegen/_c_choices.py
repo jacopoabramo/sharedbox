@@ -39,6 +39,19 @@ class Flag:
     """
 
     def declare(self, t: TypeDesc, name: str, ctx: Context) -> list[str]:
+        """Return the `uint64_t` member of the flag `t`.
+
+        Raises
+        ------
+        ValueError
+            If a member's value is negative or above 2**64 - 1, which a constant cannot hold.
+        """
+        for member, bits in flag_bits(t):
+            if not 0 <= bits < 1 << 64:
+                raise ValueError(
+                    f"{ctx.where}: Flag {t.label}.{member} has the value {bits}, outside"
+                    " 0 to 2**64 - 1; a header cannot hold it"
+                )
         return [f"uint64_t {name};"]
 
     def invalid(self, t: TypeDesc, expr: str, ctx: Context) -> list[str]:

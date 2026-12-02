@@ -281,6 +281,51 @@ def test_a_conform_flag_refuses_undeclared_bits() -> None:
     assert "(v->bits & ~UINT64_C(0x5)) != 0" in text
 
 
+class Wide(enum.Flag):
+    A = 1
+    BIG = (1 << 70) | 1
+
+
+class Negative(enum.IntFlag):
+    A = 1
+    ALL = -1
+
+
+class Overwide(SharedBox):
+    bits: Wide
+
+
+class Underwide(SharedBox):
+    bits: Negative
+
+
+@pytest.mark.parametrize(
+    ("unit", "message"),
+    [
+        (
+            Overwide,
+            (
+                r"^Overwide\.bits: Flag Wide\.BIG has the value 1180591620717411303425,"
+                r" outside 0 to 2\*\*64 - 1; a header cannot hold it$"
+            ),
+        ),
+        (
+            Underwide,
+            (
+                r"^Underwide\.bits: Flag Negative\.ALL has the value -1,"
+                r" outside 0 to 2\*\*64 - 1; a header cannot hold it$"
+            ),
+        ),
+    ],
+)
+def test_a_flag_member_outside_64_bits_is_refused(
+    unit: type[SharedBox], message: str
+) -> None:
+    """Refuse a flag member of several bits that is negative or above 2**64 - 1, naming the field and the member."""
+    with pytest.raises(ValueError, match=message):
+        emit([describe(unit, unit.__name__)], HEADER, "codegen_types")
+
+
 class Echoing(SharedBox):
     mode: Literal["_1", -5]
 

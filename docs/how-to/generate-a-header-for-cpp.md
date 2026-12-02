@@ -366,7 +366,9 @@ refused, because its member would also be `color`.
 A flag is stored as its `uint64_t` bits, with a constant for each member,
 including a member of several bits (`ADMIN = 12` gives a constant of `0xc`).
 `<type>_validate` refuses every bit that no member declares, whatever the
-class's boundary, `enum.IntFlag` included.
+class's boundary, `enum.IntFlag` included. The generator refuses a flag with a
+member whose value is negative or above 2**64 - 1, because a constant of the
+header cannot hold it.
 
 An optional or a union gets a struct of its own that holds a `present` byte or
 a `tag`, then the value: `data` in an optional, and in a union one member per
