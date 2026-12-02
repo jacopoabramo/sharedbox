@@ -52,10 +52,11 @@ generates the header again, and the extension expects the new layout.
 
 The hash proves that a box is a `Settings`, but not that another program
 laid it out the way this header has it. The constructor therefore also calls
-`types::check<settings>` on the box and `types::check<sample>` on the stream,
-which compare each field's kind, offset, size and alignment, and raises
-`TypeError` when one differs. The thread reads the whole `Settings` record
-with `types::read<settings>` and sends a `sample` struct as the item. A
+`types::check<types::settings>` on the box and `types::check<types::sample>`
+on the stream, which compare each field's kind, offset, size and alignment,
+and raises `TypeError` when one differs. The thread reads the whole
+`Settings` record with `types::read<types::settings>` and sends a
+`types::sample` struct as the item. A
 change to a field of `Settings` or `Sample` needs no change in
 `_producer.cpp` unless the thread uses that field.
 

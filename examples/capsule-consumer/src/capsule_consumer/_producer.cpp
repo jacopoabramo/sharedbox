@@ -47,7 +47,7 @@ sharedbox::handle take_settings(nb::handle obj) {
     std::optional<sharedbox::handle> box = sharedbox::python::take_box(obj.ptr(), SETTINGS_SCHEMA_HASH);
     if (!box)
         throw nb::python_error();
-    if (!types::check<settings>(*box))
+    if (!types::check<types::settings>(*box))
         throw nb::type_error("Settings is laid out differently than this extension reads it");
     return std::move(*box);
 }
@@ -56,7 +56,7 @@ sharedbox::stream take_samples(nb::handle obj) {
     std::optional<sharedbox::stream> stream = sharedbox::python::take_stream(obj.ptr(), SAMPLE_SCHEMA_HASH);
     if (!stream)
         throw nb::python_error();
-    if (!types::check<sample>(*stream))
+    if (!types::check<types::sample>(*stream))
         throw nb::type_error("Sample is laid out differently than this extension writes it");
     return std::move(*stream);
 }
@@ -134,7 +134,7 @@ private:
 
     void send_until_done() {
         for (std::int64_t i = 0;; ++i) {
-            const std::optional<settings> current = read_settings();
+            const std::optional<types::settings> current = read_settings();
             if (!current)
                 return;
             const double rate_hz = current->rate_hz;
@@ -145,7 +145,7 @@ private:
                 return fail("count must be 0 or more, got " + std::to_string(count));
             if (count > 0 && i >= count)
                 return;
-            const sample item{i, static_cast<double>(i) * 0.5};
+            const types::sample item{i, static_cast<double>(i) * 0.5};
             const auto sent = sender_.send(std::as_bytes(std::span{&item, 1}), sharedbox::seconds(1.0));
             std::unique_lock lock(mutex_);
             if (!sent) {
@@ -160,8 +160,8 @@ private:
         }
     }
 
-    std::optional<settings> read_settings() {
-        const auto got = types::read<settings>(box_);
+    std::optional<types::settings> read_settings() {
+        const auto got = types::read<types::settings>(box_);
         if (!got) {
             std::lock_guard lock(mutex_);
             // A wait that stop() cancelled is not an error.
