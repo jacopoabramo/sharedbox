@@ -188,11 +188,11 @@ static int expect_choices(const types::choices &v) {
     EXPECT(v.mode == types::choices_mode::_4);
     EXPECT(v.maybe.value() != nullptr && v.maybe.value()->x == 1.5 && v.maybe.value()->y == -2);
     EXPECT(v.samples.present == 0 && v.samples.value() == nullptr);
-    EXPECT(v.shape.tag == CHOICES_SHAPE_POINT && v.shape.as_Point() != nullptr);
-    EXPECT(v.shape.as_Point()->x == 2.5 && v.shape.as_Point()->y == 3);
-    EXPECT(v.shape.as__1() == nullptr && v.shape.as_int8() == nullptr);
-    EXPECT(v.other.as__1() != nullptr && *v.other.as__1() == types::choices_shape__1::high);
-    EXPECT(v.other.as_Point() == nullptr && v.other.as_int8() == nullptr);
+    EXPECT(v.shape.tag == CHOICES_SHAPE_POINT && v.shape.as_point() != nullptr);
+    EXPECT(v.shape.as_point()->x == 2.5 && v.shape.as_point()->y == 3);
+    EXPECT(v.shape.as_color() == nullptr && v.shape.as_int8() == nullptr);
+    EXPECT(v.other.as_color() != nullptr && *v.other.as_color() == types::Color::GREEN);
+    EXPECT(v.other.as_point() == nullptr && v.other.as_int8() == nullptr);
     EXPECT(v.pick.color.value() != nullptr && v.pick.color.data == types::Color::RED);
     EXPECT(v.pick.tail == -5);
     EXPECT(v.after == 9);
@@ -216,10 +216,10 @@ static void fill_choices(types::choices &v) {
     v.maybe.data.y = -2;
     v.samples.present = 0;
     v.shape.tag = CHOICES_SHAPE_POINT;
-    v.shape.Point.x = 2.5;
-    v.shape.Point.y = 3;
-    v.other.tag = CHOICES_OTHER__1;
-    v.other._1 = types::choices_shape__1::high;
+    v.shape.point.x = 2.5;
+    v.shape.point.y = 3;
+    v.other.tag = CHOICES_OTHER_COLOR;
+    v.other.color = types::Color::GREEN;
     v.pick.color.present = 1;
     v.pick.color.data = types::Color::RED;
     v.pick.tail = -5;
@@ -253,7 +253,7 @@ static void corrupt_choices(types::choices &v, std::string_view field) {
     else if (field == "shape")
         v.shape.tag = 3;
     else if (field == "other")
-        v.other._1 = static_cast<types::choices_shape__1>(2);
+        v.other.color = static_cast<types::Color>(3);
     else if (field == "pick")
         v.pick.color.data = static_cast<types::Color>(3);
     else if (field == "word")

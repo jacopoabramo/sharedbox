@@ -314,6 +314,10 @@ class Context:
             return f"_{index}"
         return f"{name}_" if name in KEYWORDS else name
 
+    def union_member(self, label: str, index: int) -> str:
+        """Return the C name of the union member holding the type named `label`: its snake case, cleaned by `clean`."""
+        return self.clean(snake(label), index)
+
     def pad(self, size: int) -> str:
         self.pads += 1
         return f"uint8_t _pad{self.pads - 1}[{size}];"

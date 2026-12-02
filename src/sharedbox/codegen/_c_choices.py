@@ -209,7 +209,7 @@ def native_enum(t: TypeDesc, name: str, ctx: Context) -> str:
     if cname == name:
         raise ValueError(
             f"{ctx.where}: the enum {cname} has the name of the member that holds it, which C++"
-            " rejects; rename the class or the field, or in a union hold the enum in a record"
+            " rejects; rename the class or the field"
         )
     if first:
         ctx.structs.append(enum_text(t, cname, ctx))
@@ -329,11 +329,12 @@ def selector(t: TypeDesc, i: int) -> int:
 
 
 def member_names(t: TypeDesc, ctx: Context) -> list[str]:
-    """Return the C name of an optional's value, `data`, or of each union member, after its type."""
+    """Return the C name of an optional's value, `data`, or of each union member, after its type in snake case."""
     if t.kind == "optional":
         return ["data"]
     return unique(
-        [ctx.clean(m.type.label, i) for i, m in enumerate(t.members)], taken={"TAG"}
+        [ctx.union_member(m.type.label, i) for i, m in enumerate(t.members)],
+        taken={"TAG"},
     )
 
 

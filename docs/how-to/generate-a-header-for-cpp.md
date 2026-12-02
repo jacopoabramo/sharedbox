@@ -352,8 +352,9 @@ with a message that names the values it found. An `IntEnum` numbered with
 `_generate_next_value_` that returns `count`, or declare it as an `Enum`.
 The generator also refuses an enum whose type name is the name of the member
 that holds it, such as a class `mode` on a field `mode`, because C++ rejects
-that declaration. A union names each member after its type, so a union
-cannot hold an enum class directly; hold the enum in a record instead.
+that declaration. A union names each member after its type in lower case,
+so a union of `Color` has the member `color` and a class `color` would clash
+with it.
 
 A flag is stored as its `uint64_t` bits, with a constant for the bits of each
 member. `<type>_validate` refuses bits that no member declares only when the
@@ -361,12 +362,14 @@ flag class has the `STRICT` boundary, the default of `enum.Flag`, because a
 class with any other boundary, such as `enum.IntFlag`, reads them without
 refusing them. An optional or a union gets a struct of its own that holds a
 `present` byte or a `tag`, then the value: `data` in an optional, and in a
-union one member per Python type, named after that type, with a tag
-constant for each. A union member that takes two C members, such as a `str`,
-is a struct of its own holding `data_len` and `data`, so a `str` member
-reads as `<field>.str.data_len` and `<field>.str.data`. In C++, the
-optional's `value()` and the union's `as_<type>()` return a pointer to the
-value, or `nullptr` when the presence byte or the tag selects something else.
+union one member per Python type, named after that type with underscores
+between its words (`Point` gives `point` and `MyPoint` gives `my_point`),
+with a tag constant for each. A union member that takes two C members, such
+as a `str`, is a struct of its own holding `data_len` and `data`, so a `str`
+member reads as `<field>.str.data_len` and `<field>.str.data`. In C++, the
+optional's `value()` and the union's `as_<type>()`, such as `as_my_point()`,
+return a pointer to the value, or `nullptr` when the presence byte or the tag
+selects something else.
 A view of a member inside an optional or a union is named after the field and,
 in a union, the member, such as `note(v)` or `word_str(v)`. It returns a
 `std::optional` of the view, which is empty when the member is not selected.

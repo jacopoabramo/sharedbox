@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -249,7 +250,7 @@ def test_choice_constants_name_bits_and_tags() -> None:
     text = corpus()
     for line in [
         "#define CHOICES_ACCESS_WRITE UINT64_C(0x4)",
-        "#define CHOICES_SHAPE__1 1",
+        "#define CHOICES_SHAPE_COLOR 1",
         "#define CHOICES_OTHER_INT8 2",
     ]:
         assert line in text
@@ -299,7 +300,6 @@ enum { CHOICES_MODE_FAST = 0, CHOICES_MODE__1 = 1, CHOICES_MODE_NONE = 2, CHOICE
 """
     assert block in text
     assert "    choices_mode mode; /* offset" in text
-    assert "enum class choices_shape__1 : std::uint16_t {" in text
 
 
 def test_a_mixed_literal_is_accepted() -> None:
@@ -432,12 +432,12 @@ class Moded(SharedBox):
     mode: mode
 
 
-class Shade(enum.Enum):
+class tone(enum.Enum):
     DARK = 1
 
 
-class Shaded(SharedBox):
-    shape: Point | Shade
+class Toned(SharedBox):
+    shape: Point | tone
 
 
 @pytest.mark.parametrize(
@@ -448,8 +448,8 @@ class Shaded(SharedBox):
             r"^Moded\.mode: the enum mode has the name of the member that holds it",
         ),
         (
-            Shaded,
-            r"^Shaded\.shape: the enum Shade has the name of the member that holds it",
+            Toned,
+            r"^Toned\.shape: the enum tone has the name of the member that holds it",
         ),
     ],
 )
@@ -500,6 +500,35 @@ def test_choice_structs_assert_their_alignment() -> None:
             f"SHAREDBOX_LAYOUT_ASSERT(SHAREDBOX_ALIGNOF(struct {name}) == {alignment});"
             in text
         ), name
+
+
+@dataclass(frozen=True)
+class MyPoint:
+    x: float
+
+
+class Cameled(SharedBox):
+    shape: MyPoint | Color | np.int8
+
+
+def test_union_members_are_named_in_snake_case() -> None:
+    """Name each union member, its accessor and its tag after its type in snake case."""
+    text = emit([describe(Cameled, "Cameled")], HEADER, "codegen_types")
+    assert "struct my_point my_point; /* offset 8, MyPoint */" in text
+    assert "Color color; /* offset 8, Color */" in text
+    assert "auto *as_my_point() { return tag == 0 ? &my_point : nullptr; }" in text
+    assert "auto *as_color() { return tag == 1 ? &color : nullptr; }" in text
+    assert "#define CAMELED_SHAPE_MY_POINT 0" in text
+    assert "#define CAMELED_SHAPE_COLOR 1" in text
+
+
+def test_a_union_of_an_enum_compiles(
+    corpus_build: tuple[Path, subprocess.CompletedProcess[str]],
+) -> None:
+    """Declare a union's enum member as `Color color;` and build the corpus as C and C++."""
+    assert "Color color; /* offset 8, Color */" in corpus()
+    result = corpus_build[1]
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_a_header_named_after_an_enum_is_refused() -> None:

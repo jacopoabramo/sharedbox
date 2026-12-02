@@ -134,8 +134,8 @@ class Choices(SharedBox):
     mode: Literal["fast", 3, None, True, b"x", Color.RED]  # noqa: PYI061
     maybe: Point | None
     samples: Annotated[np.ndarray, Shape((3,)), DType("int8")] | None
-    shape: Point | Literal["low", "high"] | np.int8
-    other: Point | Literal["low", "high"] | np.int8
+    shape: Point | Color | np.int8
+    other: Point | Color | np.int8
     pick: Pick
     after: np.int8
     word: Annotated[str, Capacity(5)] | np.int8

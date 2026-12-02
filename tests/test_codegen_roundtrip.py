@@ -80,7 +80,7 @@ EXPECTED: dict[type[SharedBox], dict[str, Any]] = {
         "maybe": Point(1.5, np.int16(-2)),
         "samples": None,
         "shape": Point(2.5, np.int16(3)),
-        "other": "high",
+        "other": Color.GREEN,
         "pick": Pick(Color.RED, np.int8(-5)),
         "after": np.int8(9),
         "word": "hey",
