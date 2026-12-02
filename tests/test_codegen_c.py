@@ -259,6 +259,23 @@ def test_choice_constants_name_positions_bits_and_tags() -> None:
         assert line in text
 
 
+def test_choice_structs_assert_their_alignment() -> None:
+    """Assert each optional and union struct's alignment, the largest of its members' C alignments."""
+    text = corpus()
+    for name, alignment in [
+        ("choices_maybe", 8),
+        ("choices_samples", 1),
+        ("choices_word", 4),
+        ("choices_note", 4),
+        ("choices_shape", 8),
+        ("either_value", 8),
+    ]:
+        assert (
+            f"SHAREDBOX_LAYOUT_ASSERT(SHAREDBOX_ALIGNOF(struct {name}) == {alignment});"
+            in text
+        ), name
+
+
 def test_a_header_named_after_its_struct_is_refused() -> None:
     """Refuse a header whose C++ namespace would take the name of one of its structs."""
     with pytest.raises(ValueError, match=r"point\.h: the C\+\+ namespace point"):

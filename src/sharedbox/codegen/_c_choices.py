@@ -189,6 +189,7 @@ def choice_struct(t: TypeDesc, hint: str, ctx: Context) -> str:
     lines.extend(["#ifdef __cplusplus", *accessors, "#endif", "};"])
     ctx.structs.append("\n".join(lines))
     ctx.asserts.append(f"SHAREDBOX_LAYOUT_ASSERT(sizeof(struct {cname}) == {t.size});")
+    ctx.assert_alignment(cname, t.members)
     ctx.scope = outer
     return cname
 

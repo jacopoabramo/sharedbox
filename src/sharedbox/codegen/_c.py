@@ -409,11 +409,15 @@ class Context:
         self.asserts.append(
             f"SHAREDBOX_LAYOUT_ASSERT(sizeof(struct {cname}) == {size});"
         )
+        self.assert_alignment(cname, members)
+        self.scope = outer
+
+    def assert_alignment(self, cname: str, members: Sequence[MemberDesc]) -> None:
+        """Assert that `struct cname` has the largest `c_alignment` of `members`, or 1 for none."""
         alignment = max((c_alignment(m.type) for m in members), default=1)
         self.asserts.append(
             f"SHAREDBOX_LAYOUT_ASSERT(SHAREDBOX_ALIGNOF(struct {cname}) == {alignment});"
         )
-        self.scope = outer
 
 
 def emit(units: Sequence[BoxDesc | ItemDesc], header: str, source: str) -> str:
