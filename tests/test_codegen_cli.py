@@ -5,7 +5,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from pathlib import Path
 
 import pytest
@@ -20,6 +20,23 @@ from sharedbox import SharedBox
 
 class Settings(SharedBox):
     rate_hz: float
+"""
+SHAPES = """\
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Point:
+    x: float
+    y: float
+"""
+TYPES_WITH_RECORD = """\
+from shapes_pkg.shapes import Point
+from sharedbox import SharedBox
+
+
+class Settings(SharedBox):
+    origin: Point
 """
 
 
@@ -53,7 +70,10 @@ def test_the_command_writes_the_header_and_depfile(tmp_path: Path) -> None:
     assert "struct point" in text
     target, _, dependencies = (tmp_path / "out.h.d").read_text().partition(": ")
     assert Path(target) == header
-    assert (TESTS / "codegen_types.py").resolve().as_posix() in dependencies.split()
+    listed = dependencies.split()
+    assert (TESTS / "codegen_types.py").resolve().as_posix() in listed
+    codegen = Path(sharedbox.__file__).parent / "codegen"
+    assert (codegen / "_c.py").resolve().as_posix() in listed
 
 
 @pytest.mark.parametrize(
@@ -94,13 +114,12 @@ def outside_temp() -> Generator[Path, None, None]:
     shutil.rmtree(folder, ignore_errors=True)
 
 
-def test_cmake_regenerates_after_an_edit(outside_temp: Path) -> None:
-    """Generate the header only when the types' module changes, and stop on a broken one."""
+def configure(
+    folder: Path, types_dir: Path
+) -> Callable[[], subprocess.CompletedProcess[str]]:
+    """Configure the test project for the types in `types_dir` and return a function that builds it."""
     cmake = cmake_or_skip()
-    types = outside_temp / "types" / "app_types.py"
-    types.parent.mkdir()
-    types.write_text(TYPES)
-    build = outside_temp / "build"
+    build = folder / "build"
     subprocess.run(
         [
             cmake,
@@ -110,23 +129,29 @@ def test_cmake_regenerates_after_an_edit(outside_temp: Path) -> None:
             str(build),
             f"-DCMAKE_PREFIX_PATH={Path(sharedbox.get_include()).parent}",
             f"-DPython_EXECUTABLE={sys.executable}",
-            f"-DTYPES_DIR={types.parent}",
+            f"-DTYPES_DIR={types_dir}",
         ],
         check=True,
         capture_output=True,
     )
+    return lambda: subprocess.run(
+        [cmake, "--build", str(build), "--config", "Release"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
 
-    def compile_app() -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            [cmake, "--build", str(build), "--config", "Release"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+
+def test_cmake_regenerates_after_an_edit(outside_temp: Path) -> None:
+    """Generate the header only when the types' module changes, and stop on a broken one."""
+    types = outside_temp / "types" / "app_types.py"
+    types.parent.mkdir()
+    types.write_text(TYPES)
+    compile_app = configure(outside_temp, types.parent)
+    header = outside_temp / "build" / "sharedbox_generated" / "app_types.h"
 
     first = compile_app()
     assert first.returncode == 0, first.stdout + first.stderr
-    header = build / "sharedbox_generated" / "app_types.h"
     stamp = header.stat().st_mtime_ns
     again = compile_app()
     assert again.returncode == 0, again.stdout + again.stderr
@@ -141,3 +166,26 @@ def test_cmake_regenerates_after_an_edit(outside_temp: Path) -> None:
     broken = compile_app()
     assert broken.returncode != 0
     assert "app_types:Settings" in broken.stdout + broken.stderr
+
+
+def test_cmake_regenerates_after_editing_another_packages_record(
+    outside_temp: Path,
+) -> None:
+    """Generate the header again when a record's module in another package changes."""
+    shapes = outside_temp / "types" / "shapes_pkg" / "shapes.py"
+    shapes.parent.mkdir(parents=True)
+    (shapes.parent / "__init__.py").write_text("")
+    shapes.write_text(SHAPES)
+    types = outside_temp / "types" / "app_types.py"
+    types.write_text(TYPES_WITH_RECORD)
+    compile_app = configure(outside_temp, types.parent)
+    header = outside_temp / "build" / "sharedbox_generated" / "app_types.h"
+
+    first = compile_app()
+    assert first.returncode == 0, first.stdout + first.stderr
+    assert "double y;" in header.read_text(encoding="utf-8")
+
+    shapes.write_text(SHAPES.replace("y: float", "y: int"))
+    edited = compile_app()
+    assert edited.returncode == 0, edited.stdout + edited.stderr
+    assert "int64_t y;" in header.read_text(encoding="utf-8")

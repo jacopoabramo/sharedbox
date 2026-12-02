@@ -35,6 +35,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     units: list[BoxDesc | ItemDesc] = []
     modules: list[str] = []
+    classes: set[type] = set()
     for argument in args.types:
         module, _, attribute = argument.partition(":")
         if not module or not attribute:
@@ -44,7 +45,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         except Exception as error:
             sys.exit(f"{argument}: {type(error).__name__}: {error}")
         try:
-            units.append(describe(obj, attribute))
+            units.append(describe(obj, attribute, classes))
         except TypeError as error:
             sys.exit(f"{module}:{error}")
         if module not in modules:
@@ -57,15 +58,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     args.output.write_text(text, encoding="utf-8")
     if args.depfile is not None:
         tops = {module.partition(".")[0] for module in modules}
-        files = sorted(
+        files = {
             Path(file).resolve().as_posix()
             for name, loaded in list(sys.modules.items())
             if name.partition(".")[0] in tops
             and (file := getattr(loaded, "__file__", None)) is not None
+        }
+        files.update(
+            Path(file).resolve().as_posix()
+            for cls in classes
+            if (file := getattr(sys.modules.get(cls.__module__), "__file__", None))
+            is not None
+        )
+        files.update(
+            source.resolve().as_posix() for source in Path(__file__).parent.glob("*.py")
         )
         target = args.output.resolve().as_posix()
         args.depfile.write_text(
-            f"{escape(target)}: {' '.join(escape(f) for f in files)}\n",
+            f"{escape(target)}: {' '.join(escape(f) for f in sorted(files))}\n",
             encoding="utf-8",
         )
     return 0

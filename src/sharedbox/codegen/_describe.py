@@ -76,8 +76,12 @@ class ItemDesc:
     doc: str = ""
 
 
-def describe(obj: object, name: str) -> BoxDesc | ItemDesc:
+def describe(
+    obj: object, name: str, classes: set[type] | None = None
+) -> BoxDesc | ItemDesc:
     """Describe the `SharedBox` subclass or stream item type `obj`, naming it `name`.
+
+    Each record class met, at any depth, is added to `classes` when it is given.
 
     Raises
     ------
@@ -86,6 +90,8 @@ def describe(obj: object, name: str) -> BoxDesc | ItemDesc:
     """
     if obj is SharedBox:
         raise TypeError(f"{name}: SharedBox itself has no fields; pass a subclass")
+    if classes is None:
+        classes = set()
     if is_box_class(obj):
         layout = obj.__layout__
         doc, attributes = docs(obj)
@@ -101,7 +107,7 @@ def describe(obj: object, name: str) -> BoxDesc | ItemDesc:
                     spec.offset,
                     TypeDesc("ref", CODES["ref"], REF_SIZE, 8)
                     if spec.type is None
-                    else type_desc(spec.type),
+                    else type_desc(spec.type, classes),
                     written.get(spec.name) or attributes.get(spec.name, ""),
                 )
                 for spec in layout.fields
@@ -118,20 +124,23 @@ def describe(obj: object, name: str) -> BoxDesc | ItemDesc:
         name,
         qualified(obj),
         item.schema_hash,
-        type_desc(item.spec),
+        type_desc(item.spec, classes),
         docs(obj)[0] if isinstance(obj, type) else "",
     )
 
 
-def type_desc(spec: TypeSpec) -> TypeDesc:
-    """Describe how values of `spec` are stored."""
+def type_desc(spec: TypeSpec, classes: set[type]) -> TypeDesc:
+    """Describe how values of `spec` are stored, adding each record class met to `classes`."""
     owner = spec.info[1] if spec.kind == "record" else None
-    attributes = docs(owner)[1] if isinstance(owner, type) else {}
+    attributes: dict[str, str] = {}
+    if isinstance(owner, type):
+        classes.add(owner)
+        attributes = docs(owner)[1]
     members = tuple(
         MemberDesc(
             m.name or str(i),
             m.offset,
-            type_desc(m.type),
+            type_desc(m.type, classes),
             attributes.get(m.name, ""),
         )
         for i, m in enumerate(spec.members)
