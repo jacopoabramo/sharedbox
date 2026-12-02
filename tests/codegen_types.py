@@ -41,6 +41,7 @@ Pair = tuple[np.int8, float]
 class Grid(SharedBox):
     image: Annotated[np.ndarray, Shape((2, 3)), DType("float32")]
     count: np.uint8
+    mask: Annotated[np.ndarray, Shape((3,)), DType("bool")]
 
 
 class Nested(SharedBox):

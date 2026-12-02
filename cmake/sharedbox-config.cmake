@@ -53,5 +53,7 @@ function(sharedbox_generate_header target)
     string(MAKE_C_IDENTIFIER "${target}_${arg_HEADER}" generate)
     add_custom_target(${generate} DEPENDS "${header}")
     add_dependencies(${target} ${generate})
-    target_include_directories(${target} PRIVATE "${dir}")
+    # The header includes sharedbox/codegen.h, which a C target that does not link sharedbox::headers lacks.
+    target_include_directories(${target} PRIVATE "${dir}"
+        $<TARGET_PROPERTY:sharedbox::headers,INTERFACE_INCLUDE_DIRECTORIES>)
 endfunction()

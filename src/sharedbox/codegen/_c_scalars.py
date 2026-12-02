@@ -12,7 +12,7 @@ if TYPE_CHECKING:
 COMPLEX = "struct { double real; double imag; }"
 COMPLEX64 = "struct { float real; float imag; }"
 ELEMENTS: dict[str, str] = {
-    "bool": "uint8_t",
+    "bool": "sbx_bool",
     "int8": "int8_t",
     "int16": "int16_t",
     "int32": "int32_t",
@@ -21,8 +21,8 @@ ELEMENTS: dict[str, str] = {
     "uint16": "uint16_t",
     "uint32": "uint32_t",
     "uint64": "uint64_t",
-    "float16": "uint16_t",
-    "bfloat16": "uint16_t",
+    "float16": "sbx_float16",
+    "bfloat16": "sbx_bfloat16",
     "float32": "float",
     "float64": "double",
     "complex64": COMPLEX64,
@@ -36,18 +36,16 @@ class Scalar:
 
     ctype: str
     rule: str = ""
-    """The C condition after the value that breaks the kind's rule, such as `"> 1"`."""
-    defines: tuple[str, ...] = ()
-    """Constants as `"<suffix> <value>"`, each defined under the member's prefix."""
+    """The C condition true when the value at `{expr}` breaks the kind's rule."""
 
     def declare(self, t: TypeDesc, name: str, ctx: Context) -> list[str]:
         return [f"{self.ctype} {name};"]
 
     def invalid(self, t: TypeDesc, expr: str, ctx: Context) -> list[str]:
-        return [f"{expr} {self.rule}"] if self.rule else []
+        return [self.rule.format(expr=expr)] if self.rule else []
 
     def constants(self, t: TypeDesc, prefix: str, ctx: Context) -> list[str]:
-        return [f"#define {prefix}_{define}" for define in self.defines]
+        return []
 
     def cpp(self, t: TypeDesc, path: str, ctx: Context) -> list[str]:
         return []
@@ -61,6 +59,8 @@ class Array:
         return [f"{ELEMENTS[str(t.extra['dtype'])]} {name}{dims};"]
 
     def invalid(self, t: TypeDesc, expr: str, ctx: Context) -> list[str]:
+        if t.extra["dtype"] == "bool":
+            return [f"!sbx_bools_valid({expr}, sizeof {expr})"]
         return []
 
     def constants(self, t: TypeDesc, prefix: str, ctx: Context) -> list[str]:
@@ -111,7 +111,7 @@ def dims_of(t: TypeDesc) -> tuple[int, ...]:
     return dims
 
 
-BOOL = Scalar("uint8_t", "> 1")
+BOOL = Scalar("sbx_bool", "*(const uint8_t *)&{expr} > 1")
 INT = Scalar("int64_t")
 FLOAT = Scalar("double")
 COMPLEX_SCALAR = Scalar(COMPLEX)
@@ -122,9 +122,9 @@ UINT8 = Scalar("uint8_t")
 UINT16 = Scalar("uint16_t")
 UINT32 = Scalar("uint32_t")
 UINT64 = Scalar("uint64_t")
-FLOAT16 = Scalar("uint16_t")
+FLOAT16 = Scalar("sbx_float16")
 FLOAT32 = Scalar("float")
 COMPLEX64_SCALAR = Scalar(COMPLEX64)
-DATETIME64 = Scalar("int64_t", defines=("NAT INT64_MIN",))
+DATETIME64 = Scalar("sbx_datetime64")
 ARRAY = Array()
 COMPOUND = Compound()

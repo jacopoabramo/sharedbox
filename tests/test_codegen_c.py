@@ -156,12 +156,43 @@ def test_an_unknown_kind_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
         emit([describe(Scalars, "Scalars")], HEADER, "codegen_types")
 
 
-def test_validate_names_a_bad_bool(
+def validate_output(
     corpus_build: tuple[Path, subprocess.CompletedProcess[str]],
-) -> None:
-    """Return 0 for a zeroed Scalars and the index of its bool field once it holds 2."""
+) -> list[str]:
     folder, built = corpus_build
     assert built.returncode == 0, built.stdout + built.stderr
     program = next(folder.rglob("validate.exe" if os.name == "nt" else "validate"))
     result = subprocess.run([program], capture_output=True, text=True, check=True)
-    assert result.stdout.split() == ["0", "1"]
+    return result.stdout.split()
+
+
+def test_validate_names_a_bad_bool(
+    corpus_build: tuple[Path, subprocess.CompletedProcess[str]],
+) -> None:
+    """Return 0 for a zeroed Scalars and the index of its bool field once it holds 2."""
+    assert validate_output(corpus_build)[:2] == ["0", "1"]
+
+
+def test_validate_names_a_bad_bool_array_element(
+    corpus_build: tuple[Path, subprocess.CompletedProcess[str]],
+) -> None:
+    """Return 0 for a zeroed Grid and the index of its bool array once an element holds 2."""
+    assert validate_output(corpus_build)[2:] == ["0", "3"]
+
+
+def test_bools_are_declared_as_sbx_bool() -> None:
+    """Declare a bool as sbx_bool and a datetime64 as sbx_datetime64, with no NaT macro."""
+    text = corpus()
+    assert "sbx_bool flag;" in text
+    assert "sbx_bool mask[3];" in text
+    assert "sbx_float16 f16;" in text
+    assert "sbx_datetime64 stamp;" in text
+    assert "_NAT" not in text
+    assert "#include <sharedbox/codegen.h>" in text
+
+
+def test_assigning_an_int_to_a_boolean_fails_to_compile(tmp_path: Path) -> None:
+    """Fail to compile a C++ assignment of 7 to a bool member."""
+    result = build(corpus(), tmp_path, "wrong_bool")
+    assert result.returncode != 0
+    assert "delete" in result.stdout + result.stderr

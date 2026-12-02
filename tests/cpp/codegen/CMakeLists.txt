@@ -6,6 +6,7 @@ find_package(sharedbox CONFIG REQUIRED)
 
 add_library(header_c OBJECT header.c)
 target_include_directories(header_c PRIVATE ${GENERATED_DIR})
+target_link_libraries(header_c PRIVATE sharedbox::headers)
 set_target_properties(header_c PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
 
 add_library(header_cpp OBJECT header.cpp)
@@ -15,6 +16,7 @@ set_target_properties(header_cpp PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRE
 
 add_executable(validate validate.c)
 target_include_directories(validate PRIVATE ${GENERATED_DIR})
+target_link_libraries(validate PRIVATE sharedbox::headers)
 set_target_properties(validate PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
 
 add_executable(roundtrip roundtrip.cpp)
@@ -26,3 +28,8 @@ add_library(wrong_type OBJECT EXCLUDE_FROM_ALL wrong_type.cpp)
 target_include_directories(wrong_type PRIVATE ${GENERATED_DIR})
 target_link_libraries(wrong_type PRIVATE sharedbox::headers)
 set_target_properties(wrong_type PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+
+add_library(wrong_bool OBJECT EXCLUDE_FROM_ALL wrong_bool.cpp)
+target_include_directories(wrong_bool PRIVATE ${GENERATED_DIR})
+target_link_libraries(wrong_bool PRIVATE sharedbox::headers)
+set_target_properties(wrong_bool PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)

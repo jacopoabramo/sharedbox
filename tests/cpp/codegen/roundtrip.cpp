@@ -16,7 +16,7 @@ namespace types = codegen_types;
     }
 
 static int expect_scalars(const scalars &v) {
-    EXPECT(v.flag == 1);
+    EXPECT(v.flag);
     EXPECT(v.count == -123456789012);
     EXPECT(v.rate == 2.5);
     EXPECT(v.phase.real == 1.5 && v.phase.imag == -2.0);
@@ -35,7 +35,7 @@ static int expect_scalars(const scalars &v) {
 }
 
 static void fill_scalars(scalars &v) {
-    v.flag = 1;
+    v.flag = true;
     v.count = -123456789012;
     v.rate = 2.5;
     v.phase.real = 1.5;
@@ -59,6 +59,7 @@ static int expect_grid(const grid &v) {
         for (int j = 0; j < GRID_IMAGE_DIM1; ++j)
             EXPECT(v.image[i][j] == static_cast<float>(i * 3 + j + 1));
     EXPECT(v.count == 7);
+    EXPECT(v.mask[0] && !v.mask[1] && v.mask[2]);
     return 0;
 }
 
@@ -67,6 +68,8 @@ static void fill_grid(grid &v) {
         for (int j = 0; j < GRID_IMAGE_DIM1; ++j)
             v.image[i][j] = static_cast<float>(i * 3 + j + 1);
     v.count = 7;
+    v.mask[0] = true;
+    v.mask[2] = true;
 }
 
 static int expect_nested(const nested &v) {
@@ -100,7 +103,7 @@ static int run(std::string_view mode, sharedbox::handle &box, int (*validate)(co
         if (mode == "corrupt") {
             T value{};
             fill(value);
-            value.flag = 2;
+            value.flag.byte = 2;
             std::printf("%d\n", validate(&value));
             return types::write(box, value) ? 0 : 2;
         }

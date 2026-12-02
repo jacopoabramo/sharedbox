@@ -34,6 +34,7 @@ EXPECTED: dict[type[SharedBox], dict[str, Any]] = {
     Grid: {
         "image": np.arange(1, 7, dtype=np.float32).reshape(2, 3),
         "count": np.uint8(7),
+        "mask": np.array([True, False, True]),
     },
     Nested: {
         "point": Point(1.25, np.int16(-3)),
@@ -60,7 +61,11 @@ INITIAL: dict[type[SharedBox], dict[str, Any]] = {
         "c64": np.complex64(1),
         "stamp": np.datetime64(1, "ns"),
     },
-    Grid: {"image": np.zeros((2, 3), dtype=np.float32), "count": np.uint8(1)},
+    Grid: {
+        "image": np.zeros((2, 3), dtype=np.float32),
+        "count": np.uint8(1),
+        "mask": np.zeros(3, dtype=bool),
+    },
     Nested: {
         "point": Point(0.5, np.int16(1)),
         "tagged": (np.int8(1), Point(0.5, np.int16(1))),
