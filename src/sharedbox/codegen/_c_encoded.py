@@ -75,9 +75,11 @@ class Text:
 
     def cpp(self, t: TypeDesc, path: str, ctx: Context) -> list[str]:
         struct, member = path.split(".", 1)
+        function = member.replace(".", "_")
+        ctx.claim(f"the C++ function {function} of struct {struct}", ctx.where)
         return [
             f"// The bytes of {member} in use, at most its capacity.",
-            f"inline std::string_view {member.replace('.', '_')}(const struct {struct} &value) {{",
+            f"inline std::string_view {function}(const struct {struct} &value) {{",
             f"    return {{value.{member}, value.{member}_len < {t.capacity} ? value.{member}_len : {t.capacity}}};",
             "}",
         ]

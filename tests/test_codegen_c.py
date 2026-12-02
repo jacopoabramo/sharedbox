@@ -6,6 +6,7 @@ import shutil
 import subprocess
 from collections.abc import Callable, Mapping
 from pathlib import Path
+from typing import Annotated
 
 import numpy as np
 import pytest
@@ -23,7 +24,7 @@ from codegen_types import (
 )
 
 import sharedbox
-from sharedbox import SharedBox
+from sharedbox import Capacity, SharedBox
 from sharedbox.codegen._c import EMITTERS, emit
 from sharedbox.codegen._describe import describe
 
@@ -271,6 +272,16 @@ class MotorB(SharedBox):
     c: np.int64
 
 
+class LengthClash(SharedBox):
+    x: Annotated[str, Capacity(4)]
+    x_len: np.int32
+
+
+class ViewClash(SharedBox):
+    label: Labelled
+    label_name: Annotated[str, Capacity(5)]
+
+
 @pytest.mark.parametrize(
     ("unit", "message"),
     [
@@ -288,12 +299,26 @@ class MotorB(SharedBox):
                 r" rename one$"
             ),
         ),
+        (
+            LengthClash,
+            (
+                r"^LengthClash\.x and LengthClash\.x_len both become the member x_len of"
+                r" struct length_clash; rename one$"
+            ),
+        ),
+        (
+            ViewClash,
+            (
+                r"^ViewClash\.label and ViewClash\.label_name both become the C\+\+ function"
+                r" label_name of struct view_clash; rename one$"
+            ),
+        ),
     ],
 )
 def test_two_names_of_one_c_name_are_refused(
     unit: type[SharedBox], message: str
 ) -> None:
-    """Refuse two fields that become one C member or one macro, naming both."""
+    """Refuse two fields that become one C member, macro or C++ function, naming both."""
     with pytest.raises(ValueError, match=message):
         emit([describe(unit, unit.__name__)], HEADER, "codegen_types")
 
