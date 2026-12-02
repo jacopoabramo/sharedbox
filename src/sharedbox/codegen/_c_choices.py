@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import enum
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -234,8 +234,8 @@ def enum_name(t: TypeDesc, name: str, ctx: Context) -> str:
 
 def enum_text(t: TypeDesc, cname: str, ctx: Context) -> str:
     """Return the C++ `enum class` and the C `typedef` and constants of the enum or literal `t`, named `cname`."""
-    names = enumerators(t, ctx)
-    constants = [f"{cname.upper()}_{n.upper()}" for n in names]
+    names = enumerators(t, ctx, ctx.member)
+    constants = [f"{cname.upper()}_{n.upper()}" for n in enumerators(t, ctx, ctx.clean)]
     for constant in constants:
         ctx.claim(f"the macro {constant}", ctx.where)
     if t.kind == "enum":
@@ -302,13 +302,19 @@ def integers(t: TypeDesc) -> tuple[int, ...] | None:
     return tuple(numbers) if len(numbers) == len(values) else None
 
 
-def enumerators(t: TypeDesc, ctx: Context) -> list[str]:
-    """Return the C++ name of each position of the enum or literal `t`: its member or value, cleaned like a member."""
+def enumerators(
+    t: TypeDesc, ctx: Context, clean: Callable[[str, int], str]
+) -> list[str]:
+    """Return the name of each position of the enum or literal `t`: its member or value, cleaned by `clean`.
+
+    `Context.member` gives the C++ enumerators. `Context.clean` gives the C constants, whose
+    prefix already keeps them from being a macro.
+    """
     values = choices(t)
     names = [
         str(value) if t.kind == "enum" else literal_name(value) for value in values
     ]
-    return unique([ctx.clean(name, i) for i, name in enumerate(names)])
+    return unique([clean(name, i) for i, name in enumerate(names)])
 
 
 def wrapped(t: TypeDesc, m: MemberDesc, ctx: Context) -> bool:

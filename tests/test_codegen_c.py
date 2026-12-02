@@ -288,8 +288,8 @@ def test_a_literal_is_a_native_enum_named_after_its_field() -> None:
 enum class choices_mode : std::uint16_t {
     fast = 0, /* 'fast' */
     _1 = 1, /* 3 */
-    None = 2, /* None */
-    True = 3, /* True */
+    None_ = 2, /* None */
+    True_ = 3, /* True */
     _4 = 4, /* b'x' */
     RED = 5, /* <Color.RED: 10> */
 };
@@ -562,6 +562,27 @@ class CaseClash(SharedBox):
 
 class Typeof(SharedBox):
     typeof: int
+
+
+class Status(enum.Enum):
+    OK = 1
+    ERROR = 2
+
+
+class Reported(SharedBox):
+    status: Status
+    DELETE: int
+
+
+def test_an_enum_member_named_like_a_windows_macro_compiles(tmp_path: Path) -> None:
+    """Suffix an enumerator and a member that windows.h defines as macros, keep their constants, and build the header."""
+    text = emit([describe(Reported, "Reported")], HEADER, "codegen_types")
+    result = build(text, tmp_path, "header_c", "header_cpp")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "    ERROR_ = 1, /* Status.ERROR = 2 */" in text
+    assert "enum { STATUS_OK = 0, STATUS_ERROR = 1 };" in text
+    assert "int64_t DELETE_; /* offset 0, DELETE */" in text
+    assert "#define REPORTED_FIELD_DELETE 1" in text
 
 
 class Update(SharedBox):

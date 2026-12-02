@@ -82,7 +82,7 @@ class Compound:
             condition
             for i, m in enumerate(t.members)
             for condition in ctx.emitter(m.type).invalid(
-                m.type, f"{expr}.{ctx.clean(m.name, i)}", ctx
+                m.type, f"{expr}.{ctx.member(m.name, i)}", ctx
             )
         ]
 
@@ -100,7 +100,7 @@ class Compound:
             line
             for i, m in enumerate(t.members)
             for line in ctx.emitter(m.type).cpp(
-                m.type, f"{path}.{ctx.clean(m.name, i)}", ctx
+                m.type, f"{path}.{ctx.member(m.name, i)}", ctx
             )
         ]
 

@@ -113,6 +113,30 @@ KEYWORDS = frozenset(
 )
 """Words a C or C++ compiler reserves, which a name in the header must not be."""
 
+MACROS = frozenset(
+    [
+        "ERROR",
+        "DELETE",
+        "IN",
+        "OUT",
+        "OPTIONAL",
+        "IGNORE",
+        "CONST",
+        "VOID",
+        "TRUE",
+        "FALSE",
+        "NULL",
+        "EOF",
+        "None",
+        "True",
+        "False",
+        "Bool",
+        "Status",
+        "Success",
+    ]
+)
+"""Names the Windows and X11 headers define as macros, which a member or enumerator must not be."""
+
 FUNCTIONS = frozenset(
     ["check", "read", "write", "update", "record_values", "lengths_fit"]
 )
@@ -314,6 +338,11 @@ class Context:
             return f"_{index}"
         return f"{name}_" if name in KEYWORDS else name
 
+    def member(self, name: str, index: int) -> str:
+        """Return `name` as a member or enumerator: `clean`, with `_` after a name a platform header defines as a macro."""
+        name = self.clean(name, index)
+        return f"{name}_" if name in MACROS else name
+
     def union_member(self, label: str, index: int) -> str:
         """Return the C name of the union member holding the type named `label`: its snake case, cleaned by `clean`."""
         return self.clean(snake(label), index)
@@ -385,7 +414,7 @@ class Context:
                 pad = self.pad(m.offset - at)
                 self.claim(f"the member {member_of(pad)} of struct {cname}", "padding")
                 lines.append(f"    {pad} /* offset {at} */")
-            name = self.clean(m.name, i)
+            name = self.member(m.name, i)
             declared = self.emitter(m.type).declare(m.type, name, self)
             first, _, kind_note = declared[0].partition(" /* ")
             for line in declared:
@@ -493,9 +522,10 @@ def emit(units: Sequence[BoxDesc | ItemDesc], header: str, source: str) -> str:
         for i, m in enumerate(members):
             ctx.where = f"{unit.name}.{m.name}"
             kind = ctx.emitter(m.type)
-            name = ctx.clean(m.name, i)
+            name = ctx.member(m.name, i)
             ctx.add_constants(
-                kind.constants(m.type, f"{prefix}_{name.upper()}", ctx), ctx.where
+                kind.constants(m.type, f"{prefix}_{ctx.clean(m.name, i).upper()}", ctx),
+                ctx.where,
             )
             cpp.extend(kind.cpp(m.type, f"{cname}.{name}", ctx))
             if conditions := kind.invalid(m.type, f"v->{name}", ctx):
@@ -620,7 +650,7 @@ def box_functions(unit: BoxDesc, cname: str, prefix: str, ctx: Context) -> list[
     lengths = []
     for i, m in enumerate(unit.fields):
         if m.type.kind in PREFIXED:
-            length = f"value.{ctx.clean(m.name, i)}_len"
+            length = f"value.{ctx.member(m.name, i)}_len"
             lengths.append(f"{length} > {m.type.capacity}")
             used = f"{length} < {m.type.capacity} ? {length} : {m.type.capacity}"
             values.append(f"        {{{i}, bytes.subspan({m.offset + 4}, {used})}},")
