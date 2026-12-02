@@ -163,17 +163,17 @@ section sit in a namespace named after the header file, here
 namespaces, so the same names are global there. The macros are global in
 both languages.
 
-Some names would make the header fail to compile, so the generator refuses
-them with a message. Because a namespace and a struct cannot share a name,
-it refuses a header named after one of its structs or `validate` functions,
-such as `settings.h` or `settings_validate.h` for `Settings`. It also refuses two
-arguments whose structs would take one name, and two Python names that would
-become one C name, such as the fields `int` and `int_`, which both become
-the member `int_`, or `v` and `V`, which both become the constant
-`SETTINGS_FIELD_V`. The message names both, and renaming one fixes it. A
-type named like a function the header declares in C++, such as `Update` or
-`Check`, is not refused: its struct takes the next free name, `update_2` or
-`check_2`.
+Some names would break the header or the code that uses it, so the
+generator refuses them with a message. It refuses a header named after one
+of its structs or `validate` functions, such as `settings.h` or
+`settings_validate.h` for `Settings`, because `using namespace` of that
+header would make the name ambiguous. It also refuses two arguments whose
+structs would take one name, and two Python names that would become one C
+name, such as the fields `int` and `int_`, which both become the member
+`int_`, or `v` and `V`, which both become the constant `SETTINGS_FIELD_V`.
+The message names both, and renaming one fixes it. A type named like a
+function the header declares in C++, such as `Update` or `Check`, is not
+refused: its struct takes the next free name, `update_2` or `check_2`.
 
 ## Member types
 
