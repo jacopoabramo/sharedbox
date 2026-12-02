@@ -28,12 +28,13 @@ from codegen_types import (
     Perms,
     Pick,
     Point,
+    Reading,
     Scalars,
     Tagged,
 )
 from test_codegen_c import build, corpus
 
-from sharedbox import SharedBox, SharedStream
+from sharedbox import SharedBox, SharedStream, Timed
 from sharedbox._native import Segment
 
 EXPECTED: dict[type[SharedBox], dict[str, Any]] = {
@@ -96,7 +97,6 @@ EXPECTED: dict[type[SharedBox], dict[str, Any]] = {
         "flags": [True, False, True],
         "ids": frozenset({np.int8(3), np.int8(-5)}),
         "marks": {np.int16(-300): True, np.int16(12): False},
-        "frame": np.arange(1, 7, dtype=np.uint16).reshape(2, 3),
         "names": [
             Labelled("ab", np.int8(1), np.int16(-2)),
             Labelled("cdefg", np.int8(3), np.int16(4)),
@@ -105,6 +105,8 @@ EXPECTED: dict[type[SharedBox], dict[str, Any]] = {
         "spare": [np.int16(4), np.int16(-5)],
         "either": np.int8(3),
         "words": ["ab", "cdefg"],
+        "reading": Timed(2.5, 123),
+        "pair": (np.int8(-4), Timed(True, 456)),
     },
 }
 """The values roundtrip.cpp compares with and writes, each different from the one in INITIAL."""
@@ -169,12 +171,13 @@ INITIAL: dict[type[SharedBox], dict[str, Any]] = {
         "flags": [False],
         "ids": frozenset(),
         "marks": {},
-        "frame": np.zeros((1, 1), dtype=np.uint16),
         "names": [],
         "lookup": {"z": np.int8(1)},
         "spare": None,
         "either": [np.int16(1)],
         "words": [],
+        "reading": Timed(0.5, 1),
+        "pair": (np.int8(1), Timed(False, 1)),
     },
 }
 
@@ -288,12 +291,23 @@ def test_python_refuses_a_choice_cpp_broke(
 def test_python_refuses_a_list_element_cpp_wrote_as_2(
     program: Path, unique_name: str
 ) -> None:
-    """Name the list in validate and refuse to read it in Python after C++ wrote 2 to a bool in it."""
+    """Name the list in validate and refuse to read its elements in Python after C++ wrote 2 to a bool in it."""
     with Collections.create(unique_name, **INITIAL[Collections]) as box:
         result = run(program, "corrupt", "collections", unique_name)
         assert (result.returncode, result.stdout.strip()) == (0, "2")
         with pytest.raises(ValueError, match=r"Collections\.flags"):
-            box.flags  # noqa: B018
+            list(box.flags)
+
+
+def test_a_write_replaces_the_timed_mark_with_the_time_of_the_write(
+    program: Path, unique_name: str
+) -> None:
+    """Store a timestamp that follows the epoch, not SBX_TIMED_MARK, after C++ wrote the mark to a Timed field."""
+    with Collections.create(unique_name, **INITIAL[Collections]) as box:
+        result = run(program, "mark", "collections", unique_name)
+        assert result.returncode == 0, result.stdout
+        assert box.reading.value == 0.5
+        assert box.reading.timestamp_ns > 1
 
 
 def test_check_refuses_another_layout(program: Path, unique_name: str) -> None:
@@ -332,6 +346,7 @@ def test_check_refuses_another_layout(program: Path, unique_name: str) -> None:
         (Pick, "pick"),
         (Either, "either"),
         (Burst, "burst"),
+        (Reading, "reading"),
     ],
 )
 def test_check_accepts_a_stream_of_the_item(

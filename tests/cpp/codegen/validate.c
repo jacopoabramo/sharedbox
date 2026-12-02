@@ -57,7 +57,7 @@ static void bad_collections(void) {
     value.marks.items[0].value = 2;
     printf("%d ", collections_validate(&value));
     memset(&value, 0, sizeof value);
-    value.frame.shape[1] = COLLECTIONS_FRAME_MAX_DIM1 + 1;
+    value.pair._1.value = 2;
     printf("%d ", collections_validate(&value));
     memset(&value, 0, sizeof value);
     value.flags.items[3] = 2;

@@ -7,12 +7,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
-typedef uint16_t sbx_float16;   /* IEEE binary16 bits */
-typedef uint16_t sbx_bfloat16;  /* bfloat16 bits */
-typedef int64_t sbx_datetime64; /* nanoseconds since 1970-01-01 UTC */
-#define SBX_NAT INT64_MIN       /* the sbx_datetime64 of NaT */
-#define SBX_TIME_NAIVE 1        /* flags bit of a naive time or datetime */
-#define SBX_TIME_FOLD 2         /* flags bit of the fold */
+typedef uint16_t sbx_float16;    /* IEEE binary16 bits */
+typedef uint16_t sbx_bfloat16;   /* bfloat16 bits */
+typedef int64_t sbx_datetime64;  /* nanoseconds since 1970-01-01 UTC */
+#define SBX_NAT INT64_MIN        /* the sbx_datetime64 of NaT */
+#define SBX_TIME_NAIVE 1         /* flags bit of a naive time or datetime */
+#define SBX_TIME_FOLD 2          /* flags bit of the fold */
+#define SBX_TIMED_MARK INT64_MIN /* a Timed timestamp the write replaces by its own time */
 
 #ifdef __cplusplus
 #define SHAREDBOX_ALIGNOF(type) alignof(type)

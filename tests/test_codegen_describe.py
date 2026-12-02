@@ -1,5 +1,7 @@
 import enum
+from typing import Annotated
 
+import numpy as np
 import pytest
 from codegen_types import (
     Burst,
@@ -13,7 +15,15 @@ from codegen_types import (
     Scalars,
 )
 
-from sharedbox import SharedBox, get_schema_hash
+from sharedbox import (
+    BoundedDict,
+    BoundedList,
+    BoundedSet,
+    Capacity,
+    SharedBox,
+    Timed,
+    get_schema_hash,
+)
 from sharedbox._stream import item_of
 from sharedbox._types import TypeSpec
 from sharedbox.codegen._describe import BoxDesc, ItemDesc, TypeDesc, describe
@@ -117,3 +127,51 @@ def test_flag_bits_include_aliases_and_members_of_several_bits() -> None:
     desc = describe(Aliased, "Aliased")
     assert isinstance(desc, ItemDesc)
     assert desc.type.extra["bits"] == (("READ", 1), ("VIEW", 1), ("ALL", 7))
+
+
+class Points(BoundedList[np.int8]):
+    pass
+
+
+@pytest.mark.parametrize(
+    ("hint", "kind", "bounded"),
+    [
+        (Annotated[BoundedList[np.int8], Capacity(2)], "list", "BoundedList"),
+        (Annotated[BoundedSet[np.int8], Capacity(2)], "set", "BoundedSet"),
+        (
+            Annotated[BoundedDict[np.int8, np.int8], Capacity(2)],
+            "dict",
+            "BoundedDict",
+        ),
+        (Annotated[Points, Capacity(2)], "list", "BoundedList"),
+        (Annotated[list[np.int8], Capacity(2)], "list", ""),
+        (Annotated[tuple[np.int8, ...], Capacity(2)], "list", ""),
+        (Annotated[frozenset[np.int8], Capacity(2)], "set", ""),
+        (Annotated[dict[np.int8, np.int8], Capacity(2)], "dict", ""),
+    ],
+)
+def test_a_collection_description_names_its_bounded_class(
+    hint: object, kind: str, bounded: str
+) -> None:
+    """Name the bounded class of a collection, whatever subclass declares it, and leave the name empty for a plain one."""
+    desc = describe(hint, "Item")
+    assert isinstance(desc, ItemDesc)
+    assert (desc.type.kind, desc.type.extra["bounded"]) == (kind, bounded)
+
+
+@pytest.mark.parametrize(
+    ("value", "offset"),
+    [
+        (np.int8, 8),
+        (Annotated[str, Capacity(20)], 24),
+        (Annotated[str, Capacity(21)], 32),
+    ],
+)
+def test_a_timed_description_gives_the_offset_of_its_timestamp(
+    value: object, offset: int
+) -> None:
+    """Start the timestamp of a Timed at the size of its value rounded up to a multiple of 8."""
+    desc = describe(Timed[value], "Item")  # type: ignore[valid-type]
+    assert isinstance(desc, ItemDesc)
+    assert desc.type.kind == "timed"
+    assert desc.type.extra["timestamp_offset"] == offset

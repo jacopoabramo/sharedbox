@@ -253,7 +253,7 @@ EMITTERS: dict[str, KindEmitter] = {
     "list": collections.COLLECTION,
     "set": collections.COLLECTION,
     "dict": collections.COLLECTION,
-    "max_array": collections.MAX_ARRAY,
+    "timed": collections.TIMED,
 }
 
 WRITTEN: dict[str, Callable[[TypeDesc, int, str], str]] = {
@@ -262,7 +262,6 @@ WRITTEN: dict[str, Callable[[TypeDesc, int, str], str]] = {
     "list": collections.written,
     "set": collections.written,
     "dict": collections.written,
-    "max_array": collections.written,
 }
 """Kinds whose box write sends only the bytes in use.
 
@@ -605,12 +604,8 @@ def c_alignment(t: TypeDesc) -> int:
     """Return the alignment a C compiler gives the declaration of `t`.
 
     It differs from `t.alignment` only for an array, which is stored at a multiple of 64 but
-    declared as a C array of its elements, for an array up to a maximum shape, declared as a
-    struct of its `uint64_t` shape and its elements, none aligned past 8, and for a type
-    holding either.
+    declared as a C array of its elements, and for a type holding one.
     """
-    if t.kind == "max_array":
-        return 8
     if t.kind == "array":
         dtype = str(t.extra["dtype"])
         size = DLPACK[dtype][1] // 8

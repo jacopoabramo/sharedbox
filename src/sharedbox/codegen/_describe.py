@@ -15,9 +15,11 @@ from .._arrays import DLPACK
 from .._box import SharedBox, fields
 from .._layout import REF_SIZE
 from .._stream import item_of
-from .._types import CODES, TypeSpec, is_box_class, round_up
+from .._types import BOUNDED, CODES, TypeSpec, is_box_class, round_up
 
 DTYPES: dict[tuple[int, int], str] = {pair: name for name, pair in DLPACK.items()}
+BOUNDED_NAMES = {"list": "BoundedList", "set": "BoundedSet", "dict": "BoundedDict"}
+"""The bounded class that declares each collection kind."""
 
 
 @dataclass(frozen=True)
@@ -34,7 +36,9 @@ class TypeDesc:
     members: tuple[MemberDesc, ...] = ()
     extra: Mapping[str, object] = field(default_factory=dict)
     """What a kind needs beyond its size, such as an array's `dtype` and `dims`, or a collection's `slots`
-    and `stride`: where its first slot starts and how many bytes each slot takes."""
+    and `stride`, where its first slot starts and how many bytes each slot takes, and `bounded`, the
+    name of its bounded class or `""` for a plain one. A timed value's `timestamp_offset` is where its
+    timestamp starts."""
     label: str = ""
     """The Python type's name, for union members and comments."""
 
@@ -185,6 +189,11 @@ def type_desc(spec: TypeSpec, classes: set[type]) -> TypeDesc:
                 value.offset + value.type.size,
                 max(key.type.alignment, value.type.alignment),
             )
+        case "timed":
+            extra["timestamp_offset"] = round_up(spec.members[0].type.size, 8)
+    if spec.kind in BOUNDED_NAMES:
+        bounded = spec.exact is not None and issubclass(spec.exact, BOUNDED)
+        extra["bounded"] = BOUNDED_NAMES[spec.kind] if bounded else ""
     return TypeDesc(
         spec.kind,
         spec.code,

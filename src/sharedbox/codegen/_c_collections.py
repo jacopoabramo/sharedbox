@@ -1,17 +1,18 @@
-"""C forms of the collection kinds: lists, sets, dicts and arrays up to a maximum shape."""
+"""C forms of the collection kinds, lists, sets and dicts, and of `Timed` values."""
 
 from __future__ import annotations
 
-import math
 import re
 from typing import TYPE_CHECKING
 
-from ._c_scalars import ELEMENTS, dims_of
-from ._describe import MemberDesc
+from .._types import CODES
+from ._describe import BOUNDED_NAMES, MemberDesc, TypeDesc
 
 if TYPE_CHECKING:
     from ._c import Context
-    from ._describe import TypeDesc
+
+INT64 = TypeDesc("int", CODES["int"], 8, 8)
+"""The type of a `Timed` value's `timestamp_ns`."""
 
 
 def slots_of(t: TypeDesc) -> tuple[int, int]:
@@ -48,6 +49,24 @@ def bare(t: TypeDesc) -> bool:
     return element.size == slots_of(t)[1] and element.kind not in ("str", "bytes")
 
 
+def bare_items(declaration: str, capacity: int) -> str:
+    """Return `declaration`, the member `items`, as an array of `capacity` of its type.
+
+    Only the name that ends the declaration, before any array size, becomes the array: a struct
+    or enum type named `items` keeps its name.
+    """
+    return re.sub(r"\bitems(?=(?:\[\d+\])*;$)", f"items[{capacity}]", declaration)
+
+
+def collection_in(t: TypeDesc) -> str | None:
+    """Return the kind of a list, set or dict that `t` is or holds at any depth, or None."""
+    if t.kind in BOUNDED_NAMES:
+        return t.kind
+    return next(
+        (kind for m in t.members if (kind := collection_in(m.type)) is not None), None
+    )
+
+
 NOTES = {
     "set": "; padding in each slot zero, each element at most once",
     "dict": "; padding in each slot zero, each key at most once",
@@ -55,7 +74,7 @@ NOTES = {
 
 
 class Collection:
-    """A list, set or dict, a struct of its `length`, padding and `items[capacity]`.
+    """A bounded list, set or dict, a struct of its `length`, padding and `items[capacity]`.
 
     An item of a list or set is the element itself when the element is one C member that fills
     its slot. Otherwise, and for a dict, each item is a struct padded to the slot size: `value`
@@ -63,11 +82,32 @@ class Collection:
     """
 
     def declare(self, t: TypeDesc, name: str, ctx: Context) -> list[str]:
+        """Return the member of the collection `t`, defining its struct the first time.
+
+        Raises
+        ------
+        ValueError
+            If `t` is a plain list, set or dict, or its elements hold a collection at any depth.
+        """
+        self.refuse(t, ctx)
         cname = known(t, ctx)
         if cname is None:
             cname = ctx.name(f"{ctx.scope}_{name}")
             self.define(t, cname, ctx)
         return [f"struct {cname} {name};"]
+
+    def refuse(self, t: TypeDesc, ctx: Context) -> None:
+        if not t.extra["bounded"]:
+            raise ValueError(
+                f"{ctx.where}: a plain {t.kind} is not supported in a generated header;"
+                f" declare it as {BOUNDED_NAMES[t.kind]}"
+            )
+        for m in t.members:
+            if (inner := collection_in(m.type)) is not None:
+                raise ValueError(
+                    f"{ctx.where}: a {inner} inside a {t.kind} element is not supported"
+                    " in a generated header"
+                )
 
     def define(self, t: TypeDesc, cname: str, ctx: Context) -> None:
         slots, stride = slots_of(t)
@@ -78,7 +118,7 @@ class Collection:
             declared = ctx.emitter(element).declare(element, "items", ctx)
             ctx.scope = outer
             first, _, kind_note = declared[0].partition(" /* ")
-            items = re.sub(r"\bitems\b", f"items[{t.capacity}]", first, count=1)
+            items = bare_items(first, t.capacity)
             if kind_note:
                 note += f"; {kind_note.removesuffix(' */')}"
         else:
@@ -137,7 +177,7 @@ class Collection:
                 line
                 for m in slot_members(t)
                 for line in ctx.emitter(m.type).constants(
-                    m.type, prefix if bare(t) else f"{prefix}_{m.name.upper()}", ctx
+                    m.type, f"{prefix}_{m.name.upper()}", ctx
                 )
             ),
         ]
@@ -151,58 +191,42 @@ class Collection:
         )
 
 
-class MaxArray:
-    """An array up to a maximum shape: the stored shape in `shape[8]`, then room for the most elements."""
+class Timed:
+    """A value with its timestamp in ns, a struct of the value and `timestamp_ns`.
+
+    A write that stores `SBX_TIMED_MARK` as the timestamp replaces it by the time of the write.
+    """
 
     def declare(self, t: TypeDesc, name: str, ctx: Context) -> list[str]:
-        cname = known(t, ctx)
-        if cname is None:
-            cname = ctx.name(f"{ctx.scope}_{name}")
-            count = math.prod(dims_of(t))
-            element = ELEMENTS[str(t.extra["dtype"])]
-            ctx.structs.append(
-                f"struct {cname} {{\n"
-                "    uint64_t shape[8]; /* offset 0; the stored dimensions, then zeros */\n"
-                f"    {element} data[{count}]; /* offset 64; the elements of the stored shape in C order;"
-                " a write is 64 bytes plus the elements in use */\n"
-                "};"
-            )
-            ctx.asserts.append(
-                f"SHAREDBOX_LAYOUT_ASSERT(offsetof(struct {cname}, data) == 64);"
-            )
-            ctx.asserts.append(
-                f"SHAREDBOX_LAYOUT_ASSERT(sizeof(struct {cname}) == {t.size});"
-            )
-            ctx.defined.add(cname)
-            ctx.known.append((t, cname))
-        return [f"struct {cname} {name};"]
+        offset = t.extra["timestamp_offset"]
+        assert isinstance(offset, int)
+        parts = TypeDesc(
+            t.kind,
+            t.code,
+            t.size,
+            t.alignment,
+            members=(
+                MemberDesc("value", 0, t.members[0].type),
+                MemberDesc("timestamp_ns", offset, INT64),
+            ),
+        )
+        return [f"struct {ctx.struct(parts, f'{ctx.scope}_{name}')} {name};"]
 
     def invalid(self, t: TypeDesc, expr: str, ctx: Context) -> list[str]:
-        return [f"{expr}.shape[{i}] > {d}" for i, d in enumerate(dims_of(t))]
+        value = t.members[0].type
+        return ctx.emitter(value).invalid(value, f"{expr}.value", ctx)
 
     def constants(self, t: TypeDesc, prefix: str, ctx: Context) -> list[str]:
-        return [f"#define {prefix}_MAX_DIM{i} {d}" for i, d in enumerate(dims_of(t))]
+        value = t.members[0].type
+        return ctx.emitter(value).constants(value, f"{prefix}_VALUE", ctx)
 
     def cpp(self, t: TypeDesc, path: str, ctx: Context) -> list[str]:
-        return ctx.view(
-            path,
-            "The elements of {m} for its stored shape, each dimension at most its maximum.",
-            f"std::span({{v}}.data, {used_elements(t, '{v}')})",
-        )
-
-
-def used_elements(t: TypeDesc, expr: str) -> str:
-    """Return the C++ count of the elements the max_array at `expr` holds, each dimension clamped to its maximum."""
-    return " * ".join(
-        f"static_cast<std::size_t>({expr}.shape[{i}] < {d} ? {expr}.shape[{i}] : {d})"
-        for i, d in enumerate(dims_of(t))
-    )
+        value = t.members[0].type
+        return ctx.emitter(value).cpp(value, f"{path}.value", ctx)
 
 
 def written(t: TypeDesc, offset: int, expr: str) -> str:
-    """Return the C++ span of the bytes in use of the value at `offset` of the record, which a box write sends."""
-    if t.kind == "max_array":
-        return f"bytes.subspan({offset}, 64 + {used_elements(t, expr)} * sizeof {expr}.data[0])"
+    """Return the C++ span of the bytes in use of the collection at `offset` of the record, which a box write sends."""
     slots, stride = slots_of(t)
     return (
         f"bytes.subspan({offset}, {slots} + std::size_t{{{expr}.length < {t.capacity} ? {expr}.length"
@@ -211,4 +235,4 @@ def written(t: TypeDesc, offset: int, expr: str) -> str:
 
 
 COLLECTION = Collection()
-MAX_ARRAY = MaxArray()
+TIMED = Timed()

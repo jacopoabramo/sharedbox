@@ -1,9 +1,10 @@
-// Usage: roundtrip expect|fill|corrupt|level|note|update|update-throws|update-length|stream <type> <name>
+// Usage: roundtrip expect|fill|corrupt|level|note|mark|update|update-throws|update-length|stream <type> <name>
 // [<field>]. Exit status 0 when every value matches, 1 on the first that differs, 2 when the box or stream cannot
 // be opened, read or written, 3 when check refuses it. corrupt writes a scalars whose bool holds 2, a collections
 // whose first flag holds 2, a choices whose <field> breaks a rule, or an encoded that breaks the rule named
 // <field>, and prints what validate returns for it. level prints the integer a choices' level casts to. note
-// prints the length and the bytes of a choices' note, read through value(). update adds 1 to a scalars' count and
+// prints the length and the bytes of a choices' note, read through value(). mark writes a collections whose
+// reading has SBX_TIMED_MARK as its timestamp. update adds 1 to a scalars' count and
 // prints the count it returns; update-throws throws from the change, checks that count is still 1 and then writes
 // the values fill writes. update-length makes an encoded update set the length of its str, then of its bytes,
 // above the capacity, checks that each returns status::range and stores nothing, and then writes the values fill
@@ -275,15 +276,9 @@ static int expect_collections(const types::collections &v) {
     const auto marks = types::marks(v);
     EXPECT(marks.size() == 2);
     EXPECT(marks[0].key == -300 && marks[0].value && marks[1].key == 12 && !marks[1].value);
-    const auto frame = types::frame(v);
-    EXPECT(v.frame.shape[0] == 2 && v.frame.shape[1] == 3 && frame.size() == 6);
-    for (std::size_t i = 0; i < frame.size(); ++i)
-        EXPECT(frame[i] == i + 1);
     types::collections over = v;
     over.flags.length = COLLECTIONS_FLAGS_CAPACITY + 3;
-    over.frame.shape[0] = COLLECTIONS_FRAME_MAX_DIM0 + 6;
     EXPECT(types::flags(over).size() == COLLECTIONS_FLAGS_CAPACITY);
-    EXPECT(types::frame(over).size() == COLLECTIONS_FRAME_MAX_DIM0 * 3);
     const auto names = types::names(v);
     EXPECT(names.size() == 2);
     EXPECT(std::string_view(names[0].name, names[0].name_len) == "ab");
@@ -296,11 +291,13 @@ static int expect_collections(const types::collections &v) {
     EXPECT(std::string_view(lookup[1].key, lookup[1].key_len) == "abcde" && lookup[1].value == -6);
     const auto spare = types::spare(v);
     EXPECT(spare && spare->size() == 2 && (*spare)[0] == 4 && (*spare)[1] == -5);
-    EXPECT(!types::either_list(v) && v.either.as_int8() && *v.either.as_int8() == 3);
+    EXPECT(!types::either_bounded_list(v) && v.either.as_int8() && *v.either.as_int8() == 3);
     const auto words = types::words(v);
     EXPECT(words.size() == 2);
     EXPECT(std::string_view(words[0].value, words[0].value_len) == "ab");
     EXPECT(std::string_view(words[1].value, words[1].value_len) == "cdefg");
+    EXPECT(v.reading.value == 2.5 && v.reading.timestamp_ns == 123);
+    EXPECT(v.pair._0 == -4 && v.pair._1.value && v.pair._1.timestamp_ns == 456);
     return 0;
 }
 
@@ -322,10 +319,6 @@ static void fill_collections(types::collections &v) {
     v.marks.items[0].value = true;
     v.marks.items[1].key = 12;
     v.marks.items[1].value = false;
-    v.frame.shape[0] = 2;
-    v.frame.shape[1] = 3;
-    for (int i = 0; i < 6; ++i)
-        v.frame.data[i] = static_cast<std::uint16_t>(i + 1);
     v.names.length = 2;
     v.names.items[0].name_len = 2;
     std::memcpy(v.names.items[0].name, "ab", 2);
@@ -353,6 +346,11 @@ static void fill_collections(types::collections &v) {
     std::memcpy(v.words.items[0].value, "ab", 2);
     v.words.items[1].value_len = 5;
     std::memcpy(v.words.items[1].value, "cdefg", 5);
+    v.reading.value = 2.5;
+    v.reading.timestamp_ns = 123;
+    v.pair._0 = -4;
+    v.pair._1.value = true;
+    v.pair._1.timestamp_ns = 456;
 }
 
 static void corrupt_collections(types::collections &v, std::string_view) { v.flags.items[0].byte = 2; }
@@ -464,6 +462,19 @@ static int print_note(sharedbox::handle &box) {
     return 0;
 }
 
+static int write_mark(sharedbox::handle &box) {
+    if (!types::check<types::collections>(box)) {
+        std::puts("check refused");
+        return 3;
+    }
+    const sharedbox::result<types::collections> value = types::read<types::collections>(box);
+    if (!value)
+        return 2;
+    types::collections marked = *value;
+    marked.reading.timestamp_ns = SBX_TIMED_MARK;
+    return types::write(box, marked) ? 0 : 2;
+}
+
 static int check_stream(std::string_view type, const char *name) {
     sharedbox::result<sharedbox::stream> stream = sharedbox::stream::open(name, sharedbox::seconds(5.0));
     if (!stream)
@@ -475,6 +486,7 @@ static int check_stream(std::string_view type, const char *name) {
                       : type == "pick"     ? types::check<types::pick>(*stream)
                       : type == "either"   ? types::check<types::either>(*stream)
                       : type == "burst"    ? types::check<types::burst>(*stream)
+                      : type == "reading"  ? types::check<types::reading>(*stream)
                                            : types::check<types::cleaned>(*stream);
     std::puts(same ? "check passed" : "check refused");
     return same ? 0 : 3;
@@ -494,6 +506,8 @@ int main(int argc, char **argv) {
         return print_level(*box);
     if (mode == "note")
         return print_note(*box);
+    if (mode == "mark")
+        return write_mark(*box);
     if (type == "scalars")
         return run<types::scalars>(mode, *box, types::scalars_validate, expect_scalars, fill_scalars,
                                    corrupt_scalars);

@@ -8,7 +8,17 @@ from uuid import UUID
 
 import numpy as np
 
-from sharedbox import Capacity, DType, MaxShape, Shape, SharedBox, field
+from sharedbox import (
+    BoundedDict,
+    BoundedList,
+    BoundedSet,
+    Capacity,
+    DType,
+    Shape,
+    SharedBox,
+    Timed,
+    field,
+)
 
 
 class Scalars(SharedBox):
@@ -153,25 +163,29 @@ class Cased(SharedBox):
 
 
 class Collections(SharedBox):
-    """One field of each collection kind and an array up to a maximum shape."""
+    """One field of each collection kind, and Timed values."""
 
-    points: Annotated[list[Point], Capacity(3)]
-    flags: Annotated[list[bool], Capacity(5)]
-    ids: Annotated[frozenset[np.int8], Capacity(4)]
-    marks: Annotated[dict[np.int16, bool], Capacity(2)]
-    frame: Annotated[np.ndarray, MaxShape((3, 4)), DType("uint16")]
-    names: Annotated[list[Labelled], Capacity(2)]
-    lookup: Annotated[dict[Annotated[str, Capacity(5)], np.int8], Capacity(2)]
-    spare: Annotated[list[np.int16], Capacity(3)] | None
-    either: Annotated[list[np.int16], Capacity(3)] | np.int8
-    words: Annotated[list[Annotated[str, Capacity(5)]], Capacity(2)]
+    points: Annotated[BoundedList[Point], Capacity(3)]
+    flags: Annotated[BoundedList[bool], Capacity(5)]
+    ids: Annotated[BoundedSet[np.int8], Capacity(4)]
+    marks: Annotated[BoundedDict[np.int16, bool], Capacity(2)]
+    names: Annotated[BoundedList[Labelled], Capacity(2)]
+    lookup: Annotated[BoundedDict[Annotated[str, Capacity(5)], np.int8], Capacity(2)]
+    spare: Annotated[BoundedList[np.int16], Capacity(3)] | None
+    either: Annotated[BoundedList[np.int16], Capacity(3)] | np.int8
+    words: Annotated[BoundedList[Annotated[str, Capacity(5)]], Capacity(2)]
+    reading: Timed[float]
+    pair: tuple[np.int8, Timed[bool]]
 
 
-Burst = Annotated[list[np.int16], Capacity(4)]
+Burst = Annotated[BoundedList[np.int16], Capacity(4)]
 
 
 @dataclass(frozen=True)
 class Track:
     """A stream item type whose record holds a list."""
 
-    samples: Annotated[list[np.int16], Capacity(3)]
+    samples: Annotated[BoundedList[np.int16], Capacity(3)]
+
+
+Reading = tuple[int, Timed[float]]

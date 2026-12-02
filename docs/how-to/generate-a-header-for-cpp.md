@@ -392,28 +392,28 @@ A view of a member inside an optional or a union is named after the field and,
 in a union, the member, such as `note(v)` or `word_str(v)`. It returns a
 `std::optional` of the view, which is empty when the member is not selected.
 
-It also covers lists, sets, dicts and arrays declared with a `MaxShape`.
-A list, set or dict becomes a struct of its `length` and
-`items[capacity]`. In a list or set each item is the element itself, as in
-`int16_t items[3]`. An element that takes two C members, as a `str`,
-`bytes` or `Decimal` does with its length and its characters, sits instead
-in an item struct padded to the size of one slot, which holds it as `value`
+It also covers `BoundedList`, `BoundedSet` and `BoundedDict`, declared as
+`Annotated[BoundedList[T], Capacity(n)]`. Each becomes a struct of its
+`length` and `items[n]`. In a list or set each item is the element itself, as
+in `int16_t items[3]`. An element that takes two C members, as a `str` or
+`bytes` does with its length and its characters, sits instead in an item
+struct padded to the size of one slot, which holds it as `value`
 (`items[i].value_len`); a dict's item is such a struct too, holding `key`
-and `value`. An array
-declared with a `MaxShape` becomes a struct of `shape[8]`, which holds the
-stored dimensions, and `data`, which has room for every element of the
-maximum shape but uses only the first ones, in C order for the stored
-dimensions. `validate` checks each `length` against the capacity, the
-elements in use, and each stored dimension against its maximum. A C writer
-of a set or dict also sets to zero every byte of a used slot that the
-element or item does not fill, such as padding, and stores each element or
-key only once, because `validate` checks neither. Python finds an element
-or key by comparing whole slots, so it does not find one stored with
-nonzero padding.
+and `value`. `validate` checks each `length` against the capacity and the
+rules of each element in use. A C writer of a set or dict also sets to zero
+every byte of a used slot that the element or item does not fill, such as
+padding, and stores each element or key only once, because `validate` checks
+neither. Python finds an element or key by comparing whole slots, so it does
+not find one stored with nonzero padding.
+
+The generator refuses a plain `list`, `set`, `frozenset`, `dict` or
+`tuple[T, ...]` with a `Capacity`, and its message names the bounded class to
+declare instead. It also refuses an element, key or value that holds another
+collection at any depth, such as a record with a list member.
 
 In C++, a function named after the field returns a `std::span` over the
-items or elements in use, so a loop over it never reads past `length` or
-the stored shape, nor past the capacity when a value is broken:
+items in use, so a loop over it never reads past `length`, nor past the
+capacity when a value is broken:
 
 ```cpp
 for (const auto &item : types::marks(*value))
@@ -423,8 +423,14 @@ for (const auto &item : types::marks(*value))
 `write` sends only the bytes in use of these fields, as a box write of them
 requires.
 
-For any other kind, such as a `Decimal`, the generator stops with a message
-naming the type and the field.
+A `Timed[T]` becomes a struct of `value` and `timestamp_ns`, with the
+timestamp at the first multiple of 8 after the value. `validate` applies the
+rules of the value. A `write` that stores `SBX_TIMED_MARK`, from
+`sharedbox/codegen.h`, as a timestamp stores the time of the write instead,
+as `Timed.now` does in Python.
+
+For any other kind, such as a `Decimal` or an array declared with a
+`MaxShape`, the generator stops with a message naming the type and the field.
 
 ## Next steps
 

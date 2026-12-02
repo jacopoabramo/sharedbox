@@ -11,6 +11,7 @@ from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Literal
+from uuid import UUID
 
 import numpy as np
 import pytest
@@ -29,6 +30,7 @@ from codegen_types import (
     Pair,
     Pick,
     Point,
+    Reading,
     Scalars,
     Tagged,
     Track,
@@ -38,7 +40,15 @@ from hypothesis import example, given
 from hypothesis import strategies as st
 
 import sharedbox
-from sharedbox import Capacity, SharedBox
+from sharedbox import (
+    BoundedDict,
+    BoundedList,
+    Capacity,
+    DType,
+    MaxShape,
+    SharedBox,
+    Timed,
+)
 from sharedbox.codegen._c import EMITTERS, emit
 from sharedbox.codegen._describe import describe
 
@@ -76,6 +86,7 @@ def corpus() -> str:
             (Burst, "Burst"),
             (Track, "Track"),
             (Track, "Replay"),
+            (Reading, "Reading"),
         ]
     ]
     return emit(units, HEADER, "codegen_types")
@@ -751,8 +762,178 @@ class Priced(SharedBox):
 
 
 class ChoiceLists(SharedBox):
-    colors: Annotated[list[Color], Capacity(3)]
-    modes: Annotated[list[Literal["a", "b"]], Capacity(2)]
+    colors: Annotated[BoundedList[Color], Capacity(3)]
+    modes: Annotated[BoundedList[Literal["a", "b"]], Capacity(2)]
+
+
+class PlainList(SharedBox):
+    values: Annotated[list[np.int16], Capacity(3)]
+
+
+class PlainSet(SharedBox):
+    values: Annotated[frozenset[np.int8], Capacity(3)]
+
+
+class PlainTuple(SharedBox):
+    values: Annotated[tuple[np.int8, ...], Capacity(3)]
+
+
+class PlainDict(SharedBox):
+    values: Annotated[dict[np.int16, bool], Capacity(3)]
+
+
+class Framed(SharedBox):
+    frame: Annotated[np.ndarray, MaxShape((3, 4)), DType("uint16")]
+
+
+@dataclass(frozen=True)
+class Holder:
+    inner: Annotated[BoundedList[np.int8], Capacity(2)]
+
+
+class ListInList(SharedBox):
+    rows: Annotated[
+        BoundedList[Annotated[BoundedList[np.int8], Capacity(2)]], Capacity(3)
+    ]
+
+
+class ListInRecord(SharedBox):
+    rows: Annotated[BoundedList[Holder], Capacity(3)]
+
+
+class ListInDictValue(SharedBox):
+    rows: Annotated[
+        BoundedDict[np.int8, Annotated[BoundedList[np.int8], Capacity(2)]], Capacity(3)
+    ]
+
+
+class ListInTimedInList(SharedBox):
+    rows: Annotated[BoundedList[Timed[Holder]], Capacity(3)]
+
+
+@pytest.mark.parametrize(
+    ("unit", "kind", "bounded"),
+    [
+        (PlainList, "list", "BoundedList"),
+        (PlainSet, "set", "BoundedSet"),
+        (PlainTuple, "list", "BoundedList"),
+        (PlainDict, "dict", "BoundedDict"),
+    ],
+)
+def test_a_plain_list_is_refused(
+    unit: type[SharedBox], kind: str, bounded: str
+) -> None:
+    """Refuse a plain list, set, tuple or dict with a Capacity, naming the field and the bounded class to use."""
+    with pytest.raises(
+        ValueError,
+        match=(
+            rf"^{unit.__name__}\.values: a plain {kind} is not supported in a generated"
+            rf" header; declare it as {bounded}$"
+        ),
+    ):
+        emit([describe(unit, unit.__name__)], HEADER, "codegen_types")
+
+
+def test_a_plain_list_item_is_refused() -> None:
+    """Refuse a stream item that is a plain list, naming the item."""
+    with pytest.raises(
+        ValueError, match=r"^Plain\.value: a plain list is not supported"
+    ):
+        emit(
+            [describe(Annotated[list[np.int16], Capacity(3)], "Plain")],
+            HEADER,
+            "codegen_types",
+        )
+
+
+def test_a_max_shape_array_is_refused() -> None:
+    """Refuse an array declared with MaxShape, naming the type, the field and the kind."""
+    with pytest.raises(
+        ValueError,
+        match=r"^Framed\.frame: max_array is not supported in a generated header$",
+    ):
+        emit([describe(Framed, "Framed")], HEADER, "codegen_types")
+
+
+@pytest.mark.parametrize(
+    ("unit", "inner", "outer"),
+    [
+        (ListInList, "list", "list"),
+        (ListInRecord, "list", "list"),
+        (ListInDictValue, "list", "dict"),
+        (ListInTimedInList, "list", "list"),
+    ],
+)
+def test_a_list_inside_a_list_element_is_refused(
+    unit: type[SharedBox], inner: str, outer: str
+) -> None:
+    """Refuse a collection at any depth of a collection's element, naming the field and both kinds."""
+    with pytest.raises(
+        ValueError,
+        match=(
+            rf"^{unit.__name__}\.rows: a {inner} inside a {outer} element is not"
+            r" supported in a generated header$"
+        ),
+    ):
+        emit([describe(unit, unit.__name__)], HEADER, "codegen_types")
+
+
+class OptionalWords(SharedBox):
+    words: Annotated[BoundedList[Annotated[str, Capacity(5)] | None], Capacity(2)]
+
+
+def test_a_list_of_optional_str_emits(tmp_path: Path) -> None:
+    """Build as C and C++ a list whose elements are optional str values."""
+    text = emit([describe(OptionalWords, "OptionalWords")], HEADER, "codegen_types")
+    result = build(text, tmp_path, "header_c", "header_cpp")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@dataclass(frozen=True)
+class Items:
+    x: np.int8
+
+
+class Itemised(SharedBox):
+    rows: Annotated[BoundedList[Items], Capacity(2)]
+    idents: Annotated[BoundedList[UUID], Capacity(2)]
+
+
+def test_an_element_record_named_items_emits(tmp_path: Path) -> None:
+    """Declare the items of a list of a record named Items, and of one of UUIDs, as arrays of their elements, and build them."""
+    text = emit([describe(Itemised, "Itemised")], HEADER, "codegen_types")
+    assert "    struct items items[2]; /* offset 4 */" in text
+    assert "    uint8_t items[2][16]; /* offset 4 */" in text
+    result = build(text, tmp_path, "header_c", "header_cpp")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_a_timed_is_a_struct_of_its_value_and_timestamp() -> None:
+    """Declare a Timed as a struct of its value and timestamp_ns, and leave SBX_TIMED_MARK to codegen.h."""
+    text = corpus()
+    assert (
+        "struct collections_reading {\n"
+        "    double value; /* offset 0 */\n"
+        "    int64_t timestamp_ns; /* offset 8 */\n"
+        "};"
+    ) in text
+    assert "    sbx_bool value; /* offset 0 */" in text
+    assert "SBX_TIMED_MARK" not in text
+
+
+class Placed(SharedBox):
+    maybe: Timed[float] | None
+    either: Timed[float] | np.int8
+    listed: Annotated[BoundedList[np.int16], Capacity(3)] | np.int8
+    optional_list: Annotated[BoundedList[np.int16], Capacity(3)] | None
+    timed_list: Timed[Annotated[BoundedList[np.int8], Capacity(2)]]
+
+
+def test_a_collection_or_a_timed_in_a_choice_builds(tmp_path: Path) -> None:
+    """Build as C and C++, with every layout assert, a list and a Timed as members of an optional and a union."""
+    text = emit([describe(Placed, "Placed")], HEADER, "codegen_types")
+    result = build(text, tmp_path, "header_c", "header_cpp")
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 @pytest.mark.parametrize(
@@ -1006,7 +1187,7 @@ def test_a_bare_str_stream_item_is_refused(kind: type) -> None:
 def test_validate_names_each_bad_collection(
     corpus_build: tuple[Path, subprocess.CompletedProcess[str]],
 ) -> None:
-    """Return 0 for a zeroed Collections and the field of each length, element or dimension out of range."""
+    """Return 0 for a zeroed Collections and the field of each length, element or timed value out of range."""
     assert validate_output(corpus_build, "collections") == [
         "0",
         "1",
@@ -1015,6 +1196,6 @@ def test_validate_names_each_bad_collection(
         "3",
         "4",
         "4",
-        "5",
+        "11",
         "0",
     ]
