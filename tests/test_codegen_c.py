@@ -262,6 +262,10 @@ class RecordValues(SharedBox):
     count: int
 
 
+class LengthsFit(SharedBox):
+    count: int
+
+
 class MotorA(SharedBox):
     speed: int
 
@@ -280,6 +284,10 @@ class LengthClash(SharedBox):
 class ViewClash(SharedBox):
     label: Labelled
     label_name: Annotated[str, Capacity(5)]
+
+
+class LengthsFitClash(SharedBox):
+    lengths_fit: Annotated[str, Capacity(4)]
 
 
 class Priced(SharedBox):
@@ -308,6 +316,14 @@ class Priced(SharedBox):
             (
                 r"^LengthClash\.x and LengthClash\.x_len both become the member x_len of"
                 r" struct length_clash; rename one$"
+            ),
+        ),
+        (
+            LengthsFitClash,
+            (
+                r"^LengthsFitClash's generated lengths_fit and LengthsFitClash\.lengths_fit"
+                r" both become the C\+\+ function lengths_fit of struct lengths_fit_clash;"
+                r" rename one$"
             ),
         ),
         (
@@ -390,10 +406,10 @@ def test_a_class_named_update_gets_another_struct_name(tmp_path: Path) -> None:
     """Rename the struct of a class named like a generated function, and build the header."""
     units = [
         describe(cls, cls.__name__)
-        for cls in (Update, Check, Read, Write, RecordValues)
+        for cls in (Update, Check, Read, Write, RecordValues, LengthsFit)
     ]
     text = emit(units, HEADER, "codegen_types")
-    for name in ("update", "check", "read", "write", "record_values"):
+    for name in ("update", "check", "read", "write", "record_values", "lengths_fit"):
         assert f"struct {name}_2 {{" in text
         assert f"struct {name} {{" not in text
     result = build(text, tmp_path, "header_cpp")
@@ -402,8 +418,17 @@ def test_a_class_named_update_gets_another_struct_name(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "name",
-    ["check", "read", "write", "update", "record_values", "sharedbox", "std"]
-    + CODEGEN_NAMES,
+    [
+        "check",
+        "read",
+        "write",
+        "update",
+        "record_values",
+        "lengths_fit",
+        "sharedbox",
+        "std",
+        *CODEGEN_NAMES,
+    ],
 )
 def test_a_header_named_like_a_name_it_declares_or_uses_is_refused(name: str) -> None:
     """Refuse a header whose C++ namespace would take a generated function's name or a global name."""

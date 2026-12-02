@@ -42,11 +42,13 @@ static_assert(sizeof(boolean) == 1 && std::is_trivially_copyable_v<boolean> && s
 
 // Takes the write lock, copies the record into a T, calls change(T &), stores the fields values_of gives and
 // releases the lock, counting a write only on the fields whose bytes changed, and returns the stored value.
-// Returns status::range when the record is not a T's size or a value does not fit its field, and the error of
-// begin_record_write, such as status::lock_timeout, when the lock is not taken within lock_timeout. An exception
-// from change or values_of propagates after the lock is released, with the record untouched.
-template <class T, class Values, class F>
-result<T> update_record(handle &box, Values &&values_of, F &&change, seconds lock_timeout) {
+// Returns status::range when the record is not a T's size, when fits is false for the record change left, such as
+// a text length above its capacity, or when a value does not fit its field, and the error of begin_record_write,
+// such as status::lock_timeout, when the lock is not taken within lock_timeout. An exception from change, fits or
+// values_of propagates after the lock is released, with the record untouched. values_of is called only when fits
+// is true.
+template <class T, class Fits, class Values, class F>
+result<T> update_record(handle &box, Fits &&fits, Values &&values_of, F &&change, seconds lock_timeout) {
     static_assert(std::is_trivially_copyable_v<T>);
     if (box.record_size() != sizeof(T))
         return unexpected(status::range);
@@ -63,8 +65,12 @@ result<T> update_record(handle &box, Values &&values_of, F &&change, seconds loc
     result<void> stored;
     try {
         std::forward<F>(change)(record);
-        // Inside the try, so a values_of that throws also releases the lock; nothing is stored before it returns.
-        stored = box.write_held(*w, values_of(std::as_const(record)));
+        // Inside the try, so a fits or values_of that throws also releases the lock; nothing is stored before
+        // values_of returns.
+        if (fits(std::as_const(record)))
+            stored = box.write_held(*w, values_of(std::as_const(record)));
+        else
+            stored = unexpected(status::range);
     } catch (...) {
         box.abort_record_write(*w);
         throw;

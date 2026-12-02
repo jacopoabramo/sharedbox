@@ -290,3 +290,13 @@ def test_validate_names_a_str_with_invalid_utf8(
     with Encoded.create(unique_name, **EXPECTED[Encoded]):
         result = run(program, "break:label_utf8", "encoded", unique_name)
     assert (result.returncode, result.stdout.strip()) == (0, str(index))
+
+
+def test_update_refuses_a_text_length_above_capacity(
+    program: Path, unique_name: str
+) -> None:
+    """Return status::range from an update that sets a str or bytes length above its capacity, then write."""
+    with Encoded.create(unique_name, **INITIAL[Encoded]) as box:
+        result = run(program, "update-length", "encoded", unique_name)
+        assert result.returncode == 0, result.stdout
+        assert plain(box.snapshot()) == plain(EXPECTED[Encoded])

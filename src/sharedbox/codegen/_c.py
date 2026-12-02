@@ -112,7 +112,9 @@ KEYWORDS = frozenset(
 )
 """Words a C or C++ compiler reserves, which a name in the header must not be."""
 
-FUNCTIONS = frozenset(["check", "read", "write", "update", "record_values"])
+FUNCTIONS = frozenset(
+    ["check", "read", "write", "update", "record_values", "lengths_fit"]
+)
 """Names of the C++ functions every header declares, which no struct of its namespace may take."""
 
 GLOBALS = frozenset(
@@ -150,13 +152,15 @@ template <class T> sharedbox::result<T> read(const sharedbox::handle &box) = del
 UPDATE = """// update<T> takes the write lock, copies the record into a T, calls change(T &), stores the fields and releases
 // the lock, counting a write only on the fields whose bytes changed, and returns the stored value. It returns
 // the error of begin_record_write, such as status::lock_timeout, when the lock is not taken within lock_timeout,
-// and status::range when a value does not fit its field, leaving the record as it was. An exception from change
-// propagates after the lock is released, with the record as it was. Call check<T> first.
+// and status::range when a text length is above its capacity or a value does not fit its field, leaving the
+// record as it was. An exception from change propagates after the lock is released, with the record as it was.
+// Call check<T> first.
 template <class T, class F>
 sharedbox::result<T> update(sharedbox::handle &box, F &&change,
                             sharedbox::seconds lock_timeout = sharedbox::seconds(5.0)) {
-    return sharedbox::update_record<T>(box, [](const T &v) { return record_values(v); },
-                                       std::forward<F>(change), lock_timeout);
+    return sharedbox::update_record<T>(box, [](const T &v) { return lengths_fit(v); },
+                                       [](const T &v) { return record_values(v); }, std::forward<F>(change),
+                                       lock_timeout);
 }"""
 
 
@@ -420,10 +424,11 @@ def emit(units: Sequence[BoxDesc | ItemDesc], header: str, source: str) -> str:
             members = (MemberDesc("value", 0, unit.type),)
             ctx.define(cname, members, unit.type.size, comment, unit.name)
         if isinstance(unit, BoxDesc):
-            ctx.claim(
-                f"the C++ function record_values of struct {cname}",
-                f"{unit.name}'s generated record_values",
-            )
+            for function in ("record_values", "lengths_fit"):
+                ctx.claim(
+                    f"the C++ function {function} of struct {cname}",
+                    f"{unit.name}'s generated {function}",
+                )
             cpp.extend(box_functions(unit, cname, prefix, ctx))
         else:
             cpp.extend(item_check(unit, cname, prefix))
@@ -536,10 +541,11 @@ def returns_none_of(conditions: Sequence[str]) -> str:
 
 
 def box_functions(unit: BoxDesc, cname: str, prefix: str, ctx: Context) -> list[str]:
-    """Return the C++ `check`, `read`, `record_values` and `write` of the box `unit`, whose struct is `cname`.
+    """Return the C++ `check`, `read`, `lengths_fit`, `record_values` and `write` of the box `unit`, whose struct is `cname`.
 
-    `record_values` passes a `str` or `bytes` field as the bytes in use, without the length
-    before them, and `write` refuses one whose length is above its capacity.
+    `record_values` passes a `str` or `bytes` field as the bytes in use, without the length before
+    them and cut at the capacity. `lengths_fit` is false when one has a length above its capacity,
+    which `write` and `update` refuse.
     """
     struct = f"struct {cname}"
     conditions = [
@@ -556,16 +562,14 @@ def box_functions(unit: BoxDesc, cname: str, prefix: str, ctx: Context) -> list[
         if m.type.kind in PREFIXED:
             length = f"value.{ctx.clean(m.name, i)}_len"
             lengths.append(f"{length} > {m.type.capacity}")
-            values.append(f"        {{{i}, bytes.subspan({m.offset + 4}, {length})}},")
+            used = f"{length} < {m.type.capacity} ? {length} : {m.type.capacity}"
+            values.append(f"        {{{i}, bytes.subspan({m.offset + 4}, {used})}},")
         else:
             values.append(f"        {{{i}, bytes.subspan({m.offset}, {m.type.size})}},")
-    refuse = (
-        [
-            f"    if ({' || '.join(lengths)})",
-            "        return sharedbox::unexpected(sharedbox::status::range);",
-        ]
+    fit = (
+        [f"    return !({' || '.join(lengths)});"]
         if lengths
-        else []
+        else ["    (void)value;", "    return true;"]
     )
     return [
         f"template <> inline bool check<{struct}>(const sharedbox::handle &box) {{",
@@ -581,6 +585,9 @@ def box_functions(unit: BoxDesc, cname: str, prefix: str, ctx: Context) -> list[
         "        return sharedbox::unexpected(done.error());",
         "    return value;",
         "}",
+        f"inline bool lengths_fit(const {struct} &value) {{",
+        *fit,
+        "}",
         f"inline std::array<sharedbox::value, {len(unit.fields)}> record_values(const {struct} &value) {{",
         "    const std::span<const std::byte> bytes = std::as_bytes(std::span{&value, std::size_t{1}});",
         "    return {{",
@@ -589,7 +596,8 @@ def box_functions(unit: BoxDesc, cname: str, prefix: str, ctx: Context) -> list[
         "}",
         f"inline sharedbox::result<void> write(sharedbox::handle &box, const {struct} &value,",
         "                                     sharedbox::seconds lock_timeout = sharedbox::seconds(5.0)) {",
-        *refuse,
+        "    if (!lengths_fit(value))",
+        "        return sharedbox::unexpected(sharedbox::status::range);",
         "    return box.write(record_values(value), lock_timeout);",
         "}",
     ]

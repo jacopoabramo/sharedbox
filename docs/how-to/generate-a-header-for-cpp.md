@@ -307,10 +307,10 @@ It also covers `str` and `bytes`. Each becomes two members: a
 `char` array as long as the capacity, of which only the first `_len` bytes
 are in use. In C++, a function named after the member returns a
 `std::string_view` over those bytes, cut at the capacity if `_len` is
-larger, and `write` refuses a field whose length is above its capacity. A
-stream item that is a `str` or `bytes` on its own is refused, because a
-struct of its two members would be rounded past the stored size; put it in a
-record instead.
+larger. `write` and `update` refuse a field whose length is above its
+capacity, with `status::range`. A stream item that is a `str` or `bytes` on
+its own is refused, because a struct of its two members would be rounded past
+the stored size; put it in a record instead.
 
 `date`, `time`, `datetime`, `timedelta` and `UUID` members hold the bytes
 the [segment layout](../reference/segment-layout.md) gives them, and

@@ -1,9 +1,11 @@
-// Usage: roundtrip expect|fill|corrupt|break:<rule>|update|update-throws|stream <type> <name>. Exit status 0 when
-// every value matches, 1 on the first that differs, 2 when the box or stream cannot be opened, read or written, 3
-// when check refuses it. corrupt writes a scalars whose bool holds 2 and prints what validate returns for it;
-// break:<rule> does the same for an encoded that breaks the rule named. update adds 1 to a scalars' count and
-// prints the count it returns; update-throws throws from the change, checks that count is still 1 and then writes
-// the values fill writes.
+// Usage: roundtrip expect|fill|corrupt|break:<rule>|update|update-throws|update-length|stream <type> <name>. Exit
+// status 0 when every value matches, 1 on the first that differs, 2 when the box or stream cannot be opened, read
+// or written, 3 when check refuses it. corrupt writes a scalars whose bool holds 2 and prints what validate
+// returns for it; break:<rule> does the same for an encoded that breaks the rule named. update adds 1 to a
+// scalars' count and prints the count it returns; update-throws throws from the change, checks that count is still
+// 1 and then writes the values fill writes. update-length makes an encoded update set the length of its str, then
+// of its bytes, above the capacity, checks that each returns status::range and stores nothing, and then writes the
+// values fill writes.
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -236,6 +238,28 @@ static int run(std::string_view mode, sharedbox::handle &box, int (*validate)(co
             if (!break_encoded(value, mode.substr(6)))
                 return 2;
             std::printf("%d\n", validate(&value));
+            return types::write(box, value) ? 0 : 2;
+        }
+        if (mode == "update-length") {
+            T oversized{};
+            fill(oversized);
+            oversized.label_len = ENCODED_LABEL_CAPACITY + 1;
+            oversized.blob_len = ENCODED_BLOB_CAPACITY + 1;
+            const auto values = types::record_values(oversized);
+            EXPECT(values[0].bytes.size() == ENCODED_LABEL_CAPACITY);
+            EXPECT(values[3].bytes.size() == ENCODED_BLOB_CAPACITY);
+            const auto refused = [&](void (*oversize)(T &)) {
+                const sharedbox::result<T> updated = types::update<T>(box, oversize);
+                return !updated && updated.error().code == sharedbox::status::range;
+            };
+            EXPECT(refused([](T &v) { v.label_len = ENCODED_LABEL_CAPACITY + 1; }));
+            EXPECT(refused([](T &v) { v.blob_len = ENCODED_BLOB_CAPACITY + 1; }));
+            const sharedbox::result<T> after = types::read<T>(box);
+            if (!after)
+                return 2;
+            EXPECT(after->label_len == 1 && after->blob_len == 0);
+            T value{};
+            fill(value);
             return types::write(box, value) ? 0 : 2;
         }
     }
