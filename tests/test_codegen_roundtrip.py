@@ -201,6 +201,15 @@ def test_an_int_enum_cast_matches_python(
         )
 
 
+def test_an_optional_str_value_carries_its_length(
+    program: Path, unique_name: str
+) -> None:
+    """Read the length and the bytes of an optional str through value() in C++."""
+    with Choices.create(unique_name, **EXPECTED[Choices]):
+        result = run(program, "note", "choices", unique_name)
+    assert (result.returncode, result.stdout.split()) == (0, ["2", "ok"])
+
+
 @pytest.mark.parametrize("cls", BOXES)
 def test_python_reads_what_cpp_wrote(
     program: Path, unique_name: str, cls: type[SharedBox]

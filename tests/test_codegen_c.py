@@ -258,6 +258,40 @@ def test_choice_constants_name_bits_and_tags() -> None:
     assert "#define CHOICES_MODE" not in text
 
 
+def test_a_multi_bit_flag_member_has_a_constant_and_counts_in_the_mask(
+    corpus_build: tuple[Path, subprocess.CompletedProcess[str]],
+) -> None:
+    """Define a constant for a flag member of several bits, so validate accepts its bits and refuses another."""
+    assert "#define CHOICES_PERMS_ADMIN UINT64_C(0xc)" in corpus()
+    assert validate_output(corpus_build)[7:] == ["0", "12"]
+
+
+class Conforming(enum.Flag, boundary=enum.CONFORM):
+    A = 1
+    B = 4
+
+
+class Conformed(SharedBox):
+    bits: Conforming
+
+
+def test_a_conform_flag_refuses_undeclared_bits() -> None:
+    """Refuse in validate every bit no member declares, whatever the flag's boundary."""
+    text = emit([describe(Conformed, "Conformed")], HEADER, "codegen_types")
+    assert "(v->bits & ~UINT64_C(0x5)) != 0" in text
+
+
+class Echoing(SharedBox):
+    mode: Literal["_1", -5]
+
+
+def test_literal_fallback_names_do_not_collide() -> None:
+    """Number a value that is not an identifier past a value already named like its position."""
+    text = emit([describe(Echoing, "Echoing")], HEADER, "codegen_types")
+    assert "    _1 = 0, /* '_1' */" in text
+    assert "    _1_1 = 1, /* -5 */" in text
+
+
 def test_an_enum_is_a_native_enum_of_its_positions_defined_once() -> None:
     """Define an enum class once, before its first struct, as an enum class in C++ and a uint16_t in C."""
     text = corpus()
@@ -731,7 +765,7 @@ def test_validate_names_an_enum_position_past_the_last(
     corpus_build: tuple[Path, subprocess.CompletedProcess[str]],
 ) -> None:
     """Return 0 for the last position of an enum and of a literal, and the field's index for one past it."""
-    assert validate_output(corpus_build)[4:] == ["0", "1", "3"]
+    assert validate_output(corpus_build)[4:7] == ["0", "1", "3"]
 
 
 def test_assigning_an_int_to_an_enum_fails_to_compile(tmp_path: Path) -> None:

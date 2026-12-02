@@ -115,6 +115,7 @@ class Access(enum.Flag):
 class Perms(enum.IntFlag):
     READ = 1
     WRITE = 2
+    ADMIN = 12
 
 
 @dataclass(frozen=True)

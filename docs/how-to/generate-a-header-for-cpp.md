@@ -155,7 +155,10 @@ byte.
 A struct member keeps the Python name unless that name is a C keyword, which
 gets a `_` suffix (`int_`), or is not an ASCII identifier, which becomes the
 field's position (`_1`); the comment beside the member gives the Python
-name either way.
+name either way. A name that the Windows or X11 headers define as a macro,
+such as `ERROR`, `DELETE` or `NULL`, gets the suffix too (`ERROR_`), because
+the macro would replace the name wherever one of those headers is included,
+and the C++ part of the header includes `windows.h` on Windows.
 
 In C++ the structs, their asserts, `validate` and the functions that
 [Use it from C++](#use-it-from-c) describes sit in a namespace named after
@@ -336,7 +339,11 @@ enum before C23, so there the type is a `uint16_t` with the same name and
 the header defines a constant for each member, such as `COLOR_BLUE`. An enum
 takes its class's name. A `Literal` takes the name of its struct and field,
 such as `choices_mode`, and its enumerators are named after its values, or
-after their positions (`_1`) where a value is not an identifier. A comment
+after their positions (`_1`) where a value is not an identifier or repeats
+another. If another value is already named `_1`, the position name becomes
+`_1_1`. An enumerator follows the naming rule for struct members above, so the
+member `ERROR` of a class `Status` is `ERROR_` in C++. Its C constant keeps the
+name, `STATUS_ERROR`, because the class's name comes first. A comment
 beside each enumerator gives the Python value. The header defines each type
 once, before the first struct that uses it.
 
@@ -352,24 +359,28 @@ with a message that names the values it found. An `IntEnum` numbered with
 `_generate_next_value_` that returns `count`, or declare it as an `Enum`.
 The generator also refuses an enum whose type name is the name of the member
 that holds it, such as a class `mode` on a field `mode`, because C++ rejects
-that declaration. A union names each member after its type in lower case,
-so a union of `Color` has the member `color` and a class `color` would clash
-with it.
+that declaration. A union names each member after its type in snake case, so a
+union of `Color` has the member `color`. A union of a class named `color` is
+refused, because its member would also be `color`.
 
-A flag is stored as its `uint64_t` bits, with a constant for the bits of each
-member. `<type>_validate` refuses bits that no member declares only when the
-flag class has the `STRICT` boundary, the default of `enum.Flag`, because a
-class with any other boundary, such as `enum.IntFlag`, reads them without
-refusing them. An optional or a union gets a struct of its own that holds a
-`present` byte or a `tag`, then the value: `data` in an optional, and in a
-union one member per Python type, named after that type with underscores
-between its words (`Point` gives `point` and `MyPoint` gives `my_point`),
-with a tag constant for each. A union member that takes two C members, such
-as a `str`, is a struct of its own holding `data_len` and `data`, so a `str`
-member reads as `<field>.str.data_len` and `<field>.str.data`. In C++, the
+A flag is stored as its `uint64_t` bits, with a constant for each member,
+including a member of several bits (`ADMIN = 12` gives a constant of `0xc`).
+`<type>_validate` refuses every bit that no member declares, whatever the
+class's boundary, `enum.IntFlag` included.
+
+An optional or a union gets a struct of its own that holds a `present` byte or
+a `tag`, then the value: `data` in an optional, and in a union one member per
+Python type, named after that type with underscores between its words
+(`Point` gives `point` and `MyPoint` gives `my_point`), with a tag constant
+for each. A value that takes two C members, such as a `str` in an optional or a
+union, is a struct of its own holding `data_len` and `data`. A union's `str`
+member reads as `<field>.str.data_len` and `<field>.str.data`, and an
+optional's as `<field>.data.data_len` and `<field>.data.data`. In C++, the
 optional's `value()` and the union's `as_<type>()`, such as `as_my_point()`,
 return a pointer to the value, or `nullptr` when the presence byte or the tag
-selects something else.
+selects something else, so `value()->data_len` is the length of an optional
+`str`.
+
 A view of a member inside an optional or a union is named after the field and,
 in a union, the member, such as `note(v)` or `word_str(v)`. It returns a
 `std::optional` of the view, which is empty when the member is not selected.

@@ -33,18 +33,15 @@ class Positions:
 
 
 class Flag:
-    """A flag: its `uint64_t` bits, with each declared member's bits a constant.
+    """A flag: its `uint64_t` bits, with each member's bits a constant, a member of several bits included.
 
-    Bits no member declares are refused only for a class with the STRICT boundary,
-    the one class whose read raises on them.
+    `validate` refuses every bit no member declares.
     """
 
     def declare(self, t: TypeDesc, name: str, ctx: Context) -> list[str]:
         return [f"uint64_t {name};"]
 
     def invalid(self, t: TypeDesc, expr: str, ctx: Context) -> list[str]:
-        if not t.extra["strict"]:
-            return []
         declared = 0
         for _, bits in flag_bits(t):
             declared |= bits
@@ -67,8 +64,8 @@ class Choice:
 
     In C++ the struct has `value()` for an optional and `as_<member>()` for each union member,
     each returning a pointer to the value, or `nullptr` when the presence byte or the tag does
-    not select it. A union member that takes several C members, such as a str's length and
-    characters, sits in a named struct whose members are named after `data`.
+    not select it. An optional's value or a union member that takes several C members, such as a
+    str's length and characters, sits in a named struct whose members are named after `data`.
     """
 
     def declare(self, t: TypeDesc, name: str, ctx: Context) -> list[str]:
@@ -111,8 +108,8 @@ class Choice:
             inner, outer = f"{member}.{name}", member
             if t.kind == "union":
                 outer = inner
-                if wrapped(t, m, ctx):
-                    inner = f"{inner}.data"
+            if wrapped(t, m, ctx):
+                inner = f"{inner}.data"
             condition = f"value.{member}.{head} == {selector(t, i)}"
             ctx.selected.append((condition, inner, outer))
             found.extend(ctx.emitter(m.type).cpp(m.type, f"{struct}.{inner}", ctx))
@@ -176,7 +173,8 @@ def choice_struct(t: TypeDesc, hint: str, ctx: Context) -> str:
         lines.extend(["    union {", *body, f"{indent}{area}", "    };"])
     else:
         lines.extend(body)
-    if not union and t.size > end:
+    # The named struct of a str or bytes ends at the stored size through its own tail padding.
+    if not union and t.size > end and not wrapped(t, t.members[0], ctx):
         lines.append(
             f"    {ctx.pad(t.size - end)} /* offset {end} to the size, {t.size} */"
         )
@@ -318,11 +316,11 @@ def enumerators(
 
 
 def wrapped(t: TypeDesc, m: MemberDesc, ctx: Context) -> bool:
-    """Whether union member `m` takes several C members, so it sits in a named struct of its own.
+    """Whether the value `m` of the optional or union `t` takes several C members, so it sits in a named struct of its own.
 
     Only a `str` or `bytes` does; the test reads the kind, because declaring a member can define a type.
     """
-    return t.kind == "union" and m.type.kind in ("str", "bytes")
+    return t.kind in ("optional", "union") and m.type.kind in ("str", "bytes")
 
 
 def head_of(t: TypeDesc) -> str:
@@ -375,14 +373,17 @@ def unique(
     """Return `names` as text that differs from every other and from `taken` in upper case.
 
     A name that is not ASCII letters, digits and `_`, or whose upper case is taken, becomes
-    `_<position>`.
+    `_<position>`, or `_<position>_<k>` with the least `k` from 1 that is free.
     """
     seen = set(taken)
     found = []
     for i, name in enumerate(names):
         text = str(name)
         if not re.fullmatch(r"\w+", text, re.ASCII) or text.upper() in seen:
-            text = f"_{i}"
+            text, k = f"_{i}", 0
+            while text.upper() in seen:
+                k += 1
+                text = f"_{i}_{k}"
         seen.add(text.upper())
         found.append(text)
     return found

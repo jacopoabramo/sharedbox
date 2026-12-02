@@ -1,3 +1,5 @@
+import enum
+
 import pytest
 from codegen_types import Choices, Color, Grid, Nested, Pair, Point, Scalars
 
@@ -76,7 +78,7 @@ def test_describe_refuses_what_is_neither() -> None:
 
 
 def test_choice_descriptions_carry_names_bits_and_values() -> None:
-    """Give an enum its names and values, an integer enum its integers, a flag its bits and boundary and a literal its values."""
+    """Give an enum its names and values, an integer enum its integers, a flag its bits and a literal its values."""
     desc = describe(Choices, "Choices")
     assert isinstance(desc, BoxDesc)
     extra = {f.name: dict(f.type.extra) for f in desc.fields}
@@ -89,6 +91,19 @@ def test_choice_descriptions_carry_names_bits_and_values() -> None:
         "values": (0, 1),
         "numbers": (0, 1),
     }
-    assert extra["access"] == {"bits": (("READ", 1), ("WRITE", 4)), "strict": True}
-    assert extra["perms"] == {"bits": (("READ", 1), ("WRITE", 2)), "strict": False}
+    assert extra["access"] == {"bits": (("READ", 1), ("WRITE", 4))}
+    assert extra["perms"] == {"bits": (("READ", 1), ("WRITE", 2), ("ADMIN", 12))}
     assert extra["mode"] == {"values": ("fast", 3, None, True, b"x", Color.RED)}
+
+
+class Aliased(enum.Flag):
+    READ = 1
+    VIEW = 1
+    ALL = 7
+
+
+def test_flag_bits_include_aliases_and_members_of_several_bits() -> None:
+    """List every member of a flag by name, an alias and a member of several bits included."""
+    desc = describe(Aliased, "Aliased")
+    assert isinstance(desc, ItemDesc)
+    assert desc.type.extra["bits"] == (("READ", 1), ("VIEW", 1), ("ALL", 7))

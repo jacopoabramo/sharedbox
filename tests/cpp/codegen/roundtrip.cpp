@@ -1,11 +1,12 @@
-// Usage: roundtrip expect|fill|corrupt|level|update|update-throws|update-length|stream <type> <name> [<field>].
-// Exit status 0 when every value matches, 1 on the first that differs, 2 when the box or stream cannot be opened,
-// read or written, 3 when check refuses it. corrupt writes a scalars whose bool holds 2, a choices whose <field>
-// breaks a rule, or an encoded that breaks the rule named <field>, and prints what validate returns for it. level
-// prints the integer a choices' level casts to. update adds 1 to a scalars' count and prints the count it returns;
-// update-throws throws from the change, checks that count is still 1 and then writes the values fill writes.
-// update-length makes an encoded update set the length of its str, then of its bytes, above the capacity, checks
-// that each returns status::range and stores nothing, and then writes the values fill writes.
+// Usage: roundtrip expect|fill|corrupt|level|note|update|update-throws|update-length|stream <type> <name>
+// [<field>]. Exit status 0 when every value matches, 1 on the first that differs, 2 when the box or stream cannot
+// be opened, read or written, 3 when check refuses it. corrupt writes a scalars whose bool holds 2, a choices
+// whose <field> breaks a rule, or an encoded that breaks the rule named <field>, and prints what validate returns
+// for it. level prints the integer a choices' level casts to. note prints the length and the bytes of a choices'
+// note, read through value(). update adds 1 to a scalars' count and prints the count it returns; update-throws
+// throws from the change, checks that count is still 1 and then writes the values fill writes. update-length makes
+// an encoded update set the length of its str, then of its bytes, above the capacity, checks that each returns
+// status::range and stores nothing, and then writes the values fill writes.
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -231,8 +232,8 @@ static void fill_choices(types::choices &v) {
     v.byte.int8 = -7;
     v.perms = CHOICES_PERMS_READ | CHOICES_PERMS_WRITE | 8;
     v.note.present = 1;
-    v.note.data_len = 2;
-    std::memcpy(v.note.data, "ok", 2);
+    v.note.data.data_len = 2;
+    std::memcpy(v.note.data.data, "ok", 2);
 }
 
 static void corrupt_scalars(types::scalars &v, std::string_view) { v.flag.byte = 2; }
@@ -352,6 +353,21 @@ static int print_level(sharedbox::handle &box) {
     return 0;
 }
 
+static int print_note(sharedbox::handle &box) {
+    if (!types::check<types::choices>(box)) {
+        std::puts("check refused");
+        return 3;
+    }
+    const sharedbox::result<types::choices> value = types::read<types::choices>(box);
+    if (!value)
+        return 2;
+    const auto *note = value->note.value();
+    if (note == nullptr)
+        return 1;
+    std::printf("%u %.*s\n", static_cast<unsigned>(note->data_len), static_cast<int>(note->data_len), note->data);
+    return 0;
+}
+
 static int check_stream(std::string_view type, const char *name) {
     sharedbox::result<sharedbox::stream> stream = sharedbox::stream::open(name, sharedbox::seconds(5.0));
     if (!stream)
@@ -379,6 +395,8 @@ int main(int argc, char **argv) {
         return 2;
     if (mode == "level")
         return print_level(*box);
+    if (mode == "note")
+        return print_note(*box);
     if (type == "scalars")
         return run<types::scalars>(mode, *box, types::scalars_validate, expect_scalars, fill_scalars,
                                    corrupt_scalars);

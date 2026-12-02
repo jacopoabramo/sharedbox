@@ -24,5 +24,10 @@ int main(void) {
     choices.color = COLOR_RED;
     choices.mode = CHOICES_MODE_RED + 1;
     printf("%d\n", choices_validate(&choices));
+    choices.mode = CHOICES_MODE_RED;
+    choices.perms = CHOICES_PERMS_ADMIN | CHOICES_PERMS_READ;
+    printf("%d ", choices_validate(&choices));
+    choices.perms = 16;
+    printf("%d\n", choices_validate(&choices));
     return 0;
 }

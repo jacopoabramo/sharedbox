@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ast
-import enum
 import inspect
 import struct
 import textwrap
@@ -160,8 +159,9 @@ def type_desc(spec: TypeSpec, classes: set[type]) -> TypeDesc:
             if issubclass(spec.info[0], int):
                 extra["numbers"] = tuple(int(m) for m in spec.info[1])
         case "flag":
-            extra["bits"] = flag_bits(spec.after)
-            extra["strict"] = spec.info[0]._boundary_ is enum.FlagBoundary.STRICT
+            extra["bits"] = tuple(
+                (name, m.value) for name, m in spec.info[0].__members__.items()
+            )
         case "literal":
             extra["values"] = spec.info[0]
     return TypeDesc(
@@ -174,19 +174,6 @@ def type_desc(spec: TypeSpec, classes: set[type]) -> TypeDesc:
         MappingProxyType(extra),
         spec.exact.__name__ if spec.exact is not None else "",
     )
-
-
-def flag_bits(body: bytes) -> tuple[tuple[str, int], ...]:
-    """Return the name and stored bits of each member in a flag description's `body`."""
-    found = []
-    at = 0
-    while at < len(body):
-        (length,) = struct.unpack_from("<H", body, at)
-        name = body[at + 2 : at + 2 + length].decode()
-        (bits,) = struct.unpack_from("<Q", body, at + 2 + length)
-        found.append((name, bits))
-        at += 10 + length
-    return tuple(found)
 
 
 def qualified(obj: object) -> str:
