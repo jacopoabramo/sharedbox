@@ -454,12 +454,25 @@ def utf8_samples() -> st.SearchStrategy[list[bytes]]:
 UTF8_EDGES = [
     b"",
     b"\xc0\x80",
+    b"\xc1\xbf",
+    b"\xe0\x9f\xbf",
     b"\xed\xa0\x80",
-    b"\xf4\x90\x80\x80",
     b"\xe2\x82",
-    *(c.encode() for c in "\x7f\u0080߿ࠀ퟿￿\U00010000\U0010ffff"),
+    b"\xe2\x82\x28",
+    b"\xf0\x8f\xbf\xbf",
+    b"\xf4\x90\x80\x80",
+    b"\xf5\x80\x80\x80",
+    b"\x7f",
+    b"\xc2\x80",
+    b"\xdf\xbf",
+    b"\xe0\xa0\x80",
+    b"\xed\x9f\xbf",
+    b"\xee\x80\x80",
+    b"\xef\xbf\xbf",
+    b"\xf0\x90\x80\x80",
+    b"\xf4\x8f\xbf\xbf",
 ]
-"""The overlong form, surrogate, code point above U+10FFFF and cut sequence to refuse, and the first and last code point of each length to accept."""
+"""Byte strings at the limits of UTF-8: an overlong form of each length, a surrogate, a cut sequence, a bad continuation byte, a code point above U+10FFFF and a lead byte above F4, which all fail, then the first and last code point of each length, which pass."""
 
 
 def decodes(sample: bytes) -> bool:
