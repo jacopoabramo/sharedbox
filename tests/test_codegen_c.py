@@ -960,6 +960,20 @@ def test_collection_structs_assert_their_alignment() -> None:
         ), name
 
 
+def test_a_header_named_after_an_invalid_function_is_refused() -> None:
+    """Refuse a header whose C++ namespace would take the name of a collection's invalid function."""
+    unit = describe(Collections, "Collections")
+    assert "collections_flags_invalid" in emit([unit], HEADER, "codegen_types")
+    with pytest.raises(
+        ValueError,
+        match=(
+            r"^collections_flags_invalid\.h: the C\+\+ namespace"
+            r" collections_flags_invalid"
+        ),
+    ):
+        emit([unit], "collections_flags_invalid.h", "codegen_types")
+
+
 @pytest.mark.parametrize(
     ("unit", "message"),
     [

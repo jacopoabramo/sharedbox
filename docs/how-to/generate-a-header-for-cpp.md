@@ -173,10 +173,10 @@ Some names would break the header or the code that uses it, so the
 generator refuses them with a message. The namespace can't take the name of
 anything the header declares in it, because after `using namespace` that
 name would be ambiguous. So it refuses a header named after a struct, an
-enum, a `validate` function or the C++ function of a `str` or `bytes`
-member, such as `settings.h` or `settings_validate.h` for `Settings`, or
-after a C++ function every header declares, such as `update.h` or
-`check.h`. Nor can it take a name the C++ part uses at global scope,
+enum, a `validate` function, the `_invalid` function that checks the
+elements of a collection or the C++ function of a `str` or `bytes` member,
+such as `settings.h` or `settings_validate.h` for `Settings`, or after a C++
+function every header declares, such as `update.h` or `check.h`. Nor can it take a name the C++ part uses at global scope,
 because the namespace would clash with that name or put the header's names
 inside it, so `sharedbox.h`, `std.h` and a header named after a name of
 `sharedbox/codegen.h`, such as `sbx_bool.h`, are refused too.

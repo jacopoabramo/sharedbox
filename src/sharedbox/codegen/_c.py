@@ -572,7 +572,11 @@ def emit(units: Sequence[BoxDesc | ItemDesc], header: str, source: str) -> str:
     namespace = identifier(PurePath(header).stem)
     if (
         namespace
-        in ctx.taken | ctx.declared | {f"{c}_validate" for c in names} | GLOBALS
+        in ctx.taken
+        | ctx.declared
+        | ctx.defined
+        | {f"{c}_validate" for c in names}
+        | GLOBALS
     ):
         raise ValueError(
             f"{header}: the C++ namespace {namespace} would have the name of a struct,"
