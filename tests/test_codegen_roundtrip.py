@@ -13,11 +13,14 @@ import numpy as np
 import pytest
 from codegen_types import (
     Access,
+    Bag,
+    Bin,
     Burst,
     Choices,
     Cleaned,
     Collections,
     Color,
+    Dot,
     Either,
     Encoded,
     Grid,
@@ -30,11 +33,13 @@ from codegen_types import (
     Point,
     Reading,
     Scalars,
+    Shelf,
     Tagged,
+    Tags,
 )
 from test_codegen_c import build, corpus
 
-from sharedbox import SharedBox, SharedStream, Timed
+from sharedbox import BoundedSet, SharedBox, SharedStream, Timed
 from sharedbox._native import Segment
 
 EXPECTED: dict[type[SharedBox], dict[str, Any]] = {
@@ -448,3 +453,75 @@ def test_update_refuses_a_text_length_above_capacity(
         result = run(program, "update-length", "encoded", unique_name)
         assert result.returncode == 0, result.stdout
         assert plain(box.snapshot()) == plain(EXPECTED[Encoded])
+
+
+def test_python_finds_what_cpp_added(program: Path, unique_name: str) -> None:
+    """Read the set and dict C++ changed through the generated helpers, in Python, and find each element."""
+    with Tags.create(unique_name, ids=frozenset(), marks={}, points=frozenset()) as box:
+        result = run(program, "add-tags", "tags", unique_name)
+        assert result.returncode == 0, result.stdout
+        assert box.ids == frozenset({np.int8(3), np.int8(-5)})
+        assert 3 in box.ids
+        assert -5 in box.ids
+        assert 9 not in box.ids
+        assert [(int(key), value) for key, value in box.marks.items()] == [
+            (12, False),
+            (-300, True),
+        ]
+
+
+def test_cpp_finds_what_python_added(program: Path, unique_name: str) -> None:
+    """Find in C++ each element and key Python stored, and miss one it did not."""
+    marks = {np.int16(12): False, np.int16(-300): True}
+    with Tags.create(
+        unique_name,
+        ids=frozenset({np.int8(3), np.int8(-5)}),
+        marks=marks,
+        points=frozenset(),
+    ):
+        result = run(program, "find-tags", "tags", unique_name)
+    assert result.returncode == 0, result.stdout
+
+
+def test_a_record_set_with_dirty_padding_is_found(
+    program: Path, unique_name: str
+) -> None:
+    """Find and add set elements C++ filled with 0xAA before its members, so equal ones are not stored twice."""
+    first = Dot(np.int8(1), 2.5)
+    with Tags.create(
+        unique_name, ids=frozenset(), marks={}, points=frozenset({first})
+    ) as box:
+        result = run(program, "dirty-points", "tags", unique_name)
+        assert result.returncode == 0, result.stdout
+        assert box.points == frozenset({first, Dot(np.int8(2), 0.5)})
+        assert Dot(np.int8(2), 0.5) in box.points
+
+
+def test_cpp_adds_to_sets_in_a_record_and_an_optional(
+    program: Path, unique_name: str
+) -> None:
+    """Add to the set of a record and of a present optional in C++, and refuse the set of an absent one."""
+    empty = Bin(BoundedSet(np.int8, capacity=3))
+    with Shelf.create(unique_name, bin=empty, spare=None) as box:
+        result = run(program, "nested-shelf", "shelf", unique_name)
+        assert result.returncode == 0, result.stdout
+        assert box.bin.ids == frozenset({np.int8(1)})
+        assert box.spare == frozenset({np.int8(2)})
+
+
+@pytest.mark.parametrize(("item", "type_name"), [(Bag, "bag"), (Bin, "bin")])
+def test_cpp_changes_the_set_of_a_stream_item(
+    program: Path, unique_name: str, item: object, type_name: str
+) -> None:
+    """Add to, find in and erase from the set of an item copy, a bare set or a record's, with the stream's type."""
+    with SharedStream.create(item, unique_name, capacity=2):
+        result = run(program, "stream-add", type_name, unique_name)
+    assert result.returncode == 0, result.stdout
+
+
+def test_cpp_puts_str_keys_in_a_dict(program: Path, unique_name: str) -> None:
+    """Put and erase str keys of a dict in C++ with string_views, refuse one over its capacity, and read the dict in Python."""
+    with Collections.create(unique_name, **INITIAL[Collections]) as box:
+        result = run(program, "put-lookup", "collections", unique_name)
+        assert result.returncode == 0, result.stdout
+        assert dict(box.lookup) == {"ab": 8}

@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import re
+import textwrap
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from .._types import CODES
 from ._describe import BOUNDED_NAMES, MemberDesc, TypeDesc
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from ._c import Context
 
 INT64 = TypeDesc("int", CODES["int"], 8, 8)
@@ -185,11 +189,179 @@ class Collection:
 
     def cpp(self, t: TypeDesc, path: str, ctx: Context) -> list[str]:
         cap = t.capacity
-        return ctx.view(
+        lines = ctx.view(
             path,
             "The items of {m} in use, at most its capacity.",
             f"std::span({{v}}.items, {{v}}.length < {cap} ? std::size_t({{v}}.length) : std::size_t({cap}))",
         )
+        if t.kind in OPERATIONS:
+            lines.extend(helpers(t, path, ctx))
+        return lines
+
+
+@dataclass(frozen=True)
+class Operation:
+    """One wrapper of a library helper: the helper it calls and what it takes and returns."""
+
+    name: str
+    """The wrapper's name before the member's, such as `add`."""
+    helper: str
+    result: str
+    """The C++ type the wrapper and the helper return."""
+    changes: bool
+    """Whether the wrapper takes the struct by non-const reference, since the helper changes its bytes."""
+    refused: str
+    """The C++ value returned when a `str` or `bytes` argument is longer than its capacity."""
+    arguments: int
+    """How many of the member's slot parts, the element, or the key and the value, the wrapper takes."""
+    comment: str
+
+
+RANGE = "sharedbox::unexpected(sharedbox::status::range)"
+OPERATIONS: dict[str, tuple[Operation, ...]] = {
+    "set": (
+        Operation(
+            "add",
+            "set_add",
+            "sharedbox::result<bool>",
+            True,
+            RANGE,
+            1,
+            "Adds element to the set {m} of value as sharedbox::set_add does: true if it was stored,"
+            " false if an equal element was. Call it on the record that update passes.",
+        ),
+        Operation(
+            "contains",
+            "set_contains",
+            "sharedbox::result<bool>",
+            False,
+            "false",
+            1,
+            "Whether the set {m} of value holds an element equal to element.",
+        ),
+        Operation(
+            "erase",
+            "set_erase",
+            "sharedbox::result<bool>",
+            True,
+            "false",
+            1,
+            "Removes the element equal to element from the set {m} of value, which is false if none"
+            " was stored. Call it on the record that update passes.",
+        ),
+    ),
+    "dict": (
+        Operation(
+            "put",
+            "dict_put",
+            "sharedbox::result<void>",
+            True,
+            RANGE,
+            2,
+            "Stores mapped under key in the dict {m} of value as sharedbox::dict_put does, replacing"
+            " the value of an equal key. Call it on the record that update passes.",
+        ),
+        Operation(
+            "find",
+            "dict_find",
+            "sharedbox::result<std::optional<std::size_t>>",
+            False,
+            "std::optional<std::size_t>()",
+            1,
+            "The slot of the key equal to key in the dict {m} of value, or an empty optional if"
+            " none is stored.",
+        ),
+        Operation(
+            "erase",
+            "dict_erase",
+            "sharedbox::result<bool>",
+            True,
+            "false",
+            1,
+            "Removes the key equal to key, and its value, from the dict {m} of value, which is false"
+            " if none was stored. Call it on the record that update passes.",
+        ),
+    ),
+}
+"""The wrappers of each collection kind that has library helpers."""
+
+
+def parameter(t: TypeDesc, m: MemberDesc, member: str, name: str) -> str:
+    """Return the C++ parameter `name` that takes the slot part `m` of the collection `t`, a member of `value` at `member`.
+
+    A `str` or `bytes` is a `std::string_view`, since its stored form is two members. Any other part
+    takes the C++ type of the member that holds it, which the `decltype` finds.
+    """
+    if m.type.kind in ("str", "bytes"):
+        return f"std::string_view {name}"
+    item = "items[0]" if bare(t) else f"items[0].{m.name}"
+    return f"const std::remove_cvref_t<decltype(value.{member}.{item})> &{name}"
+
+
+def helpers(t: TypeDesc, path: str, ctx: Context) -> list[str]:
+    """Return the C++ wrappers of the set or dict helpers of the library for the member at `path`.
+
+    Each wrapper is named after the operation and the member, as `add_ids`, takes the handle or
+    stream and the struct, then the parts of the slot to look for, and passes the member's bytes
+    and its `type_view` to the helper. Where an optional or a union holds the member, it returns
+    `status::range` unless that optional or union selects it.
+    """
+    struct, member, named = ctx.named(path)
+    suffix = named.replace(".", "_")
+    parts = slot_members(t)
+    names = ("element",) if t.kind == "set" else ("key", "mapped")
+    selects = " && ".join(condition for condition, _, _ in ctx.selected)
+    lines: list[str] = []
+    for op in OPERATIONS[t.kind]:
+        function = f"{op.name}_{suffix}"
+        ctx.claim(f"the C++ function {function} of struct {struct}", ctx.where)
+        ctx.functions.add(function)
+        used = list(zip(parts, names, strict=True))[: op.arguments]
+        const = "" if op.changes else "const "
+        parameters = [
+            ctx.owner,
+            f"{const}struct {struct} &value",
+            *(parameter(t, m, member, name) for m, name in used),
+        ]
+        comment = op.comment.format(m=named)
+        if selects:
+            comment += " status::range if the optional or union that holds it does not select it."
+        lines.extend(f"// {line}" for line in wrap(comment))
+        lines.extend(aligned(f"inline {op.result} {function}(", parameters, ") {"))
+        if selects:
+            lines.extend([f"    if (!({selects}))", f"        return {RANGE};"])
+        spans = []
+        for m, name in used:
+            if m.type.kind in ("str", "bytes"):
+                lines.extend(
+                    [
+                        f"    const auto {name}_bytes = sharedbox::text_bytes<{m.type.capacity}>({name});",
+                        f"    if (!{name}_bytes)",
+                        f"        return {op.refused};",
+                    ]
+                )
+                spans.append(f"std::span<const std::byte>(*{name}_bytes)")
+            else:
+                spans.append(f"std::as_bytes(std::span{{&{name}, std::size_t{{1}}}})")
+        cast = "as_writable_bytes" if op.changes else "as_bytes"
+        field = f"std::{cast}(std::span{{&value.{member}, std::size_t{{1}}}})"
+        call = f"    return sharedbox::{op.helper}("
+        lines.extend(aligned(call, [field, ctx.route, *spans], ");"))
+        lines.append("}")
+    return lines
+
+
+def aligned(head: str, items: Sequence[str], tail: str) -> list[str]:
+    """Return `head` and `items`, one item to a line, each below the first, with `tail` after the last."""
+    pad = " " * len(head)
+    lines = [f"{pad if i else head}{item}," for i, item in enumerate(items)]
+    lines[-1] = lines[-1].removesuffix(",") + tail
+    return lines
+
+
+def wrap(text: str, width: int = 100) -> list[str]:
+    """Return `text` as lines of at most `width` characters, less the comment marker, broken at spaces."""
+    return textwrap.wrap(text, width - 3)
 
 
 class Timed:
@@ -223,7 +395,8 @@ class Timed:
 
     def cpp(self, t: TypeDesc, path: str, ctx: Context) -> list[str]:
         value = t.members[0].type
-        return ctx.emitter(value).cpp(value, f"{path}.value", ctx)
+        with ctx.inside(0):
+            return ctx.emitter(value).cpp(value, f"{path}.value", ctx)
 
 
 def written(t: TypeDesc, offset: int, expr: str) -> str:

@@ -96,13 +96,15 @@ class Compound:
         ]
 
     def cpp(self, t: TypeDesc, path: str, ctx: Context) -> list[str]:
-        return [
-            line
-            for i, m in enumerate(t.members)
-            for line in ctx.emitter(m.type).cpp(
-                m.type, f"{path}.{ctx.member(m.name, i)}", ctx
-            )
-        ]
+        found = []
+        for i, m in enumerate(t.members):
+            with ctx.inside(i):
+                found.extend(
+                    ctx.emitter(m.type).cpp(
+                        m.type, f"{path}.{ctx.member(m.name, i)}", ctx
+                    )
+                )
+        return found
 
 
 def dims_of(t: TypeDesc) -> tuple[int, ...]:

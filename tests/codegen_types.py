@@ -178,6 +178,39 @@ class Collections(SharedBox):
     pair: tuple[np.int8, Timed[bool]]
 
 
+@dataclass(frozen=True)
+class Dot:
+    """A set element with seven bytes of padding after its first member."""
+
+    index: np.int8
+    weight: float
+
+
+class Tags(SharedBox):
+    """Sets and a dict the generated helpers change."""
+
+    ids: Annotated[BoundedSet[np.int8], Capacity(4)]
+    marks: Annotated[BoundedDict[np.int16, bool], Capacity(2)]
+    points: Annotated[BoundedSet[Dot], Capacity(2)]
+
+
+Bag = Annotated[BoundedSet[np.int8], Capacity(3)]
+
+
+@dataclass(frozen=True)
+class Bin:
+    """A stream item type whose record holds a set."""
+
+    ids: Annotated[BoundedSet[np.int8], Capacity(3)]
+
+
+class Shelf(SharedBox):
+    """A set inside a record and a set inside an optional."""
+
+    bin: Bin
+    spare: Annotated[BoundedSet[np.int8], Capacity(2)] | None
+
+
 Burst = Annotated[BoundedList[np.int16], Capacity(4)]
 
 

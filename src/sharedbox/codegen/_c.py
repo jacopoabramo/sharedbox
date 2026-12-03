@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Iterable, Sequence
 from pathlib import PurePath
 from typing import Protocol
 
@@ -273,14 +274,16 @@ its member, which returns the C++ span of `bytes`, the record's bytes, that the 
 class Context:
     """What one header has written so far: its structs, their asserts and the names they took."""
 
-    def __init__(self) -> None:
+    def __init__(self, reserved: Iterable[str] = ()) -> None:
         self.structs: list[str] = []
         self.asserts: list[str] = []
         self.known: list[tuple[TypeDesc, str]] = []
         self.defined: set[str] = set()
-        self.taken: set[str] = set(FUNCTIONS)
+        self.taken: set[str] = {*FUNCTIONS, *reserved}
         self.declared: set[str] = set()
         """The names of the C++ functions written for members, which the header's namespace may not take."""
+        self.functions: set[str] = set()
+        """The names of the set and dict wrappers written, which no struct or type may take."""
         self.constants: list[str] = []
         self.claimed: dict[str, tuple[str, str]] = {}
         """For each C name, said with where it lives, the Python name it stands for and its line."""
@@ -292,6 +295,32 @@ class Context:
         self.selected: list[tuple[str, str, str]] = []
         """For each optional or union a C++ view is inside: the condition that selects the member,
         the member's C path and the path its view is named after."""
+        self.owner = ""
+        """The C++ parameter that takes the box or stream a wrapper reads the type from."""
+        self.route = ""
+        """The C++ expression of the `type_view` of the member being written."""
+
+    @contextlib.contextmanager
+    def inside(self, index: int) -> Generator[None, None, None]:
+        """Move `route` to member `index` of the type it names, for the C++ of that member."""
+        outer = self.route
+        self.route = f"{outer}.member({index})"
+        try:
+            yield
+        finally:
+            self.route = outer
+
+    def named(self, path: str) -> tuple[str, str, str]:
+        """Return the struct, the member's C path and the member's Python-style path of `path`.
+
+        The last is the path below the struct with each optional's or union's inner member left
+        out, so it names the C++ functions of the member.
+        """
+        struct, member = path.split(".", 1)
+        named = member
+        for _, inner, outer in reversed(self.selected):
+            named = named.replace(inner, outer, 1)
+        return struct, member, named
 
     def view(self, path: str, comment: str, expr: str) -> list[str]:
         """Return a C++ function that gives the view `expr` of the member at `path`.
@@ -306,10 +335,7 @@ class Context:
         ValueError
             If another member's view of the struct has the function's name.
         """
-        struct, member = path.split(".", 1)
-        named = member
-        for _, inner, outer in reversed(self.selected):
-            named = named.replace(inner, outer, 1)
+        struct, member, named = self.named(path)
         function = named.replace(".", "_")
         self.claim(f"the C++ function {function} of struct {struct}", self.where)
         self.declared.add(function)
@@ -490,7 +516,25 @@ def emit(units: Sequence[BoxDesc | ItemDesc], header: str, source: str) -> str:
         would take the name of a struct or function the header declares or of a global name it
         uses.
     """
-    ctx = Context()
+    text, clashing = build(units, header, source, ())
+    if clashing:
+        text, _ = build(units, header, source, clashing)
+    return text
+
+
+def build(
+    units: Sequence[BoxDesc | ItemDesc],
+    header: str,
+    source: str,
+    reserved: Iterable[str],
+) -> tuple[str, set[str]]:
+    """Return the text of the header of `emit` with the names `reserved` kept from structs and types.
+
+    The second value holds the wrappers' names that a struct or type took, which the next call
+    gives as `reserved`: a wrapper's name is known only once its member is written, after the
+    structs that came first have their names.
+    """
+    ctx = Context(reserved)
     wanted = [ctx.clean(snake(unit.name), 0) for unit in units]
     for i, (unit, cname) in enumerate(zip(units, wanted, strict=True)):
         if cname in wanted[:i]:
@@ -498,8 +542,9 @@ def emit(units: Sequence[BoxDesc | ItemDesc], header: str, source: str) -> str:
                 f"{header}: {units[wanted.index(cname)].name} and {unit.name} both become"
                 f" struct {cname}; rename one"
             )
+    blocked = set(ctx.taken)
     ctx.taken.update(wanted)
-    names = [ctx.name(cname) if cname in FUNCTIONS else cname for cname in wanted]
+    names = [ctx.name(cname) if cname in blocked else cname for cname in wanted]
     for unit, cname in zip(units, names, strict=True):
         if isinstance(unit, ItemDesc) and unit.type.kind in ("record", "tuple"):
             ctx.known.append((unit.type, cname))
@@ -535,6 +580,11 @@ def emit(units: Sequence[BoxDesc | ItemDesc], header: str, source: str) -> str:
                 )
             members = (MemberDesc("value", 0, unit.type),)
             ctx.define(cname, members, unit.type.size, comment, unit.name)
+        ctx.owner = (
+            "const sharedbox::handle &box"
+            if isinstance(unit, BoxDesc)
+            else "const sharedbox::stream &stream"
+        )
         if isinstance(unit, BoxDesc):
             for function in ("record_values", "lengths_fit"):
                 ctx.claim(
@@ -553,6 +603,7 @@ def emit(units: Sequence[BoxDesc | ItemDesc], header: str, source: str) -> str:
                 kind.constants(m.type, f"{prefix}_{ctx.clean(m.name, i).upper()}", ctx),
                 ctx.where,
             )
+            ctx.route = route_of(unit, prefix, i, ctx.clean(m.name, i))
             cpp.extend(kind.cpp(m.type, f"{cname}.{name}", ctx))
             if conditions := kind.invalid(m.type, f"v->{name}", ctx):
                 checks.append(
@@ -575,6 +626,7 @@ def emit(units: Sequence[BoxDesc | ItemDesc], header: str, source: str) -> str:
         in ctx.taken
         | ctx.declared
         | ctx.defined
+        | ctx.functions
         | {f"{c}_validate" for c in names}
         | GLOBALS
     ):
@@ -584,7 +636,7 @@ def emit(units: Sequence[BoxDesc | ItemDesc], header: str, source: str) -> str:
             " give the header another name"
         )
     guard = f"SHAREDBOX_GENERATED_{namespace.upper()}_H"
-    return "\n\n".join(
+    text = "\n\n".join(
         [
             (
                 f"/* Generated by sharedbox.codegen from {source}. Do not edit. */\n"
@@ -604,6 +656,21 @@ def emit(units: Sequence[BoxDesc | ItemDesc], header: str, source: str) -> str:
             f"#endif /* {guard} */\n",
         ]
     )
+    return text, ctx.functions & ctx.taken
+
+
+def route_of(unit: BoxDesc | ItemDesc, prefix: str, index: int, name: str) -> str:
+    """Return the C++ expression of the `type_view` of member number `index` of the box or item `unit`.
+
+    A box field is found by its index constant, made of `prefix`, the struct's, and `name`, the
+    field's cleaned name. A stream item that is a record or tuple holds the member; any other
+    item is the member itself.
+    """
+    if isinstance(unit, BoxDesc):
+        return f"box.field_type({prefix}_FIELD_{name.upper()})"
+    if unit.type.kind in ("record", "tuple"):
+        return f"stream.item_type().member({index})"
+    return "stream.item_type()"
 
 
 def c_alignment(t: TypeDesc) -> int:

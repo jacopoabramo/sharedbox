@@ -125,7 +125,8 @@ class Choice:
                 inner = f"{inner}.data"
             condition = f"value.{member}.{head} == {selector(t, i)}"
             ctx.selected.append((condition, inner, outer))
-            found.extend(ctx.emitter(m.type).cpp(m.type, f"{struct}.{inner}", ctx))
+            with ctx.inside(i):
+                found.extend(ctx.emitter(m.type).cpp(m.type, f"{struct}.{inner}", ctx))
             ctx.selected.pop()
         return found
 

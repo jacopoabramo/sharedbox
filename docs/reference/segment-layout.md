@@ -1647,6 +1647,21 @@ The header also declares these names:
   (the length, or the shape line) into one buffer and the bytes in use after
   it into another; `read_large`, `read_record_large` and `write_large`, which
   copy a large value, running the wait hooks once around the copy.
+- `set_add`, `set_contains`, `set_erase`, `dict_put`, `dict_find` and
+  `dict_erase` (in `bounded.hpp`), which change or search the bytes of a set
+  or dict field in the caller's copy of a record or item: the field's `u32`
+  length, then its slots. Each takes those bytes, the field's `type_view`
+  and the element, or the key and the value. A change stores the element or
+  key with its padding and unused bytes zero, `-0.0` as `0.0` and the fold
+  bit of a naive time or datetime 0, so the Python side finds it. `set_add`,
+  `set_contains`, `set_erase` and `dict_erase` return a `bool`, `dict_find`
+  the slot of the key or an empty optional, and `dict_put` nothing.
+  `status::range` is a type of another kind, a field, element, key or value
+  of another size, a new element or key in a full set or dict, or one Python
+  refuses (a NaN, a NaT, an aware time, a presence byte of 2 or a `str` over
+  its capacity); a search or removal reports such an element as not found.
+  `status::corrupt` is a length above the capacity and `status::os` a copy of
+  the element or key that cannot be allocated.
 - A `types` parameter on `handle::create` and `handle::create_unpublished`:
   the description table, empty by default.
 - A `metadata` parameter on `handle::create` and
@@ -2056,7 +2071,7 @@ int      sbx_add_metadata(sbx_handle *h, const void *doc, size_t len, double loc
 ```
 
 - It holds `sbx_handle`, `sbx_value`, the status codes, the nine functions
-  above and the typed functions below. Creating, waiting, `interrupt`,
+  above, the typed functions and the set and dict functions below. Creating, waiting, `interrupt`,
   `force_unlock` and `unlink` are in the C++ API only.
 - The status codes are `SBX_E_EXISTS` (-1) to `SBX_E_OS` (-10), then
   `SBX_E_KIND` (-11) and `SBX_E_FOREIGN` (-12), the values of
@@ -2076,6 +2091,17 @@ int      sbx_add_metadata(sbx_handle *h, const void *doc, size_t len, double loc
   presence (`present`, read only). A read gives `SBX_E_RANGE` for a field
   of another kind and `SBX_E_CORRUPT` for a stored value no Python value
   has; a write gives `SBX_E_RANGE` for a value out of range.
+- `sbx_set_add`, `sbx_set_contains`, `sbx_set_erase`, `sbx_dict_put`,
+  `sbx_dict_find` and `sbx_dict_erase` call the functions of the same name
+  in `sharedbox.hpp` on the bytes of a top-level set or dict field in the
+  caller's own copy, such as `sbx_read` gives, and never touch the box. They
+  return `SBX_OK` or the code of the C++ function's status, and
+  `SBX_E_RANGE` also for a handle not made by `sbx_open` or `sbx_import`, a
+  field index out of range, a field of another kind and a null pointer. The
+  answer of a call goes to `*added`, `*found` or `*erased` as 1 or 0;
+  `sbx_dict_find` also writes the slot of a key it finds to `*slot`, unless
+  `slot` is NULL, and `sbx_dict_put` gives no answer. The caller stores a
+  change with `sbx_write` of the length and the slots in use.
 - `sbx_read_float16` and `sbx_read_float32` give a `float`;
   `sbx_write_float16` and `sbx_write_float32` take a `double`, round it to
   the field's width, and give `SBX_E_RANGE` for a finite value past it. NaN

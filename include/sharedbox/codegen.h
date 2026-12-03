@@ -26,6 +26,8 @@ typedef int64_t sbx_datetime64;  /* nanoseconds since 1970-01-01 UTC */
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <optional>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 
@@ -93,6 +95,20 @@ result<T> update_record(handle &box, Fits &&fits, Values &&values_of, F &&change
     }
     box.end_record_write(*w, std::span{changed.data(), n});
     return record;
+}
+
+// The bytes a str or bytes of the given capacity is stored as: its length, then its characters, zero after them.
+// The set and dict helpers take a text in this form. Empty when text is longer than Capacity.
+template <std::uint32_t Capacity>
+std::optional<std::array<std::byte, 4 + Capacity>> text_bytes(std::string_view text) noexcept {
+    if (text.size() > Capacity)
+        return std::nullopt;
+    std::array<std::byte, 4 + Capacity> bytes{};
+    const auto length = static_cast<std::uint32_t>(text.size());
+    std::memcpy(bytes.data(), &length, sizeof length);
+    if (length != 0)
+        std::memcpy(bytes.data() + sizeof length, text.data(), length);
+    return bytes;
 }
 } // namespace sharedbox
 typedef sharedbox::boolean sbx_bool;

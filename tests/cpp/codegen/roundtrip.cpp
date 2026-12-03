@@ -8,7 +8,10 @@
 // prints the count it returns; update-throws throws from the change, checks that count is still 1 and then writes
 // the values fill writes. update-length makes an encoded update set the length of its str, then of its bytes,
 // above the capacity, checks that each returns status::range and stores nothing, and then writes the values fill
-// writes.
+// writes. add-tags changes a tags box in an update with the set and dict helpers, find-tags looks up what Python
+// stored in one, dirty-points looks up and adds elements of its points whose padding holds 0xAA, put-lookup
+// changes a collections' dict whose keys are str, nested-shelf
+// changes the sets in a shelf's record and optional, and stream-add changes the set of a bag or bin item.
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -475,6 +478,147 @@ static int write_mark(sharedbox::handle &box) {
     return types::write(box, marked) ? 0 : 2;
 }
 
+template <class T> static bool checked(const sharedbox::handle &box) {
+    if (types::check<T>(box))
+        return true;
+    std::puts("check refused");
+    return false;
+}
+
+// Prints each failed condition and remembers that one failed, for checks inside the change of an update.
+struct tally {
+    bool same = true;
+    void operator()(bool condition, const char *what) {
+        if (!condition) {
+            std::printf("differs: %s\n", what);
+            same = false;
+        }
+    }
+};
+
+static int add_tags(sharedbox::handle &box) {
+    if (!checked<types::tags>(box))
+        return 3;
+    tally expect;
+    const auto stored = types::update<types::tags>(box, [&](types::tags &v) {
+        expect(types::add_ids(box, v, 3).value_or(false), "add 3");
+        expect(!types::add_ids(box, v, 3).value_or(true), "add 3 again");
+        expect(types::add_ids(box, v, -5).value_or(false), "add -5");
+        expect(types::add_ids(box, v, 9).value_or(false), "add 9");
+        expect(types::erase_ids(box, v, 9).value_or(false), "erase 9");
+        expect(!types::erase_ids(box, v, 9).value_or(true), "erase 9 again");
+        expect(types::contains_ids(box, v, -5).value_or(false), "contains -5");
+        expect(types::put_marks(box, v, 12, true).has_value(), "put 12");
+        expect(types::put_marks(box, v, 12, false).has_value(), "put 12 again");
+        expect(types::put_marks(box, v, -300, true).has_value(), "put -300");
+        const auto slot = types::find_marks(box, v, -300);
+        expect(slot && *slot && **slot == 1, "find -300");
+        expect(types::erase_marks(box, v, 7).value_or(true) == false, "erase 7");
+    });
+    if (!stored)
+        return 2;
+    return expect.same ? 0 : 1;
+}
+
+static int find_in_tags(sharedbox::handle &box) {
+    if (!checked<types::tags>(box))
+        return 3;
+    const sharedbox::result<types::tags> value = types::read<types::tags>(box);
+    if (!value)
+        return 2;
+    EXPECT(types::contains_ids(box, *value, 3).value_or(false));
+    EXPECT(types::contains_ids(box, *value, -5).value_or(false));
+    EXPECT(!types::contains_ids(box, *value, 4).value_or(true));
+    const auto first = types::find_marks(box, *value, 12);
+    EXPECT(first && *first && **first == 0);
+    const auto second = types::find_marks(box, *value, -300);
+    EXPECT(second && *second && **second == 1);
+    const auto missing = types::find_marks(box, *value, 5);
+    EXPECT(missing && !*missing);
+    return 0;
+}
+
+static int dirty_points(sharedbox::handle &box) {
+    if (!checked<types::tags>(box))
+        return 3;
+    types::dot probe;
+    std::memset(&probe, 0xAA, sizeof probe);
+    probe.index = 1;
+    probe.weight = 2.5;
+    tally expect;
+    const auto stored = types::update<types::tags>(box, [&](types::tags &v) {
+        expect(types::contains_points(box, v, probe).value_or(false), "finds the stored element");
+        expect(!types::add_points(box, v, probe).value_or(true), "does not add it again");
+        probe.index = 2;
+        probe.weight = 0.5;
+        expect(types::add_points(box, v, probe).value_or(false), "adds another");
+        expect(types::contains_points(box, v, probe).value_or(false), "finds the added element");
+    });
+    if (!stored)
+        return 2;
+    return expect.same ? 0 : 1;
+}
+
+static int put_lookup(sharedbox::handle &box) {
+    if (!checked<types::collections>(box))
+        return 3;
+    tally expect;
+    const auto stored = types::update<types::collections>(box, [&](types::collections &v) {
+        expect(types::put_lookup(box, v, "ab", 7).has_value(), "put ab");
+        expect(types::put_lookup(box, v, "ab", 8).has_value(), "put ab again");
+        const auto too_long = types::put_lookup(box, v, "abcdef", 1);
+        expect(!too_long && too_long.error().code == sharedbox::status::range, "refuse a key over its capacity");
+        const auto slot = types::find_lookup(box, v, "ab");
+        expect(slot && *slot && **slot == 1, "find ab");
+        const auto none = types::find_lookup(box, v, "abcdef");
+        expect(none && !*none, "find no key over its capacity");
+        expect(types::erase_lookup(box, v, "z").value_or(false), "erase z");
+    });
+    if (!stored)
+        return 2;
+    return expect.same ? 0 : 1;
+}
+
+static int update_shelf(sharedbox::handle &box) {
+    if (!checked<types::shelf>(box))
+        return 3;
+    tally expect;
+    const auto stored = types::update<types::shelf>(box, [&](types::shelf &v) {
+        expect(types::add_bin_ids(box, v, 1).value_or(false), "add to the record's set");
+        const auto absent = types::add_spare(box, v, 2);
+        expect(!absent && absent.error().code == sharedbox::status::range, "refuse an absent optional's set");
+        v.spare.present = 1;
+        expect(types::add_spare(box, v, 2).value_or(false), "add to the present optional's set");
+    });
+    if (!stored)
+        return 2;
+    return expect.same ? 0 : 1;
+}
+
+static int add_to_stream(std::string_view type, const char *name) {
+    sharedbox::result<sharedbox::stream> stream = sharedbox::stream::open(name, sharedbox::seconds(5.0));
+    if (!stream)
+        return 2;
+    if (type == "bag") {
+        if (!types::check<types::bag>(*stream))
+            return 3;
+        types::bag item{};
+        EXPECT(types::add_value(*stream, item, 4).value_or(false));
+        EXPECT(!types::add_value(*stream, item, 4).value_or(true));
+        EXPECT(types::contains_value(*stream, item, 4).value_or(false));
+        EXPECT(item.value.length == 1 && item.value.items[0] == 4);
+        return 0;
+    }
+    if (!types::check<types::bin>(*stream))
+        return 3;
+    types::bin item{};
+    EXPECT(types::add_ids(*stream, item, 4).value_or(false));
+    EXPECT(!types::add_ids(*stream, item, 4).value_or(true));
+    EXPECT(types::erase_ids(*stream, item, 4).value_or(false));
+    EXPECT(item.ids.length == 0);
+    return 0;
+}
+
 static int check_stream(std::string_view type, const char *name) {
     sharedbox::result<sharedbox::stream> stream = sharedbox::stream::open(name, sharedbox::seconds(5.0));
     if (!stream)
@@ -499,6 +643,8 @@ int main(int argc, char **argv) {
     const std::string_view type = argv[2];
     if (mode == "stream")
         return check_stream(type, argv[3]);
+    if (mode == "stream-add")
+        return add_to_stream(type, argv[3]);
     sharedbox::result<sharedbox::handle> box = sharedbox::handle::open(argv[3], sharedbox::seconds(5.0));
     if (!box)
         return 2;
@@ -508,6 +654,16 @@ int main(int argc, char **argv) {
         return print_note(*box);
     if (mode == "mark")
         return write_mark(*box);
+    if (mode == "add-tags")
+        return add_tags(*box);
+    if (mode == "find-tags")
+        return find_in_tags(*box);
+    if (mode == "dirty-points")
+        return dirty_points(*box);
+    if (mode == "put-lookup")
+        return put_lookup(*box);
+    if (mode == "nested-shelf")
+        return update_shelf(*box);
     if (type == "scalars")
         return run<types::scalars>(mode, *box, types::scalars_validate, expect_scalars, fill_scalars,
                                    corrupt_scalars);

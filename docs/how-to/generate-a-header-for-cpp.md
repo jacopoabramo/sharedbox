@@ -174,21 +174,23 @@ generator refuses them with a message. The namespace can't take the name of
 anything the header declares in it, because after `using namespace` that
 name would be ambiguous. So it refuses a header named after a struct, an
 enum, a `validate` function, the `_invalid` function that checks the
-elements of a collection or the C++ function of a `str` or `bytes` member,
-such as `settings.h` or `settings_validate.h` for `Settings`, or after a C++
-function every header declares, such as `update.h` or `check.h`. Nor can it take a name the C++ part uses at global scope,
-because the namespace would clash with that name or put the header's names
-inside it, so `sharedbox.h`, `std.h` and a header named after a name of
-`sharedbox/codegen.h`, such as `sbx_bool.h`, are refused too.
+elements of a collection, a function that changes a set or dict, or the C++
+function of a member, such as `settings.h` or `settings_validate.h` for
+`Settings`, or `add_ids.h` and `ids.h` next to a set `ids`. It also refuses
+a header named after a C++ function every header declares, such as
+`update.h` or `check.h`. Nor can the namespace take a name the C++ part uses
+at global scope, because it would clash with that name or put the header's
+names inside it, so `sharedbox.h`, `std.h` and a header named after a name
+of `sharedbox/codegen.h`, such as `sbx_bool.h`, are refused too.
 
 The generator also refuses two arguments whose structs would take one name,
 and two Python names that would become one C name, such as the fields `int`
 and `int_`, which both become the member `int_`, or `v` and `V`, which both
 become the constant `SETTINGS_FIELD_V`. The message names both, and renaming
 one fixes it. A type named like a C++ function of the header, such as
-`Update` or `Check`, isn't refused: its struct takes the next free name,
-`update_2` or `check_2`, and its macros take that name too, as in
-`UPDATE_2_SCHEMA_HASH`.
+`Update` or `Check`, or `AddIds` next to a set `ids`, isn't refused: its
+struct takes the next free name, `update_2`, `check_2` or `add_ids_2`, and
+its macros take that name too, as in `UPDATE_2_SCHEMA_HASH`.
 
 ## Member types
 
@@ -404,7 +406,9 @@ rules of each element in use. A C writer of a set or dict also sets to zero
 every byte of a used slot that the element or item does not fill, such as
 padding, and stores each element or key only once, because `validate` checks
 neither. Python finds an element or key by comparing whole slots, so it does
-not find one stored with nonzero padding.
+not find one stored with nonzero padding. The functions further down do both
+for you in C++, and so do the `sbx_set_*` and `sbx_dict_*` calls in C, which
+[How to accept a box in a C extension](accept-a-box-in-c.md) describes.
 
 The generator refuses a plain `list`, `set`, `frozenset`, `dict` or
 `tuple[T, ...]` with a `Capacity`, and its message names the bounded class to
@@ -422,6 +426,44 @@ for (const auto &item : types::marks(*value))
 
 `write` sends only the bytes in use of these fields, as a box write of them
 requires.
+
+To change a set or dict from C++, call the functions the generator writes
+for it instead of setting the bytes yourself. Take a class `Tags` with a set
+`ids` and a dict `marks`. The set gets `add_ids`, `contains_ids` and
+`erase_ids`, and the dict gets `put_marks`, `find_marks` and `erase_marks`.
+They store an element or key the way Python does, with zero padding, `-0.0`
+as `0.0` and the fold bit of a naive time cleared, and they keep an equal one
+only once. Each takes the box first, or the stream for a stream item, because
+the box knows the type of the field, then the struct, then the element, or
+the key and the value. They work on the struct you pass, so you call them
+inside `update`, which stores what they changed:
+
+```cpp
+auto stored = types::update<types::tags>(*box, [&](types::tags &value) {
+    types::add_ids(*box, value, 3).value();
+    types::put_marks(*box, value, 12, true).value();
+});
+```
+
+Each function returns a `sharedbox::result`, and a call that fails changes
+nothing. Calling `value()` on the result, as the example does, throws when
+the call failed, which makes `update` leave the record as it was. `add_ids`
+gives `true` when it stored the element and `false` when an equal one was
+there. `erase_ids` and `erase_marks` give `true` when they removed one, and
+`contains_ids` says whether one is stored. `find_marks` gives the index of
+the key's item in `marks(value)`, or an empty `std::optional` when no key
+matches, and `put_marks` replaces the value of an equal key.
+
+An add or a put gives `status::range` when the set or dict is full and the
+element or key is new, and when Python would refuse a value, such as a NaN or
+an aware time. The other functions report such a value as not stored. A `str`
+or `bytes` element, key or value is passed as a `std::string_view`, and one
+longer than its capacity counts as refused.
+
+A set inside a record, optional, union or `Timed` takes its name from the
+members that lead to it, joined with underscores, as `add_bin_ids` does for
+the set `ids` of a record `bin`. When an optional or a union does not select
+the member that holds the set, the functions give `status::range`.
 
 A `Timed[T]` becomes a struct of `value` and `timestamp_ns`, with the
 timestamp at the first multiple of 8 after the value. `validate` applies the

@@ -16,6 +16,8 @@ from uuid import UUID
 import numpy as np
 import pytest
 from codegen_types import (
+    Bag,
+    Bin,
     Burst,
     Cased,
     Choices,
@@ -32,7 +34,9 @@ from codegen_types import (
     Point,
     Reading,
     Scalars,
+    Shelf,
     Tagged,
+    Tags,
     Track,
     Waves,
 )
@@ -83,6 +87,10 @@ def corpus() -> str:
             (Pick, "Pick"),
             (Either, "Either"),
             (Collections, "Collections"),
+            (Tags, "Tags"),
+            (Shelf, "Shelf"),
+            (Bag, "Bag"),
+            (Bin, "Bin"),
             (Burst, "Burst"),
             (Track, "Track"),
             (Track, "Replay"),
@@ -733,6 +741,10 @@ class LengthsFit(SharedBox):
     count: int
 
 
+class AddIds(SharedBox):
+    count: int
+
+
 class MotorA(SharedBox):
     speed: int
 
@@ -972,6 +984,27 @@ def test_a_header_named_after_an_invalid_function_is_refused() -> None:
         ),
     ):
         emit([unit], "collections_flags_invalid.h", "codegen_types")
+
+
+def test_a_class_named_like_a_set_helper_gets_another_struct_name(
+    tmp_path: Path,
+) -> None:
+    """Rename the struct of a class named add_ids, a helper of Tags, and build the header."""
+    units = [describe(AddIds, "AddIds"), describe(Tags, "Tags")]
+    text = emit(units, HEADER, "codegen_types")
+    assert "struct add_ids_2 {" in text
+    assert "struct add_ids {" not in text
+    assert re.search(
+        r"add_ids\(const sharedbox::handle &box,\s+struct tags &value", text
+    )
+    result = build(text, tmp_path, "header_cpp")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_a_header_named_after_a_set_helper_is_refused() -> None:
+    """Refuse a header whose C++ namespace would take the name of a set's add helper."""
+    with pytest.raises(ValueError, match=r"^add_ids\.h: the C\+\+ namespace add_ids"):
+        emit([describe(Tags, "Tags")], "add_ids.h", "codegen_types")
 
 
 @pytest.mark.parametrize(
