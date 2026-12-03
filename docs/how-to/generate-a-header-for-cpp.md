@@ -466,7 +466,7 @@ the set `ids` of a record `bin`. When an optional or a union does not select
 the member that holds the set, the functions give `status::range`.
 
 A `Timed[T]` becomes a struct of `value` and `timestamp_ns`, with the
-timestamp at the first multiple of 8 after the value. `validate` applies the
+timestamp at or after the end of the value. `validate` applies the
 rules of the value. A `write` that stores `SBX_TIMED_MARK`, from
 `sharedbox/codegen.h`, as a timestamp stores the time of the write instead,
 as `Timed.now` does in Python.
