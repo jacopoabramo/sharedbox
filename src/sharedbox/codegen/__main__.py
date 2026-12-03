@@ -55,7 +55,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ValueError as error:
         sys.exit(str(error))
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(text, encoding="utf-8")
+    try:
+        unchanged = args.output.read_text(encoding="utf-8") == text
+    except (OSError, UnicodeDecodeError):
+        unchanged = False
+    if not unchanged:
+        # A build tool that runs the generator again must not see a newer header and recompile its users.
+        args.output.write_text(text, encoding="utf-8")
     if args.depfile is not None:
         tops = {module.partition(".")[0] for module in modules}
         files = {

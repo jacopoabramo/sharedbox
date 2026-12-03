@@ -76,6 +76,16 @@ def test_the_command_writes_the_header_and_depfile(tmp_path: Path) -> None:
     assert (codegen / "_c.py").resolve().as_posix() in listed
 
 
+def test_the_command_leaves_an_unchanged_header_alone(tmp_path: Path) -> None:
+    """Keep the header's modification time when the generated text is the same."""
+    header = tmp_path / "out.h"
+    assert generate("codegen_types:Point", "-o", str(header)).returncode == 0
+    os.utime(header, ns=(0, 0))
+    result = generate("codegen_types:Point", "-o", str(header))
+    assert result.returncode == 0, result.stderr
+    assert header.stat().st_mtime_ns == 0
+
+
 @pytest.mark.parametrize(
     "argument",
     ["codegen_types:missing", "os:path", "broken:Settings", "codegen_types"],
