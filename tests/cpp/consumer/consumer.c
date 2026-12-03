@@ -86,7 +86,6 @@ CONSUMER_API int consumer_set_add_twice(sbx_handle *h, uint16_t field, int8_t el
 }
 
 /* Reads the set of int8 at field, then asks sbx_set_contains about element, erases it with sbx_set_erase, asks
- *
  * again and writes the set back. The answers go to *before, *erased and *after. */
 CONSUMER_API int consumer_set_erase(sbx_handle *h, uint16_t field, int8_t element, int *before, int *erased,
                                     int *after) {
@@ -111,12 +110,9 @@ CONSUMER_API int consumer_set_erase(sbx_handle *h, uint16_t field, int8_t elemen
 }
 
 /* Reads the dict of int16 keys and bool values at field and puts key, then key + 1, under the value 1, finds
- *
  * the slot of key + 1, erases key, looks for it again and writes the dict back. The answers go to *slot, *erased
-
- * * and *after, the last being whether key is still found. The dict's bytes are its u32 length, then 4 bytes for
-
- * * each pair from byte 4. */
+ * and *after, the last being whether key is still found. The dict's bytes are its u32 length, then 4 bytes for
+ * each pair from byte 4. */
 CONSUMER_API int consumer_dict_ops(sbx_handle *h, uint16_t field, int16_t key, size_t *slot, int *erased,
                                    int *after) {
     uint8_t bytes[64], yes = 1;

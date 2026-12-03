@@ -433,23 +433,23 @@ for it instead of setting the bytes yourself. Take a class `Tags` with a set
 `erase_ids`, and the dict gets `put_marks`, `find_marks` and `erase_marks`.
 They store an element or key the way Python does, with zero padding, `-0.0`
 as `0.0` and the fold bit of a naive time cleared, and they keep an equal one
-only once. Each takes the box first, or the stream for a stream item, because
-the box knows the type of the field, then the struct, then the element, or
-the key and the value. They work on the struct you pass, so you call them
-inside `update`, which stores what they changed:
+only once. Each takes the box first, or the stream for a stream item, from
+which it reads the type of the field. The struct comes next, then the
+element, or the key and the value. They work on the struct you pass, so you
+call them inside `update`, which stores what they changed:
 
 ```cpp
 auto stored = types::update<types::tags>(*box, [&](types::tags &value) {
-    types::add_ids(*box, value, 3).value();
-    types::put_marks(*box, value, 12, true).value();
+    if (!types::add_ids(*box, value, 3) || !types::put_marks(*box, value, 12, true))
+        throw std::runtime_error("tags not changed");
 });
 ```
 
 Each function returns a `sharedbox::result`, and a call that fails changes
-nothing. Calling `value()` on the result, as the example does, throws when
-the call failed, which makes `update` leave the record as it was. `add_ids`
-gives `true` when it stored the element and `false` when an equal one was
-there. `erase_ids` and `erase_marks` give `true` when they removed one, and
+nothing. The example throws when a call fails, so `update` leaves the
+record as it was; calling `value()` on a failed result would end the program
+instead. `add_ids` gives `true` when it stored the element and `false` when
+an equal one was there. `erase_ids` and `erase_marks` give `true` when they removed one, and
 `contains_ids` says whether one is stored. `find_marks` gives the index of
 the key's item in `marks(value)`, or an empty `std::optional` when no key
 matches, and `put_marks` replaces the value of an equal key.

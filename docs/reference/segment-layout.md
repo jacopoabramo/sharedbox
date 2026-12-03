@@ -2071,8 +2071,8 @@ int      sbx_add_metadata(sbx_handle *h, const void *doc, size_t len, double loc
 ```
 
 - It holds `sbx_handle`, `sbx_value`, the status codes, the nine functions
-  above, the typed functions and the set and dict functions below. Creating, waiting, `interrupt`,
-  `force_unlock` and `unlink` are in the C++ API only.
+  above, the typed functions and the set and dict functions below. Creating,
+  waiting, `interrupt`, `force_unlock` and `unlink` are in the C++ API only.
 - The status codes are `SBX_E_EXISTS` (-1) to `SBX_E_OS` (-10), then
   `SBX_E_KIND` (-11) and `SBX_E_FOREIGN` (-12), the values of
   `status::kind_mismatch` and `status::foreign`, and `SBX_E_BUSY` (-13),

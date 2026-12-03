@@ -130,9 +130,10 @@ code and description, a typed `sbx_read_*` and `sbx_write_*` pair for
 dates, times, datetimes, timedeltas, UUIDs, complex numbers, 16-bit and
 32-bit floats, flags and the position of an enum member or literal value,
 and `sbx_read_present`, which tells you whether an optional field holds a
-value, and the `sbx_set_*` and `sbx_dict_*` calls of the section above change
-a set or dict. The fixed-width integers, `complex64` and `datetime64` fields
-hold plain C types, so `sbx_read` and `sbx_write` copy them as they are.
+value. A set or dict field also has the `sbx_set_*` and `sbx_dict_*` calls
+of the section above. The fixed-width integers, `complex64` and `datetime64`
+fields hold plain C types, so `sbx_read` and `sbx_write` copy them as they
+are.
 
 Waiting for changes, creating a box, `force_unlock` and `unlink` are only
 in the C++ API, and `sharedbox_c.h` may be removed in a future major
