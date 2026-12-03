@@ -1561,6 +1561,8 @@
       
         
       
+        
+      
     
     
     
@@ -1697,6 +1699,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Know the box you expect">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#generate-them-instead" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Generate them instead
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -1827,6 +1846,35 @@
     
   
   How to open a box from a program
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../generate-a-header-for-cpp/" class="md-nav__link">
+        
+  
+  
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-wrench" viewBox="0 0 24 24"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z"/></svg>
+  
+  <span class="md-ellipsis">
+    
+  
+  How to generate a C and C++ header from your types
 
     
   </span>
@@ -3455,6 +3503,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Know the box you expect">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#generate-them-instead" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Generate them instead
+      </span>
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -3589,6 +3654,8 @@
       
         
       
+        
+      
     
     
     
@@ -3675,6 +3742,14 @@ or position changes, so work it out again after such a change.
 says exactly what it covers.</p>
 <p>In C++ you name a <a href="../../explanation/glossary/#field">field</a> by its position in the class, counting
 from 0: <code>weight</code> is field 0 and <code>count</code> is field 1.</p>
+<h3 id="generate-them-instead">Generate them instead<a class="headerlink" href="#generate-them-instead" title="Permanent link">&para;</a></h3>
+<p>The build can write the hash, the field positions and a struct for the
+record, so that they follow every edit to the class. With
+<code>sharedbox_generate_header</code> you get a header that defines
+<code>PARCEL_SCHEMA_HASH</code>, <code>PARCEL_FIELD_WEIGHT</code> and <code>struct parcel</code>, and a
+<code>check&lt;parcel&gt;</code> that refuses a box laid out any other way. <a href="../generate-a-header-for-cpp/">How to generate a
+C and C++ header from your types</a> shows the
+call and the code that uses it.</p>
 <h2 id="declare-the-parameter">Declare the parameter<a class="headerlink" href="#declare-the-parameter" title="Permanent link">&para;</a></h2>
 <p>So that type checkers know your function takes a box, annotate the
 parameter with <a class="autorefs autorefs-internal" title="&lt;code class=&quot;doc-symbol doc-symbol-heading doc-symbol-class&quot;&gt;&lt;/code&gt;            &lt;span class=&quot;doc doc-object-name doc-class-name&quot;&gt;SupportsSharedBox&lt;/span&gt;" href="../../reference/api/library-authors/#sharedbox.SupportsSharedBox"><code>SupportsSharedBox</code></a> in your

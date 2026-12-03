@@ -1548,6 +1548,8 @@
       
         
       
+        
+      
     
     
     
@@ -1696,6 +1698,35 @@
     
   
   How to open a box from a program
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../how-to/generate-a-header-for-cpp/" class="md-nav__link">
+        
+  
+  
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-wrench" viewBox="0 0 24 24"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z"/></svg>
+  
+  <span class="md-ellipsis">
+    
+  
+  How to generate a C and C++ header from your types
 
     
   </span>
@@ -4569,12 +4600,17 @@ with three fields and 64 slots stays in one page up to about 1.8 KB of record
   bits the kind code. For kinds below 64 the low 24 bits are the size or
   capacity; for kinds 64 and up they are the offset of the field's
   description in the table.</li>
-<li>Offsets are the creator's choice. The Python side packs fields by
-  descending alignment; another creator may pack differently. Attachers
-  read offsets from the field table and never compute them, so a box
-  created elsewhere with its own packing reads correctly from Python as
-  long as the field order, names, kinds and capacities match, which the
-  schema hash checks.</li>
+<li>Offsets are the creator's choice. The Python side places fields, and the
+  members of a record or tuple, in declared order, each at the first
+  multiple of its alignment after the one before it, as a C compiler
+  places a struct's members; another creator may place them differently.
+  Attachers read field offsets from the field table and never compute
+  them, so a box created elsewhere with its own field offsets reads
+  correctly from Python as long as the field order, names, kinds and
+  capacities match, which the schema hash checks. Member offsets are part
+  of the description table, which Python compares byte for byte with the
+  class's, so the members of a described type must sit where Python puts
+  them.</li>
 <li>Write counts: one <code>u64</code> per field, incremented under the write lock.</li>
 <li>Metadata: a box created without a metadata area has <code>metadata</code> and
   <code>metadata_size</code> 0. Otherwise <code>metadata</code> is the first multiple of 64 at or
@@ -4851,7 +4887,12 @@ with three fields and 64 slots stays in one page up to about 1.8 KB of record
 kind below 64 is sized by its entry, one from 64 by its description's
 head. A member entry inside a description records no size, so a reader
 refuses, with <code>status::unsupported</code>, a description that holds a kind it
-does not know. Every described size is a multiple of its alignment.</p>
+does not know. A described size is a multiple of its alignment, except an
+array's and a <code>max_array</code>'s: their size is their data, after the 64-byte
+shape line for a <code>max_array</code>, and their alignment 64. A <code>str</code>, <code>bytes</code> or
+<code>decimal</code> takes 4 bytes plus its capacity at alignment 4, so its size need
+not be a multiple of 4 either. A field or member that follows one of these
+starts at the next multiple of its own alignment, which may leave no gap.</p>
 <h3 id="encodings">Encodings<a class="headerlink" href="#encodings" title="Permanent link">&para;</a></h3>
 <p>Little-endian.</p>
 <ul>
@@ -5024,9 +5065,9 @@ array's code is one of 0, 1, 2, 4, 5, 6, its bits a multiple of 8 and every
 dimension at least 1. A failure refuses the segment. A reference may only
 be a field, and an array only a field, a record or tuple member, or the
 member of an optional or a <code>timed</code>. A <code>max_array</code> may only be a box field
-or a stream's item, or the member of a record, tuple or <code>timed</code> reached
-from one through records, tuples and <code>timed</code> values alone; a <code>max_array</code>
-under any other kind is refused. A <code>timed</code> may go wherever a record may.
+or a stream's item, the value or an argument of an <code>attr</code> field, or the
+member of a record, tuple or <code>timed</code> reached from one of these through
+records, tuples and <code>timed</code> values alone; a <code>max_array</code> under any other kind is refused. A <code>timed</code> may go wherever a record may.
 An <code>attr</code> may only be a box field, never a stream's item or a member, and
 its <code>T</code> and arguments may not be or hold a <code>timed</code>, an <code>attr</code> or a
 reference. A reader recomputes every offset and the size from the encoding
@@ -5051,8 +5092,8 @@ their count), lengths (at most the capacity), date ordinals (1 to
 3652059), times (below a day), offsets (within 1439 minutes either way)
 and timedeltas (within Python's range), and treat a failure as a corrupt
 value.</p>
-<p>Only a <code>bool</code> inside a described kind has to be 0 or 1. A <code>bool</code> field
-(kind 0) whose byte is not 0 reads as <code>True</code>.</p>
+<p>A <code>bool</code> is 0 or 1 wherever it is stored, as a field (kind 0) or inside a
+described kind; any other byte is a corrupt value.</p>
 <h3 id="writing-a-max_array-box-field">Writing a max_array box field<a class="headerlink" href="#writing-a-max_array-box-field" title="Permanent link">&para;</a></h3>
 <p>The bytes written for a <code>max_array</code> box field are its shape line and the
 elements that line counts, no more, so a box write of a small array
@@ -5139,6 +5180,12 @@ under an absent optional and in padding are zero. A reader that finds an
 element or key by comparing slot bytes, as <code>BoundedSet</code> and <code>BoundedDict</code>
 do, relies on this and does not clear them, so an element or key another
 writer stores with nonzero bytes there is not found.</p>
+<p>The slots of a set or dict hold its elements or items in no specified
+order. Python writes a dict in insertion order and a set in whatever
+order it holds its elements, and a reader keeps the order it finds. A
+reader that finds the same set element or dict key in two slots keeps the
+first slot, and for a dict the later slot's value replaces the first
+one's.</p>
 <h2 id="schema-identity">Schema identity<a class="headerlink" href="#schema-identity" title="Permanent link">&para;</a></h2>
 <p>The schema is the list of fields that fixes a record's shape: names, kinds,
 capacities and their order. The schema hash shows that a creator and an
@@ -6289,6 +6336,21 @@ every wait for another writer's lock, as timed out, once it is true.</p>
   (the length, or the shape line) into one buffer and the bytes in use after
   it into another; <code>read_large</code>, <code>read_record_large</code> and <code>write_large</code>, which
   copy a large value, running the wait hooks once around the copy.</li>
+<li><code>set_add</code>, <code>set_contains</code>, <code>set_erase</code>, <code>dict_put</code>, <code>dict_find</code> and
+  <code>dict_erase</code> (in <code>bounded.hpp</code>), which change or search the bytes of a set
+  or dict field in the caller's copy of a record or item: the field's <code>u32</code>
+  length, then its slots. Each takes those bytes, the field's <code>type_view</code>
+  and the element, or the key and the value. A change stores the element or
+  key with its padding and unused bytes zero, <code>-0.0</code> as <code>0.0</code> and the fold
+  bit of a naive time or datetime 0, so the Python side finds it. <code>set_add</code>,
+  <code>set_contains</code>, <code>set_erase</code> and <code>dict_erase</code> return a <code>bool</code>, <code>dict_find</code>
+  the slot of the key or an empty optional, and <code>dict_put</code> nothing.
+  <code>status::range</code> is a type of another kind, a field, element, key or value
+  of another size, a new element or key in a full set or dict, or one Python
+  refuses (a NaN, a NaT, an aware time, a presence byte of 2 or a <code>str</code> over
+  its capacity); a search or removal reports such an element as not found.
+  <code>status::corrupt</code> is a length above the capacity and <code>status::os</code> a copy of
+  the element or key that cannot be allocated.</li>
 <li>A <code>types</code> parameter on <code>handle::create</code> and <code>handle::create_unpublished</code>:
   the description table, empty by default.</li>
 <li>A <code>metadata</code> parameter on <code>handle::create</code> and
@@ -6692,8 +6754,8 @@ layout.</p>
 </span></code></pre></div>
 <ul>
 <li>It holds <code>sbx_handle</code>, <code>sbx_value</code>, the status codes, the nine functions
-  above and the typed functions below. Creating, waiting, <code>interrupt</code>,
-  <code>force_unlock</code> and <code>unlink</code> are in the C++ <abbr title="Application programming interface. The functions and classes a library offers to code that uses it.">API</abbr> only.</li>
+  above, the typed functions and the set and dict functions below. Creating,
+  waiting, <code>interrupt</code>, <code>force_unlock</code> and <code>unlink</code> are in the C++ <abbr title="Application programming interface. The functions and classes a library offers to code that uses it.">API</abbr> only.</li>
 <li>The status codes are <code>SBX_E_EXISTS</code> (-1) to <code>SBX_E_OS</code> (-10), then
   <code>SBX_E_KIND</code> (-11) and <code>SBX_E_FOREIGN</code> (-12), the values of
   <code>status::kind_mismatch</code> and <code>status::foreign</code>, and <code>SBX_E_BUSY</code> (-13),
@@ -6712,6 +6774,17 @@ layout.</p>
   presence (<code>present</code>, read only). A read gives <code>SBX_E_RANGE</code> for a field
   of another kind and <code>SBX_E_CORRUPT</code> for a stored value no Python value
   has; a write gives <code>SBX_E_RANGE</code> for a value out of range.</li>
+<li><code>sbx_set_add</code>, <code>sbx_set_contains</code>, <code>sbx_set_erase</code>, <code>sbx_dict_put</code>,
+  <code>sbx_dict_find</code> and <code>sbx_dict_erase</code> call the functions of the same name
+  in <code>sharedbox.hpp</code> on the bytes of a top-level set or dict field in the
+  caller's own copy, such as <code>sbx_read</code> gives, and never touch the box. They
+  return <code>SBX_OK</code> or the code of the C++ function's status, and
+  <code>SBX_E_RANGE</code> also for a handle not made by <code>sbx_open</code> or <code>sbx_import</code>, a
+  field index out of range, a field of another kind and a null pointer. The
+  answer of a call goes to <code>*added</code>, <code>*found</code> or <code>*erased</code> as 1 or 0;
+  <code>sbx_dict_find</code> also writes the slot of a key it finds to <code>*slot</code>, unless
+  <code>slot</code> is NULL, and <code>sbx_dict_put</code> gives no answer. The caller stores a
+  change with <code>sbx_write</code> of the length and the slots in use.</li>
 <li><code>sbx_read_float16</code> and <code>sbx_read_float32</code> give a <code>float</code>;
   <code>sbx_write_float16</code> and <code>sbx_write_float32</code> take a <code>double</code>, round it to
   the field's width, and give <code>SBX_E_RANGE</code> for a finite value past it. NaN

@@ -1548,6 +1548,8 @@
       
         
       
+        
+      
     
     
     
@@ -1696,6 +1698,35 @@
     
   
   How to open a box from a program
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../how-to/generate-a-header-for-cpp/" class="md-nav__link">
+        
+  
+  
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-wrench" viewBox="0 0 24 24"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z"/></svg>
+  
+  <span class="md-ellipsis">
+    
+  
+  How to generate a C and C++ header from your types
 
     
   </span>
@@ -3491,7 +3522,7 @@
 
 
 <h1 id="c-and-c-interface">C and C++ interface<a class="headerlink" href="#c-and-c-interface" title="Permanent link">&para;</a></h1>
-<p>C and C++ code reaches a box through three headers that come with the
+<p>C and C++ code reaches a box through the headers that come with the
 <code>sharedbox</code> wheel, in the folder that <a class="autorefs autorefs-internal" title="&lt;code class=&quot;doc-symbol doc-symbol-heading doc-symbol-function&quot;&gt;&lt;/code&gt;            &lt;span class=&quot;doc doc-object-name doc-function-name&quot;&gt;get_include&lt;/span&gt;" href="../api/library-authors/#sharedbox.get_include"><code>get_include</code></a>
 returns. This page says where each one is specified; to get started, follow
 <a href="../../how-to/accept-a-box-in-cpp/">How to accept a box in a C++ extension</a>
@@ -3512,13 +3543,18 @@ instead.</p>
 </tr>
 <tr>
 <td><a href="https://github.com/jacopoabramo/sharedbox/blob/main/include/sharedbox/sharedbox_c.h"><code>sharedbox/sharedbox_c.h</code></a></td>
-<td>the <code>sbx_*</code> C functions, including <code>sbx_field_desc</code> and the typed reads and writes, and the status codes</td>
+<td>the <code>sbx_*</code> C functions, including <code>sbx_field_desc</code>, the typed reads and writes and the set and dict calls, and the status codes</td>
 <td><a href="../segment-layout/#sharedbox_ch"><code>sharedbox_c.h</code></a></td>
 </tr>
 <tr>
 <td><a href="https://github.com/jacopoabramo/sharedbox/blob/main/include/sharedbox/python.hpp"><code>sharedbox/python.hpp</code></a>, which includes <code>Python.h</code> and <code>sharedbox.hpp</code></td>
 <td><code>sharedbox::python::take_box</code> and <code>take_stream</code>, which take a box or a stream from a Python object and check its schema hash; they use the Limited <abbr title="Application programming interface. The functions and classes a library offers to code that uses it.">API</abbr> of Python 3.11 and need the <abbr title="Global interpreter lock. The lock that lets only one thread of a CPython process run Python code at a time.">GIL</abbr>; they raise <code>TypeError</code> for an object that offers none or another schema hash, <code>ValueError</code> for a capsule the header cannot open, and pass on what the object's dunder raises</td>
 <td><a href="../../how-to/accept-a-box-in-cpp/#take-the-box-from-the-capsule">How to accept a box in a C++ extension</a></td>
+</tr>
+<tr>
+<td><a href="https://github.com/jacopoabramo/sharedbox/blob/main/include/sharedbox/codegen.h"><code>sharedbox/codegen.h</code></a>, C99, which in C++ includes <code>sharedbox.hpp</code></td>
+<td>what every header that <code>python -m sharedbox.codegen</code> writes includes: the member types <code>sbx_bool</code> (a <code>uint8_t</code> in C, <code>sharedbox::boolean</code> in C++), <code>sbx_float16</code>, <code>sbx_bfloat16</code> and <code>sbx_datetime64</code>, the constants <code>SBX_NAT</code>, <code>SBX_TIME_NAIVE</code>, <code>SBX_TIME_FOLD</code> and <code>SBX_TIMED_MARK</code>, the checks <code>sbx_bools_valid</code> and <code>sbx_utf8_valid</code>, and in C++ <code>sharedbox::update_record</code>, which the generated <code>update</code> calls, and <code>sharedbox::text_bytes</code>, which its set and dict functions call</td>
+<td><a href="../../how-to/generate-a-header-for-cpp/#member-types">How to generate a C and C++ header from your types</a></td>
 </tr>
 <tr>
 <td><code>sharedbox.hpp</code> and <code>sharedbox_c.h</code></td>

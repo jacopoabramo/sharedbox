@@ -1561,6 +1561,8 @@
       
         
       
+        
+      
     
     
     
@@ -1740,6 +1742,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#change-a-set-or-a-dict" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Change a set or a dict
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#what-the-c-interface-leaves-out" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -1816,6 +1829,35 @@
     
   
   How to open a box from a program
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+                
+              
+                
+                  
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../generate-a-header-for-cpp/" class="md-nav__link">
+        
+  
+  
+    <svg xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" class="lucide lucide-wrench" viewBox="0 0 24 24"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z"/></svg>
+  
+  <span class="md-ellipsis">
+    
+  
+  How to generate a C and C++ header from your types
 
     
   </span>
@@ -3458,6 +3500,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#change-a-set-or-a-dict" class="md-nav__link">
+    <span class="md-ellipsis">
+      <span class="md-typeset">
+        Change a set or a dict
+      </span>
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#what-the-c-interface-leaves-out" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
@@ -3567,6 +3620,8 @@
       
         
       
+        
+      
     
     
     
@@ -3653,6 +3708,52 @@ you're done:</p>
 </span><span id="__span-0-31"><a id="__codelineno-0-31" name="__codelineno-0-31" href="#__codelineno-0-31"></a><span class="w">    </span><span class="k">return</span><span class="w"> </span><span class="n">PyLong_FromLongLong</span><span class="p">(</span><span class="n">count</span><span class="p">);</span>
 </span><span id="__span-0-32"><a id="__codelineno-0-32" name="__codelineno-0-32" href="#__codelineno-0-32"></a><span class="p">}</span>
 </span></code></pre></div>
+<h2 id="change-a-set-or-a-dict">Change a set or a dict<a class="headerlink" href="#change-a-set-or-a-dict" title="Permanent link">&para;</a></h2>
+<p>A set or dict field needs more than an <code>sbx_write</code> of new bytes, because
+Python finds an element by comparing whole slots, so each element must be
+stored in one form: padding zero, <code>-0.0</code> as <code>0.0</code> and the fold bit of a naive
+time cleared. Six calls do that for a set or dict at the top level of a box:
+<code>sbx_set_add</code>, <code>sbx_set_contains</code> and <code>sbx_set_erase</code>, and <code>sbx_dict_put</code>,
+<code>sbx_dict_find</code> and <code>sbx_dict_erase</code>. They work on bytes you hold and never
+touch the box, so you read the field with <code>sbx_read</code>, call one on that copy
+and write the result back with <code>sbx_write</code>. Here a <code>BoundedSet[np.int8]</code> with
+<code>Capacity(4)</code> is field 2, and the code adds 3 to it:</p>
+<div class="language-c highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="kt">uint8_t</span><span class="w"> </span><span class="n">bytes</span><span class="p">[</span><span class="mi">8</span><span class="p">];</span>
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="kt">size_t</span><span class="w"> </span><span class="n">size</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="p">;</span>
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="kt">int8_t</span><span class="w"> </span><span class="n">element</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">3</span><span class="p">;</span>
+</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="kt">int</span><span class="w"> </span><span class="n">added</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="p">;</span>
+</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a><span class="kt">int</span><span class="w"> </span><span class="n">rc</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">sbx_read</span><span class="p">(</span><span class="o">&amp;</span><span class="n">own</span><span class="p">,</span><span class="w"> </span><span class="mi">2</span><span class="p">,</span><span class="w"> </span><span class="n">bytes</span><span class="p">,</span><span class="w"> </span><span class="k">sizeof</span><span class="w"> </span><span class="n">bytes</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">size</span><span class="p">,</span><span class="w"> </span><span class="nb">NULL</span><span class="p">);</span>
+</span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">rc</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="n">SBX_OK</span><span class="p">)</span>
+</span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a><span class="w">    </span><span class="n">rc</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">sbx_set_add</span><span class="p">(</span><span class="o">&amp;</span><span class="n">own</span><span class="p">,</span><span class="w"> </span><span class="mi">2</span><span class="p">,</span><span class="w"> </span><span class="n">bytes</span><span class="p">,</span><span class="w"> </span><span class="n">size</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">element</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">added</span><span class="p">);</span>
+</span><span id="__span-1-8"><a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">rc</span><span class="w"> </span><span class="o">==</span><span class="w"> </span><span class="n">SBX_OK</span><span class="p">)</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-1-9"><a id="__codelineno-1-9" name="__codelineno-1-9" href="#__codelineno-1-9"></a><span class="w">    </span><span class="kt">uint32_t</span><span class="w"> </span><span class="n">length</span><span class="p">;</span>
+</span><span id="__span-1-10"><a id="__codelineno-1-10" name="__codelineno-1-10" href="#__codelineno-1-10"></a><span class="w">    </span><span class="n">memcpy</span><span class="p">(</span><span class="o">&amp;</span><span class="n">length</span><span class="p">,</span><span class="w"> </span><span class="n">bytes</span><span class="p">,</span><span class="w"> </span><span class="k">sizeof</span><span class="w"> </span><span class="n">length</span><span class="p">);</span>
+</span><span id="__span-1-11"><a id="__codelineno-1-11" name="__codelineno-1-11" href="#__codelineno-1-11"></a><span class="w">    </span><span class="n">sbx_value</span><span class="w"> </span><span class="n">value</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">{</span><span class="mi">2</span><span class="p">,</span><span class="w"> </span><span class="n">bytes</span><span class="p">,</span><span class="w"> </span><span class="mi">4</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="n">length</span><span class="p">};</span>
+</span><span id="__span-1-12"><a id="__codelineno-1-12" name="__codelineno-1-12" href="#__codelineno-1-12"></a><span class="w">    </span><span class="n">rc</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">sbx_write</span><span class="p">(</span><span class="o">&amp;</span><span class="n">own</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">value</span><span class="p">,</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="mf">1.0</span><span class="p">);</span>
+</span><span id="__span-1-13"><a id="__codelineno-1-13" name="__codelineno-1-13" href="#__codelineno-1-13"></a><span class="p">}</span>
+</span></code></pre></div>
+<p><code>sbx_read</code> gives the length and every slot, so <code>bytes</code> holds the whole
+capacity, 4 bytes of length and 4 of slots. <code>sbx_write</code> takes only the length
+and the slots in use, which is why <code>value</code> is <code>4 + length</code> bytes long. <code>added</code>
+is 1 when the call stored the element and 0 when an equal one was there.</p>
+<p><code>sbx_set_contains</code> and <code>sbx_dict_find</code> set <code>*found</code> instead, and
+<code>sbx_dict_find</code> also gives the index of the key's slot when you pass a
+pointer for it. <code>sbx_set_erase</code> and <code>sbx_dict_erase</code> set <code>*erased</code>, and
+<code>sbx_dict_put</code> takes a key and a value and replaces the value of an equal
+key. A call returns <code>SBX_E_RANGE</code> for a field of another kind, a size that is
+not the field's, a null pointer, a new element or key when the set or dict is
+full, and an element, key or value that Python refuses, such as a NaN or an
+aware time. The calls that only look or remove report that element as not
+found. <code>SBX_E_CORRUPT</code> means the length is above the capacity.</p>
+<div class="admonition warning">
+<p class="admonition-title">Another process can write between your read and your write</p>
+<p><code>sbx_write</code> replaces the bytes you give it, so a change another process
+makes between your <code>sbx_read</code> and your <code>sbx_write</code> is lost, and the C
+interface has no call that holds the write lock across both. If other
+processes write the field, change it from C++ with the generated <code>update</code>
+function, as <a href="../generate-a-header-for-cpp/">How to generate a C and C++ header from your
+types</a> shows.</p>
+</div>
 <h2 id="what-the-c-interface-leaves-out">What the C interface leaves out<a class="headerlink" href="#what-the-c-interface-leaves-out" title="Permanent link">&para;</a></h2>
 <p><code>sharedbox_c.h</code> covers reading and writing, and little else. It opens or
 imports a box (<code>sbx_open</code>, <code>sbx_import</code>), checks its schema hash
@@ -3663,8 +3764,10 @@ code and description, a typed <code>sbx_read_*</code> and <code>sbx_write_*</cod
 dates, times, datetimes, timedeltas, UUIDs, complex numbers, 16-bit and
 32-bit floats, flags and the position of an enum member or literal value,
 and <code>sbx_read_present</code>, which tells you whether an optional field holds a
-value. The fixed-width integers, <code>complex64</code> and <code>datetime64</code> fields hold
-plain C types, so <code>sbx_read</code> and <code>sbx_write</code> copy them as they are.</p>
+value. A set or dict field also has the <code>sbx_set_*</code> and <code>sbx_dict_*</code> calls
+of the section above. The fixed-width integers, <code>complex64</code> and <code>datetime64</code>
+fields hold plain C types, so <code>sbx_read</code> and <code>sbx_write</code> copy them as they
+are.</p>
 <p>Waiting for changes, creating a box, <code>force_unlock</code> and <code>unlink</code> are only
 in the C++ <abbr title="Application programming interface. The functions and classes a library offers to code that uses it.">API</abbr>, and <code>sharedbox_c.h</code> may be removed in a future major
 version, so prefer <code>sharedbox.hpp</code> when you can use C++.</p>
