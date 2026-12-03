@@ -137,6 +137,36 @@ SBX_API int sbx_write_flag(sbx_handle *h, uint16_t field, uint64_t bits, double 
 /* Whether an optional field holds a value: *present is 1 if so, 0 for None. */
 SBX_API int sbx_read_present(const sbx_handle *h, uint16_t field, int *present);
 
+/* The set and dict helpers of bounded.hpp, for a top-level set or dict field. bytes and size are the field's
+ * whole bytes in the caller's own copy, such as sbx_read gives: the length, then every slot. A call changes or
+ * searches that copy, never the box, so a change is stored by sbx_write of the length and the slots in use.
+ * element, key and value point to as many bytes as the field's element, key or value takes. A change stores the
+ * element or key as Python does, with its padding zero, -0.0 as 0.0 and the fold bit of a naive time 0, so Python
+ * reads the result as the same set or dict and finds each element. SBX_E_RANGE for a field of another kind, a
+ * size other than the field's, a NULL pointer, an element, key or value Python refuses, such as a NaN, an aware
+ * time or a str over its capacity, or a new element or key when the set or dict is full; SBX_E_CORRUPT for a
+ * length above the capacity; SBX_E_OS when a copy of the element or key cannot be allocated. */
+
+/* *added is 1 if the call stored element, 0 if an equal element was already stored. */
+SBX_API int sbx_set_add(const sbx_handle *h, uint16_t field, void *bytes, size_t size, const void *element,
+                        int *added);
+/* *found is 1 if an element equal to element is stored, 0 if not or if Python refuses element. */
+SBX_API int sbx_set_contains(const sbx_handle *h, uint16_t field, const void *bytes, size_t size,
+                             const void *element, int *found);
+/* Removes the equal element and moves the later ones down; *erased is 1 if one was stored, 0 if not. */
+SBX_API int sbx_set_erase(const sbx_handle *h, uint16_t field, void *bytes, size_t size, const void *element,
+                          int *erased);
+/* Stores value under key, replacing the value of an equal key; a new key goes after the others. */
+SBX_API int sbx_dict_put(const sbx_handle *h, uint16_t field, void *bytes, size_t size, const void *key,
+                         const void *value);
+/* *found is 1 if a key equal to key is stored, and then *slot, if it is not NULL, is the index of its slot, the
+ * first being 0; *found is 0 if not or if Python refuses key. */
+SBX_API int sbx_dict_find(const sbx_handle *h, uint16_t field, const void *bytes, size_t size, const void *key,
+                          size_t *slot, int *found);
+/* Removes the equal key and its value and moves the later slots down; *erased is 1 if one was stored, 0 if not. */
+SBX_API int sbx_dict_erase(const sbx_handle *h, uint16_t field, void *bytes, size_t size, const void *key,
+                           int *erased);
+
 /* The newest version of the box's metadata; 0 when it has none or h was not made by sbx_open or
  * sbx_import. */
 SBX_API uint64_t sbx_metadata_head(const sbx_handle *h);

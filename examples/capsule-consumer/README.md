@@ -42,21 +42,31 @@ from the stream's item type, with the one the caller passes. The handles
 do not depend on the Python objects, so the thread keeps working with them
 without the GIL and without calling into Python.
 
-The extension never writes a schema hash into its source. The package's
-`__init__.py` computes them from its own classes with
-`sharedbox.get_schema_hash` and passes them to the extension at import, so
-when `Settings` or `Sample` changes, the hash the extension expects changes
-with it.
+The extension does not write the schema hashes, field positions or struct
+layouts by hand. `CMakeLists.txt` calls `sharedbox_generate_header`, which
+runs `python -m sharedbox.codegen` on `Settings` and `Sample` at build time
+and writes `capsule_consumer_types.h`: a struct for each type, the schema
+hashes `SETTINGS_SCHEMA_HASH` and `SAMPLE_SCHEMA_HASH`, and C++ functions
+`check` and `read`. When `Settings` or `Sample` changes, the next build
+generates the header again, and the extension expects the new layout.
 
-The hash proves that a box is a `Settings`, but not that the C++ code reads
-it as `Settings` declares it. The constructor therefore also checks the
-kind code the box stores for each field, `sharedbox::kind_float` for field
-0, `rate_hz`, and `sharedbox::kind_int` for field 1, `count`, and that a
-stream item is a 16-byte record of an `int64` index at offset 0 and a
-`double` value at offset 8, the members `Sample` declares. A change to `Settings` or `Sample` needs the
-same change in `_producer.cpp`: the `Item` struct for a field of `Sample`,
-and the list of expected fields and the reads in the thread for a field of
-`Settings`. Until it is made, these checks refuse the classes.
+The hash proves that a box is a `Settings`, but not that another program
+laid it out the way this header has it. The constructor therefore also calls
+`types::check<types::settings>` on the box and `types::check<types::sample>`
+on the stream, which compare each field's kind, offset, size and alignment,
+and raises `TypeError` when one differs. The thread reads the whole
+`Settings` record with `types::read<types::settings>` and sends a
+`types::sample` struct as the item. A
+change to a field of `Settings` or `Sample` needs no change in
+`_producer.cpp` unless the thread uses that field.
+
+The generator imports `capsule_consumer._types` while the extension is
+still being built, and Python runs the package's `__init__.py` first. The
+types therefore live in `_types.py`, which imports only `sharedbox`, and
+`__init__.py` imports `_producer` the first time something asks for
+`Producer`. [How to generate a C and C++ header from your
+types](https://jacopoabramo.github.io/sharedbox/how-to/generate-a-header-for-cpp/)
+describes the generator.
 
 `Producer` guards its thread with a mutex, so two Python threads that call
 `start()` and `stop()` at once on a free-threaded build cannot both start a

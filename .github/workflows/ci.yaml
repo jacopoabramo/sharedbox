@@ -92,7 +92,7 @@ jobs:
           SHAREDBOX_REQUIRE_C_CONSUMER: "1"
         run: |
           uv sync --dev
-          uv run --no-sync pytest tests/test_capsule.py -q
+          uv run --no-sync pytest tests/test_capsule.py tests/test_codegen*.py -q
 
       - name: Create a box larger than a 16 MiB /dev/shm
         if: runner.os == 'Linux' && matrix.build == 'Release'

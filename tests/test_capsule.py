@@ -21,6 +21,8 @@ import pytest
 import sharedbox
 from sharedbox import (
     Attr,
+    BoundedDict,
+    BoundedSet,
     BoxClosedError,
     Capacity,
     DType,
@@ -47,6 +49,7 @@ if TYPE_CHECKING:
 CONSUMER = Path(__file__).parent / "cpp" / "consumer"
 # PyCapsule_SetName keeps the pointer, so the name must outlive the capsule.
 USED_NAME = b"used_sharedbox_box"
+SBX_E_RANGE = -9
 
 
 class Frame(SharedBox):
@@ -184,6 +187,32 @@ def consumer(consumer_build: Path) -> ctypes.CDLL:
         ctypes.POINTER(ctypes.c_int64),
         ctypes.c_uint32,
         ctypes.c_double,
+    ]
+    library.consumer_set_add_twice.restype = ctypes.c_int
+    library.consumer_set_add_twice.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint16,
+        ctypes.c_int8,
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.POINTER(ctypes.c_int),
+    ]
+    library.consumer_set_erase.restype = ctypes.c_int
+    library.consumer_set_erase.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint16,
+        ctypes.c_int8,
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.POINTER(ctypes.c_int),
+    ]
+    library.consumer_dict_ops.restype = ctypes.c_int
+    library.consumer_dict_ops.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint16,
+        ctypes.c_int16,
+        ctypes.POINTER(ctypes.c_size_t),
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.POINTER(ctypes.c_int),
     ]
     library.consumer_release_stream.restype = None
     library.consumer_release_stream.argtypes = [ctypes.c_void_p]
@@ -522,6 +551,91 @@ def test_a_c_library_reads_a_datetime_and_an_enum(
         assert position.value == 1
         consumer.consumer_release(taken)
     Shot.unlink(unique_name)
+
+
+class Drawer(SharedBox):
+    count: int
+    ids: Annotated[BoundedSet[np.int8], Capacity(4)]
+    marks: Annotated[BoundedDict[np.int16, bool], Capacity(2)]
+
+
+def test_a_c_library_adds_an_element_to_a_set_once(
+    unique_name: str, consumer: ctypes.CDLL
+) -> None:
+    """Add one element to a set from C twice through sbx_set_add, and refuse a field that is not a set."""
+    layout = Drawer.__layout__
+    first, second = ctypes.c_int(), ctypes.c_int()
+    with Drawer.create(unique_name, 0, frozenset({np.int8(1)}), {}) as box:
+        capsule = box.__sharedbox_box__()
+        taken = consumer.consumer_take(
+            get_pointer(capsule, b"sharedbox_box"), layout.schema_hash
+        )
+        assert taken
+        assert set_name(capsule, USED_NAME) == 0
+        ids = layout.by_name["ids"].index
+        assert (
+            consumer.consumer_set_add_twice(
+                taken, ids, 7, ctypes.byref(first), ctypes.byref(second)
+            )
+            == 0
+        )
+        assert (first.value, second.value) == (1, 0)
+        assert box.ids == frozenset({np.int8(1), np.int8(7)})
+        assert 7 in box.ids
+        not_a_set = layout.by_name["count"].index
+        assert (
+            consumer.consumer_set_add_twice(
+                taken, not_a_set, 7, ctypes.byref(first), ctypes.byref(second)
+            )
+            == SBX_E_RANGE
+        )
+        consumer.consumer_release(taken)
+    Drawer.unlink(unique_name)
+
+
+def test_a_c_library_finds_and_erases_in_a_set_and_a_dict(
+    unique_name: str, consumer: ctypes.CDLL
+) -> None:
+    """Search and erase in a set and a dict from C through the other sbx_set_* and sbx_dict_* calls."""
+    layout = Drawer.__layout__
+    before, erased, after = ctypes.c_int(), ctypes.c_int(), ctypes.c_int()
+    slot = ctypes.c_size_t()
+    ids = frozenset({np.int8(1), np.int8(7)})
+    with Drawer.create(unique_name, 0, ids, {}) as box:
+        capsule = box.__sharedbox_box__()
+        taken = consumer.consumer_take(
+            get_pointer(capsule, b"sharedbox_box"), layout.schema_hash
+        )
+        assert taken
+        assert set_name(capsule, USED_NAME) == 0
+        assert (
+            consumer.consumer_set_erase(
+                taken,
+                layout.by_name["ids"].index,
+                7,
+                ctypes.byref(before),
+                ctypes.byref(erased),
+                ctypes.byref(after),
+            )
+            == 0
+        )
+        assert (before.value, erased.value, after.value) == (1, 1, 0)
+        assert box.ids == frozenset({np.int8(1)})
+        assert (
+            consumer.consumer_dict_ops(
+                taken,
+                layout.by_name["marks"].index,
+                300,
+                ctypes.byref(slot),
+                ctypes.byref(erased),
+                ctypes.byref(after),
+            )
+            == 0
+        )
+        assert (slot.value, erased.value, after.value) == (1, 1, 0)
+        assert dict(box.marks) == {301: True}
+        consumer.consumer_release(taken)
+    Drawer.unlink(unique_name)
 
 
 class Offered:

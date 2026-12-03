@@ -21,3 +21,39 @@ if(NOT TARGET sharedbox::headers)
 endif()
 unset(_sharedbox_include)
 include("${CMAKE_CURRENT_LIST_DIR}/sharedbox-require-cxx.cmake")
+
+# sharedbox_generate_header(<target> HEADER <name> TYPES <module:attr>... [PYTHONPATH <dir>...])
+# Runs python -m sharedbox.codegen at build time into ${CMAKE_CURRENT_BINARY_DIR}/sharedbox_generated/,
+# adds that folder to <target>'s include path and builds the header before <target>. The depfile
+# names the types' modules, so editing one generates the header again.
+function(sharedbox_generate_header target)
+    cmake_parse_arguments(PARSE_ARGV 1 arg "" "HEADER" "TYPES;PYTHONPATH")
+    if(NOT Python_EXECUTABLE)
+        message(FATAL_ERROR "sharedbox_generate_header needs Python_EXECUTABLE: call "
+            "find_package(Python COMPONENTS Interpreter) first")
+    endif()
+    if(NOT arg_HEADER OR NOT arg_TYPES)
+        message(FATAL_ERROR "sharedbox_generate_header needs HEADER and TYPES")
+    endif()
+    set(dir "${CMAKE_CURRENT_BINARY_DIR}/sharedbox_generated")
+    set(header "${dir}/${arg_HEADER}")
+    set(env "")
+    if(arg_PYTHONPATH)
+        cmake_path(CONVERT "${arg_PYTHONPATH}" TO_NATIVE_PATH_LIST pythonpath)
+        string(REPLACE ";" "$<SEMICOLON>" pythonpath "${pythonpath}")
+        set(env "${CMAKE_COMMAND}" -E env "PYTHONPATH=${pythonpath}")
+    endif()
+    add_custom_command(
+        OUTPUT "${header}"
+        COMMAND ${env} "${Python_EXECUTABLE}" -m sharedbox.codegen ${arg_TYPES}
+            -o "${header}" --depfile "${header}.d"
+        DEPFILE "${header}.d"
+        COMMENT "Generating ${arg_HEADER}"
+        VERBATIM)
+    string(MAKE_C_IDENTIFIER "${target}_${arg_HEADER}" generate)
+    add_custom_target(${generate} DEPENDS "${header}")
+    add_dependencies(${target} ${generate})
+    # The header includes sharedbox/codegen.h, which a C target that does not link sharedbox::headers lacks.
+    target_include_directories(${target} PRIVATE "${dir}"
+        $<TARGET_PROPERTY:sharedbox::headers,INTERFACE_INCLUDE_DIRECTORIES>)
+endfunction()

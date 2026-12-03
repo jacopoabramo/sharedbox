@@ -49,6 +49,7 @@ nav = [
             "how-to/accept-a-box-in-c.md",
             "how-to/accept-a-stream-in-cpp.md",
             "how-to/open-a-box-from-a-program.md",
+            "how-to/generate-a-header-for-cpp.md",
         ]},
         { "Measure" = [
             "how-to/run-benchmarks.md",

@@ -16,9 +16,6 @@
 
 namespace sharedbox {
 
-/// The guard of a key check that applies whatever the other bytes hold.
-inline constexpr std::uint32_t no_guard = static_cast<std::uint32_t>(-1);
-
 /// The most keys a lookup scans; above it, the lookup probes the index.
 inline constexpr std::uint32_t scan_limit = 8;
 /// How many lookups a value scans before checking its keys and building the index: a scan costs well under
@@ -26,25 +23,6 @@ inline constexpr std::uint32_t scan_limit = 8;
 inline constexpr std::uint32_t scans_before_index = 64;
 /// No slot; a capacity is at most 2**20, so no slot index reaches it.
 inline constexpr std::uint32_t no_slot = 0xffffffff;
-
-/// A member of a key whose stored bytes need checking: a float, complex, datetime, time or datetime64 at
-/// offset. A check inside an optional runs only when the byte at guard, its presence byte, is 1.
-struct KeyCheck {
-    std::uint32_t offset;
-    std::uint8_t kind;
-    std::uint32_t guard = no_guard;
-};
-
-/// How the bytes of a key are checked and compared.
-struct KeyPlan {
-    /// The bytes that count when keys are compared: 0xff except each datetime and time fold bit. Empty when
-    /// no bit is masked, so keys compare whole.
-    std::vector<std::byte> mask;
-    /// Empty for a key of int, str or enum, whose stored bytes are compared as they are.
-    std::vector<KeyCheck> checks;
-    /// The size of a key, at the start of its slot.
-    std::uint32_t size = 0;
-};
 
 /// A hash table of slot positions over the keys of a value, built when first needed. An entry holds the slot
 /// in its low 32 bits and the high 32 bits of its key's hash above, or all ones when empty; a probe starts at
@@ -54,9 +32,6 @@ struct KeyIndex {
     std::uint32_t mask = 0;
     bool built = false;
 };
-
-/// The plan of keys of type key, from the members tree gives it, records and optionals included.
-KeyPlan plan_of(const detail::type_table &tree, const detail::type_ref &key);
 
 /// The slots of a value whose elements are keys: a set's elements, or a dict's keys with their values. Keys
 /// compare by their stored bytes, masked by the plan; a lookup scans at scan_limit keys or fewer, and above
@@ -123,7 +98,7 @@ protected:
     bool checked_ = false;
     /// How many lookups have scanned the keys while they were not yet checked.
     std::uint32_t scans_ = 0;
-    const KeyPlan *plan_ = nullptr;
+    const detail::key_plan *plan_ = nullptr;
     std::uint32_t key_size_ = 0;
     /// Where a dict's value starts in a slot; 0 for a set, whose slots hold only a key.
     std::uint32_t value_offset_ = 0;
@@ -132,12 +107,8 @@ protected:
     std::uint32_t scan(const std::byte *key, std::uint32_t end) const;
 
 private:
-    /// The end of the message saying why key, at the start of a slot, is refused, or nullptr when it is not;
-    /// stores a -0.0 in it as 0.0.
-    const char *canonical(std::byte *key) const;
     /// The hash of key, masked through scratch, key_size_ bytes, when the plan has checks.
     std::uint64_t hash_of(const std::byte *key, std::byte *scratch) const;
-    bool same(const std::byte *a, const std::byte *b) const;
     /// Builds the index over every slot, at a power of two of entries at least twice the count.
     void build();
     /// Replaces the index with an empty one of a power of two of entries at least twice keys.

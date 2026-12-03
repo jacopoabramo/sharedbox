@@ -2925,6 +2925,12 @@ enum class segment_state { missing, running, creator_exited };
 }
 
 class stream;
+class type_view;
+
+namespace detail {
+// The type_view of ref in table, for code that parses a description table of its own.
+inline type_view view_of(const type_table &table, const type_ref &ref) noexcept;
+} // namespace detail
 
 // The type of a field or of a member inside one, read from a handle's checked copy of the description
 // table. Valid while that handle lives.
@@ -3000,6 +3006,7 @@ public:
 private:
     friend class handle;
     friend class stream;
+    friend type_view detail::view_of(const detail::type_table &table, const detail::type_ref &ref) noexcept;
     type_view(const detail::type_table *table, detail::type_ref ref) noexcept : table_(table), ref_(ref) {}
     const detail::type_node &node() const noexcept { return table_->node(ref_.node); }
     bool is_attr() const noexcept { return described() && ref_.kind == kind_attr; }
@@ -3015,6 +3022,8 @@ private:
     const detail::type_table *table_ = nullptr;
     detail::type_ref ref_{};
 };
+
+inline type_view detail::view_of(const type_table &table, const type_ref &ref) noexcept { return {&table, ref}; }
 
 inline constexpr std::int32_t max_date_ordinal = 3652059;
 // date(1970, 1, 1).toordinal(): the day sys_days counts from.

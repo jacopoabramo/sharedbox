@@ -260,7 +260,12 @@ A field of a kind the reader does not know is opened as opaque bytes: a
 kind below 64 is sized by its entry, one from 64 by its description's
 head. A member entry inside a description records no size, so a reader
 refuses, with `status::unsupported`, a description that holds a kind it
-does not know. Every described size is a multiple of its alignment.
+does not know. A described size is a multiple of its alignment, except an
+array's and a `max_array`'s: their size is their data, after the 64-byte
+shape line for a `max_array`, and their alignment 64. A `str`, `bytes` or
+`decimal` takes 4 bytes plus its capacity at alignment 4, so its size need
+not be a multiple of 4 either. A field or member that follows one of these
+starts at the next multiple of its own alignment, which may leave no gap.
 
 ### Encodings
 
@@ -378,9 +383,9 @@ array's code is one of 0, 1, 2, 4, 5, 6, its bits a multiple of 8 and every
 dimension at least 1. A failure refuses the segment. A reference may only
 be a field, and an array only a field, a record or tuple member, or the
 member of an optional or a `timed`. A `max_array` may only be a box field
-or a stream's item, or the member of a record, tuple or `timed` reached
-from one through records, tuples and `timed` values alone; a `max_array`
-under any other kind is refused. A `timed` may go wherever a record may.
+or a stream's item, the value or an argument of an `attr` field, or the
+member of a record, tuple or `timed` reached from one of these through
+records, tuples and `timed` values alone; a `max_array` under any other kind is refused. A `timed` may go wherever a record may.
 An `attr` may only be a box field, never a stream's item or a member, and
 its `T` and arguments may not be or hold a `timed`, an `attr` or a
 reference. A reader recomputes every offset and the size from the encoding
@@ -408,8 +413,8 @@ their count), lengths (at most the capacity), date ordinals (1 to
 and timedeltas (within Python's range), and treat a failure as a corrupt
 value.
 
-Only a `bool` inside a described kind has to be 0 or 1. A `bool` field
-(kind 0) whose byte is not 0 reads as `True`.
+A `bool` is 0 or 1 wherever it is stored, as a field (kind 0) or inside a
+described kind; any other byte is a corrupt value.
 
 ### Writing a max_array box field
 
@@ -505,6 +510,13 @@ under an absent optional and in padding are zero. A reader that finds an
 element or key by comparing slot bytes, as `BoundedSet` and `BoundedDict`
 do, relies on this and does not clear them, so an element or key another
 writer stores with nonzero bytes there is not found.
+
+The slots of a set or dict hold its elements or items in no specified
+order. Python writes a dict in insertion order and a set in whatever
+order it holds its elements, and a reader keeps the order it finds. A
+reader that finds the same set element or dict key in two slots keeps the
+first slot, and for a dict the later slot's value replaces the first
+one's.
 
 ## Schema identity
 
@@ -1635,6 +1647,21 @@ The header also declares these names:
   (the length, or the shape line) into one buffer and the bytes in use after
   it into another; `read_large`, `read_record_large` and `write_large`, which
   copy a large value, running the wait hooks once around the copy.
+- `set_add`, `set_contains`, `set_erase`, `dict_put`, `dict_find` and
+  `dict_erase` (in `bounded.hpp`), which change or search the bytes of a set
+  or dict field in the caller's copy of a record or item: the field's `u32`
+  length, then its slots. Each takes those bytes, the field's `type_view`
+  and the element, or the key and the value. A change stores the element or
+  key with its padding and unused bytes zero, `-0.0` as `0.0` and the fold
+  bit of a naive time or datetime 0, so the Python side finds it. `set_add`,
+  `set_contains`, `set_erase` and `dict_erase` return a `bool`, `dict_find`
+  the slot of the key or an empty optional, and `dict_put` nothing.
+  `status::range` is a type of another kind, a field, element, key or value
+  of another size, a new element or key in a full set or dict, or one Python
+  refuses (a NaN, a NaT, an aware time, a presence byte of 2 or a `str` over
+  its capacity); a search or removal reports such an element as not found.
+  `status::corrupt` is a length above the capacity and `status::os` a copy of
+  the element or key that cannot be allocated.
 - A `types` parameter on `handle::create` and `handle::create_unpublished`:
   the description table, empty by default.
 - A `metadata` parameter on `handle::create` and
@@ -2044,8 +2071,8 @@ int      sbx_add_metadata(sbx_handle *h, const void *doc, size_t len, double loc
 ```
 
 - It holds `sbx_handle`, `sbx_value`, the status codes, the nine functions
-  above and the typed functions below. Creating, waiting, `interrupt`,
-  `force_unlock` and `unlink` are in the C++ API only.
+  above, the typed functions and the set and dict functions below. Creating,
+  waiting, `interrupt`, `force_unlock` and `unlink` are in the C++ API only.
 - The status codes are `SBX_E_EXISTS` (-1) to `SBX_E_OS` (-10), then
   `SBX_E_KIND` (-11) and `SBX_E_FOREIGN` (-12), the values of
   `status::kind_mismatch` and `status::foreign`, and `SBX_E_BUSY` (-13),
@@ -2064,6 +2091,17 @@ int      sbx_add_metadata(sbx_handle *h, const void *doc, size_t len, double loc
   presence (`present`, read only). A read gives `SBX_E_RANGE` for a field
   of another kind and `SBX_E_CORRUPT` for a stored value no Python value
   has; a write gives `SBX_E_RANGE` for a value out of range.
+- `sbx_set_add`, `sbx_set_contains`, `sbx_set_erase`, `sbx_dict_put`,
+  `sbx_dict_find` and `sbx_dict_erase` call the functions of the same name
+  in `sharedbox.hpp` on the bytes of a top-level set or dict field in the
+  caller's own copy, such as `sbx_read` gives, and never touch the box. They
+  return `SBX_OK` or the code of the C++ function's status, and
+  `SBX_E_RANGE` also for a handle not made by `sbx_open` or `sbx_import`, a
+  field index out of range, a field of another kind and a null pointer. The
+  answer of a call goes to `*added`, `*found` or `*erased` as 1 or 0;
+  `sbx_dict_find` also writes the slot of a key it finds to `*slot`, unless
+  `slot` is NULL, and `sbx_dict_put` gives no answer. The caller stores a
+  change with `sbx_write` of the length and the slots in use.
 - `sbx_read_float16` and `sbx_read_float32` give a `float`;
   `sbx_write_float16` and `sbx_write_float32` take a `double`, round it to
   the field's width, and give `SBX_E_RANGE` for a finite value past it. NaN

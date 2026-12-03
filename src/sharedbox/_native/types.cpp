@@ -430,7 +430,7 @@ void Types::prepare(std::uint32_t node, std::uint8_t kind, nb::object info) {
             throw nb::python_error();
         n.stored = stored == 1;
         if (n.stored && kind != kind_list)
-            n.key = plan_of(tree_, tree_.member(tree_.node(node).members).type);
+            n.key = detail::plan_of(detail::view_of(tree_, tree_.member(tree_.node(node).members).type));
         break;
     }
     case kind_array:

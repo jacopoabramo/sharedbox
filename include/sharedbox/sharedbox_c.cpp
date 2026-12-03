@@ -71,6 +71,24 @@ template <class T, class Set> int decoded(sharedbox::result<T> &&got, Set set) {
     return SBX_OK;
 }
 
+// The type of the field and the bytes of the element or key at item, when the field is of the given kind of
+// collection and the pointers are not null.
+struct bounded_args {
+    sharedbox::type_view type;
+    bytes_in item;
+};
+
+std::optional<bounded_args> bounded_args_of(const sbx_handle *h, uint16_t field, std::uint8_t kind,
+                                            const void *bytes, const void *item) {
+    const sharedbox::handle *owner = owned(h);
+    if (owner == nullptr || field >= owner->field_count() || bytes == nullptr || item == nullptr)
+        return std::nullopt;
+    const sharedbox::type_view type = owner->field_type(field);
+    if (type.kind() != kind)
+        return std::nullopt;
+    return bounded_args{type, bytes_in(static_cast<const std::byte *>(item), type.member(0).size())};
+}
+
 int fill(sharedbox::result<sharedbox::handle> &&opened, sbx_handle *out) {
     if (!opened)
         return static_cast<int>(opened.error().code);
@@ -319,6 +337,65 @@ int sbx_read_present(const sbx_handle *h, uint16_t field, int *present) {
     return read_as(h, field, is(sharedbox::kind_optional), [&](sharedbox::type_view, bytes_in b) {
         return decoded(sharedbox::decode_present(b), [&](const auto &got) { *present = got ? 1 : 0; });
     });
+}
+
+int sbx_set_add(const sbx_handle *h, uint16_t field, void *bytes, size_t size, const void *element, int *added) {
+    const auto at = bounded_args_of(h, field, sharedbox::kind_set, bytes, element);
+    if (!at || added == nullptr)
+        return SBX_E_RANGE;
+    return decoded(sharedbox::set_add(bytes_out(static_cast<std::byte *>(bytes), size), at->type, at->item),
+                   [&](bool got) { *added = got ? 1 : 0; });
+}
+
+int sbx_set_contains(const sbx_handle *h, uint16_t field, const void *bytes, size_t size, const void *element,
+                     int *found) {
+    const auto at = bounded_args_of(h, field, sharedbox::kind_set, bytes, element);
+    if (!at || found == nullptr)
+        return SBX_E_RANGE;
+    return decoded(
+        sharedbox::set_contains(bytes_in(static_cast<const std::byte *>(bytes), size), at->type, at->item),
+        [&](bool got) { *found = got ? 1 : 0; });
+}
+
+int sbx_set_erase(const sbx_handle *h, uint16_t field, void *bytes, size_t size, const void *element,
+                  int *erased) {
+    const auto at = bounded_args_of(h, field, sharedbox::kind_set, bytes, element);
+    if (!at || erased == nullptr)
+        return SBX_E_RANGE;
+    return decoded(sharedbox::set_erase(bytes_out(static_cast<std::byte *>(bytes), size), at->type, at->item),
+                   [&](bool got) { *erased = got ? 1 : 0; });
+}
+
+int sbx_dict_put(const sbx_handle *h, uint16_t field, void *bytes, size_t size, const void *key,
+                 const void *value) {
+    const auto at = bounded_args_of(h, field, sharedbox::kind_dict, bytes, key);
+    if (!at || value == nullptr)
+        return SBX_E_RANGE;
+    const bytes_in stored(static_cast<const std::byte *>(value), at->type.member(1).size());
+    const auto put =
+        sharedbox::dict_put(bytes_out(static_cast<std::byte *>(bytes), size), at->type, at->item, stored);
+    return put ? SBX_OK : static_cast<int>(put.error().code);
+}
+
+int sbx_dict_find(const sbx_handle *h, uint16_t field, const void *bytes, size_t size, const void *key,
+                  size_t *slot, int *found) {
+    const auto at = bounded_args_of(h, field, sharedbox::kind_dict, bytes, key);
+    if (!at || found == nullptr)
+        return SBX_E_RANGE;
+    return decoded(sharedbox::dict_find(bytes_in(static_cast<const std::byte *>(bytes), size), at->type, at->item),
+                   [&](const std::optional<std::size_t> &got) {
+                       *found = got ? 1 : 0;
+                       if (got && slot != nullptr)
+                           *slot = *got;
+                   });
+}
+
+int sbx_dict_erase(const sbx_handle *h, uint16_t field, void *bytes, size_t size, const void *key, int *erased) {
+    const auto at = bounded_args_of(h, field, sharedbox::kind_dict, bytes, key);
+    if (!at || erased == nullptr)
+        return SBX_E_RANGE;
+    return decoded(sharedbox::dict_erase(bytes_out(static_cast<std::byte *>(bytes), size), at->type, at->item),
+                   [&](bool got) { *erased = got ? 1 : 0; });
 }
 
 uint64_t sbx_metadata_head(const sbx_handle *h) {
