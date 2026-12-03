@@ -48,6 +48,11 @@ The hash covers only the structure of the item type, so every stream of
 [Schema identity](../reference/segment-layout.md#schema-identity) gives the
 text it is computed from for every item type.
 
+The build can also write the hash and a struct for the item type, so that
+they follow every edit to the type: [How to generate a C and C++ header from
+your types](generate-a-header-for-cpp.md) shows how, and how `check` compares
+a stream's item layout with the struct.
+
 ## Declare the parameter
 
 So that type checkers know your function takes a stream, annotate the

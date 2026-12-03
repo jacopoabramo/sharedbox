@@ -7,14 +7,13 @@ from collections.abc import Generator
 from typing import Any
 
 import pytest
-from capsule_consumer import Producer, Sample, Settings, _producer
+from capsule_consumer import Producer, Sample, Settings
 
 from sharedbox import (
     EndOfStream,
     SharedBox,
     SharedReceiveStream,
     SharedStream,
-    get_schema_hash,
 )
 
 
@@ -109,18 +108,14 @@ class Swapped:
     index: int
 
 
-def test_an_item_type_the_thread_does_not_write_is_refused(name: str) -> None:
-    """Refuse a 16-byte item whose members differ from Item, even when the hash agrees."""
-    _producer.set_schemas(get_schema_hash(Settings), get_schema_hash(Swapped))
-    try:
-        with (
-            Settings.create(name) as settings,
-            SharedStream.create(Swapped, name + "-items", capacity=4) as stream,
-            pytest.raises(TypeError, match="member 0"),
-        ):
-            Producer(settings, stream)
-    finally:
-        _producer.set_schemas(get_schema_hash(Settings), get_schema_hash(Sample))
+def test_an_item_type_other_than_sample_is_refused(name: str) -> None:
+    """Refuse a 16-byte item whose members are in another order, since its schema hash differs."""
+    with (
+        Settings.create(name) as settings,
+        SharedStream.create(Swapped, name + "-items", capacity=4) as stream,
+        pytest.raises(TypeError, match="expected schema"),
+    ):
+        Producer(settings, stream)
 
 
 def test_a_second_producer_on_one_stream_is_refused(name: str) -> None:

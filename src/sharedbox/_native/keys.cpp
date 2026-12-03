@@ -4,7 +4,6 @@
 #include <bit>
 #include <cstring>
 #include <functional>
-#include <limits>
 #include <string_view>
 
 #include "types.hpp"
@@ -18,71 +17,7 @@ constexpr std::uint64_t tag_bits = 0xffffffff00000000;
 
 std::uint32_t tag_of(std::uint64_t hash) { return static_cast<std::uint32_t>(hash >> 32); }
 
-/// Whether the IEEE 754 number whose bits at p are of type Bits is not a nan; a -0.0 there becomes 0.0.
-template <typename Bits> bool number_key(std::byte *p, Bits exponent, Bits fraction) {
-    Bits bits;
-    std::memcpy(&bits, p, sizeof bits);
-    if ((bits & exponent) == exponent && (bits & fraction) != 0)
-        return false;
-    if (bits == Bits(Bits{1} << (sizeof(Bits) * 8 - 1))) {
-        bits = 0;
-        std::memcpy(p, &bits, sizeof bits);
-    }
-    return true;
-}
-
-bool double_key(std::byte *p) { return number_key<std::uint64_t>(p, 0x7ff0000000000000, 0x000fffffffffffff); }
-
-bool float_key(std::byte *p) { return number_key<std::uint32_t>(p, 0x7f800000, 0x007fffff); }
-
-void add_checks(const detail::type_table &tree, const detail::type_ref &t, std::uint32_t at, std::uint32_t guard,
-                KeyPlan &plan) {
-    switch (t.kind) {
-    case kind_float:
-    case kind_float16:
-    case kind_float32:
-    case kind_complex:
-    case kind_complex64:
-    case kind_datetime64:
-        plan.checks.push_back({at, t.kind, guard});
-        return;
-    case kind_time:
-    case kind_datetime:
-        plan.checks.push_back({at, t.kind, guard});
-        // Byte 10 holds the flags; bit 1, the fold, does not change which value a naive key is.
-        plan.mask[at + 10] &= std::byte{0xfd};
-        return;
-    case kind_optional: {
-        // An absent optional's bytes are zero, so only the nearest presence byte needs testing.
-        const detail::type_member &inner = tree.member(tree.node(t.node).members);
-        add_checks(tree, inner.type, at + inner.offset, at, plan);
-        return;
-    }
-    case kind_record:
-    case kind_tuple: {
-        const detail::type_node &node = tree.node(t.node);
-        for (std::uint32_t i = 0; i < node.count; ++i) {
-            const detail::type_member &m = tree.member(node.members + i);
-            add_checks(tree, m.type, at + m.offset, guard, plan);
-        }
-        return;
-    }
-    default:
-        return;
-    }
-}
-
 } // namespace
-
-KeyPlan plan_of(const detail::type_table &tree, const detail::type_ref &key) {
-    KeyPlan plan;
-    plan.size = key.size;
-    plan.mask.assign(key.size, std::byte{0xff});
-    add_checks(tree, key, 0, no_guard, plan);
-    if (std::ranges::all_of(plan.mask, [](std::byte b) { return b == std::byte{0xff}; }))
-        plan.mask.clear();
-    return plan;
-}
 
 KeyedStore::KeyedStore(nb::object types, const detail::type_ref &node, std::string label,
                        std::span<const std::byte> stored, std::unique_ptr<std::byte[]> *owned)
@@ -90,57 +25,11 @@ KeyedStore::KeyedStore(nb::object types, const detail::type_ref &node, std::stri
       plan_(&codec().key_plan(node_)), key_size_(plan_->size),
       value_offset_(node_.kind == kind_dict ? codec().member_offset(node_, 1) : 0) {}
 
-const char *KeyedStore::canonical(std::byte *key) const {
-    for (const KeyCheck &c : plan_->checks) {
-        if (c.guard != no_guard && key[c.guard] != std::byte{1})
-            continue;
-        std::byte *at = key + c.offset;
-        switch (c.kind) {
-        case kind_float:
-            if (!double_key(at))
-                return "takes no nan keys";
-            break;
-        case kind_complex:
-            if (!double_key(at) || !double_key(at + 8))
-                return "takes no nan keys";
-            break;
-        case kind_float32:
-            if (!float_key(at))
-                return "takes no nan keys";
-            break;
-        case kind_complex64:
-            if (!float_key(at) || !float_key(at + 4))
-                return "takes no nan keys";
-            break;
-        case kind_float16:
-            if (!number_key<std::uint16_t>(at, 0x7c00, 0x03ff))
-                return "takes no nan keys";
-            break;
-        case kind_datetime64: {
-            std::int64_t ticks;
-            std::memcpy(&ticks, at, sizeof ticks);
-            if (ticks == std::numeric_limits<std::int64_t>::min())
-                return "takes no NaT keys";
-            break;
-        }
-        case kind_datetime:
-        case kind_time:
-            // Byte 10 holds the flags, bit 0 naive.
-            if ((at[10] & std::byte{1}) == std::byte{0})
-                return c.kind == kind_datetime ? "takes only naive datetime keys" : "takes only naive time keys";
-            break;
-        default:
-            break;
-        }
-    }
-    return nullptr;
-}
-
 bool KeyedStore::encode_key(nb::handle value, std::byte *out, bool quiet) const {
     std::memset(out, 0, stride_);
     if (!quiet) {
         codec().encode_element(node_, value.ptr(), out, label_);
-        if (const char *refused = canonical(out))
+        if (const char *refused = detail::canonical(*plan_, out))
             raise(PyExc_ValueError, label_ + " " + refused);
         return true;
     }
@@ -152,7 +41,7 @@ bool KeyedStore::encode_key(nb::handle value, std::byte *out, bool quiet) const 
             throw;
         return false;
     }
-    return canonical(out) == nullptr;
+    return detail::canonical(*plan_, out) == nullptr;
 }
 
 std::uint64_t KeyedStore::hash_of(const std::byte *key, std::byte *scratch) const {
@@ -165,19 +54,10 @@ std::uint64_t KeyedStore::hash_of(const std::byte *key, std::byte *scratch) cons
     return std::hash<std::string_view>{}(std::string_view(reinterpret_cast<const char *>(hashed), key_size_));
 }
 
-bool KeyedStore::same(const std::byte *a, const std::byte *b) const {
-    if (plan_->mask.empty())
-        return std::memcmp(a, b, key_size_) == 0;
-    for (std::uint32_t i = 0; i < key_size_; ++i)
-        if (((a[i] ^ b[i]) & plan_->mask[i]) != std::byte{0})
-            return false;
-    return true;
-}
-
 std::uint32_t KeyedStore::find(const std::byte *key) {
     if (count_ <= scan_limit) {
         for (std::uint32_t i = 0; i < count_; ++i)
-            if (same(slot(i), key))
+            if (detail::same(*plan_, slot(i), key))
                 return i;
         return no_slot;
     }
@@ -190,7 +70,7 @@ std::uint32_t KeyedStore::find(const std::byte *key) {
         if (entry == empty_entry)
             return no_slot;
         const auto at = static_cast<std::uint32_t>(entry);
-        if (tag_of(entry) == tag && same(slot(at), key))
+        if (tag_of(entry) == tag && detail::same(*plan_, slot(at), key))
             return at;
     }
 }
@@ -222,7 +102,7 @@ std::uint32_t KeyedStore::scan(const std::byte *key, std::uint32_t end) const {
         return no_slot;
     }
     for (std::uint32_t at = end; at-- > 0;)
-        if (same(slot(at), key))
+        if (detail::same(*plan_, slot(at), key))
             return at;
     return no_slot;
 }
@@ -237,7 +117,7 @@ std::uint32_t KeyedStore::lookup(const std::byte *key) {
     // it; the count goes up only after, so a refused value raises again on its next lookup.
     if (scans_ == 0 && !plan_->checks.empty())
         for (std::uint32_t at = 0; at < count_; ++at)
-            if (canonical(slot(at)) != nullptr)
+            if (detail::canonical(*plan_, slot(at)) != nullptr)
                 corrupt(label_);
     ++scans_;
     return scan(key, count_);
@@ -340,7 +220,7 @@ void KeyedStore::ensure_checked() {
         return;
     // Every key is checked before any slot moves, so a refused one leaves the count as it was.
     for (std::uint32_t at = 0; at < count_; ++at)
-        if (canonical(slot(at)) != nullptr)
+        if (detail::canonical(*plan_, slot(at)) != nullptr)
             corrupt(label_);
     const std::uint32_t stored = count_;
     forget();

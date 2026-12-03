@@ -1,11 +1,18 @@
 """Send sharedbox stream items from a C++ thread, at a rate a shared box sets."""
 
-from sharedbox import get_schema_hash
+import importlib
+from typing import TYPE_CHECKING, Any
 
-from . import _producer
-from ._producer import Producer
 from ._types import Sample, Settings
 
-_producer.set_schemas(get_schema_hash(Settings), get_schema_hash(Sample))
+if TYPE_CHECKING:
+    from ._producer import Producer
 
 __all__ = ["Producer", "Sample", "Settings"]
+
+
+def __getattr__(name: str) -> Any:
+    """Import the extension on first use, so the header generator can import this package before it exists."""
+    if name == "Producer":
+        return importlib.import_module("._producer", __name__).Producer
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

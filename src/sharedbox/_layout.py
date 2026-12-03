@@ -663,9 +663,9 @@ def attr_field(
 def build_layout(cls: type, identity: str | None = None) -> Layout:
     """Lay out the public annotated fields of `cls`, base classes first.
 
-    Fields are packed by descending alignment, not declaration order;
-    `Layout.fields` keeps the declaration order. `InitVar` annotations are
-    not fields. A field annotated with a `SharedBox` subclass `X`, or
+    Each field starts at the first multiple of its alignment after the
+    field declared before it, as a C compiler places a struct's members.
+    `InitVar` annotations are not fields. A field annotated with a `SharedBox` subclass `X`, or
     `X | None`, refers to a box of `X`.
 
     Parameters
@@ -721,7 +721,7 @@ def build_layout(cls: type, identity: str | None = None) -> Layout:
     sizes = [REF_SIZE if spec is None else spec.size for _, spec, _, _ in found]
     offsets = [0] * len(found)
     offset = 0
-    for i in sorted(range(len(found)), key=lambda i: -aligns[i]):
+    for i in range(len(found)):
         offset = round_up(offset, aligns[i])
         offsets[i] = offset
         offset += sizes[i]

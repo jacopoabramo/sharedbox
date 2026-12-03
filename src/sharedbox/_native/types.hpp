@@ -51,7 +51,7 @@ struct NodeInfo {
     /// list, set: the element's schema text; dict: the key's and the value's, joined by a comma.
     std::string element_text;
     /// set or dict read back as a NativeSet or NativeDict: how its keys are checked and compared.
-    KeyPlan key;
+    detail::key_plan key;
 };
 
 /// Raises the ValueError for a stored value that Python cannot hold, naming where.
@@ -201,7 +201,9 @@ public:
     const std::string &element_text(const detail::type_ref &t) const { return nodes_[t.node].element_text; }
     /// The key plan of the set or dict node collection, empty unless it is read back as a NativeSet or
     /// NativeDict.
-    const KeyPlan &key_plan(const detail::type_ref &collection) const { return nodes_[collection.node].key; }
+    const detail::key_plan &key_plan(const detail::type_ref &collection) const {
+        return nodes_[collection.node].key;
+    }
     /// Where member member of a slot of the dict node collection starts in the slot.
     std::uint32_t member_offset(const detail::type_ref &collection, std::uint32_t member) const {
         return tree_.member(tree_.node(collection.node).members + member).offset;

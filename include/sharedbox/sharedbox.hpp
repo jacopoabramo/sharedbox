@@ -5,6 +5,7 @@
 #ifndef SHAREDBOX_SHAREDBOX_HPP
 #define SHAREDBOX_SHAREDBOX_HPP
 
+#include <sharedbox/bounded.hpp>
 #include <sharedbox/box.hpp>
 #include <sharedbox/stream.hpp>
 

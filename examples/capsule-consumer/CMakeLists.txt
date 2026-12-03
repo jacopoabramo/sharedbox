@@ -17,6 +17,11 @@ find_package(sharedbox CONFIG REQUIRED)
 
 nanobind_add_module(_producer STABLE_ABI FREE_THREADED src/capsule_consumer/_producer.cpp)
 target_link_libraries(_producer PRIVATE sharedbox::headers)
+# The generator imports capsule_consumer._types, so the package's __init__.py must not import the extension.
+sharedbox_generate_header(_producer
+    HEADER capsule_consumer_types.h
+    TYPES capsule_consumer._types:Settings capsule_consumer._types:Sample
+    PYTHONPATH ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_features(_producer PRIVATE cxx_std_20)
 if(WIN32)
     target_compile_definitions(_producer PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00)

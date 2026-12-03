@@ -932,12 +932,12 @@ def record_hints(cls: type, where: str) -> dict[str, Any]:
 def lay_out(
     kind: str, items: list[tuple[str, TypeSpec]], where: str
 ) -> tuple[tuple[Member, ...], int, int]:
-    """Place record members by descending alignment, as fields are; return them in declaration order, the size and the alignment."""
+    """Place record members in declared order, each at a multiple of its alignment; return them, the size and the alignment."""
     if not 0 < len(items) <= 256:
         raise TypeError(f"{where}: a {kind} holds 1 to 256 members, not {len(items)}")
     offsets = [0] * len(items)
     end = 0
-    for i in sorted(range(len(items)), key=lambda i: -items[i][1].alignment):
+    for i in range(len(items)):
         end = round_up(end, items[i][1].alignment)
         offsets[i] = end
         end += items[i][1].size
