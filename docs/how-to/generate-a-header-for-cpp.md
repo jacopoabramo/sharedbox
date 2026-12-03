@@ -157,23 +157,31 @@ gets a `_` suffix (`int_`), or is not an ASCII identifier, which becomes the
 field's position (`_1`); the comment beside the member gives the Python
 name either way.
 
-In C++ the structs, their asserts, `validate` and the functions of the next
-section sit in a namespace named after the header file, here
+In C++ the structs, their asserts, `validate` and the functions that "Use it
+from C++" describes sit in a namespace named after the header file, here
 `my_package_types`, so you write `my_package_types::settings`. C has no
 namespaces, so the same names are global there. The macros are global in
 both languages.
 
 Some names would break the header or the code that uses it, so the
-generator refuses them with a message. It refuses a header named after one
-of its structs or `validate` functions, such as `settings.h` or
-`settings_validate.h` for `Settings`, because `using namespace` of that
-header would make the name ambiguous. It also refuses two arguments whose
-structs would take one name, and two Python names that would become one C
-name, such as the fields `int` and `int_`, which both become the member
-`int_`, or `v` and `V`, which both become the constant `SETTINGS_FIELD_V`.
-The message names both, and renaming one fixes it. A type named like a
-function the header declares in C++, such as `Update` or `Check`, is not
-refused: its struct takes the next free name, `update_2` or `check_2`.
+generator refuses them with a message. The namespace can't take the name of
+anything the header declares in it, because after `using namespace` that
+name would be ambiguous. So it refuses a header named after a struct or a
+`validate` function, such as `settings.h` or `settings_validate.h` for
+`Settings`, or after a C++ function every header declares, such as
+`update.h` or `check.h`. Nor can it take a name the C++ part uses at global
+scope, because the namespace would clash with that name or put the header's
+names inside it, so `sharedbox.h`, `std.h` and a header named after a name
+of `sharedbox/codegen.h`, such as `sbx_bool.h`, are refused too.
+
+The generator also refuses two arguments whose structs would take one name,
+and two Python names that would become one C name, such as the fields `int`
+and `int_`, which both become the member `int_`, or `v` and `V`, which both
+become the constant `SETTINGS_FIELD_V`. The message names both, and renaming
+one fixes it. A type named like a C++ function of the header, such as
+`Update` or `Check`, isn't refused: its struct takes the next free name,
+`update_2` or `check_2`, and its macros take that name too, as in
+`UPDATE_2_SCHEMA_HASH`.
 
 ## Member types
 
@@ -250,6 +258,10 @@ you pass as a third argument, and returns an error if it can't take it. If
 your function throws, the exception reaches you after `update` has released
 the lock, and the record is as it was. Keep `read` for when you only look at
 the record, and `write` for when you replace all of it whatever it held.
+
+`read` returns the record by value and `update` keeps two copies of it on
+the stack, so a record of hundreds of KiB can overflow the stack of the
+thread that calls them; a Windows main thread has 1 MiB.
 
 For a stream, `types::check<types::sample>(stream)` does the same against
 the stream's item type, and the struct is the item you send:
