@@ -972,18 +972,14 @@ def test_collection_structs_assert_their_alignment() -> None:
         ), name
 
 
-def test_a_header_named_after_an_invalid_function_is_refused() -> None:
-    """Refuse a header whose C++ namespace would take the name of a collection's invalid function."""
-    unit = describe(Collections, "Collections")
-    assert "collections_flags_invalid" in emit([unit], HEADER, "codegen_types")
-    with pytest.raises(
-        ValueError,
-        match=(
-            r"^collections_flags_invalid\.h: the C\+\+ namespace"
-            r" collections_flags_invalid"
-        ),
-    ):
-        emit([unit], "collections_flags_invalid.h", "codegen_types")
+@pytest.mark.parametrize(
+    "name",
+    ["collections_flags_invalid", "add_ids", "put_lookup", "ids", "lookup", "spare"],
+)
+def test_a_header_named_after_a_collection_function_is_refused(name: str) -> None:
+    """Refuse a header whose C++ namespace would take the name of a collection's invalid function, helper or view."""
+    with pytest.raises(ValueError, match=rf"^{name}\.h: the C\+\+ namespace {name}"):
+        emit([describe(Collections, "Collections")], f"{name}.h", "codegen_types")
 
 
 def test_a_class_named_like_a_set_helper_gets_another_struct_name(

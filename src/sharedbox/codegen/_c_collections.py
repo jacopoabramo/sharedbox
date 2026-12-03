@@ -164,6 +164,7 @@ class Collection:
         function = f"{cname}_invalid"
         if function not in ctx.defined:
             ctx.defined.add(function)
+            ctx.declared.add(function)
             ctx.structs.append(
                 f"static inline int {function}(const struct {cname} *v) {{\n"
                 "    uint32_t i;\n"
@@ -316,6 +317,7 @@ def helpers(t: TypeDesc, path: str, ctx: Context) -> list[str]:
         function = f"{op.name}_{suffix}"
         ctx.claim(f"the C++ function {function} of struct {struct}", ctx.where)
         ctx.functions.add(function)
+        ctx.declared.add(function)
         used = list(zip(parts, names, strict=True))[: op.arguments]
         const = "" if op.changes else "const "
         parameters = [

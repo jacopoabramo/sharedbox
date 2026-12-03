@@ -163,6 +163,7 @@ GLOBALS = frozenset(
         "SBX_NAT",
         "SBX_TIME_NAIVE",
         "SBX_TIME_FOLD",
+        "SBX_TIMED_MARK",
     ]
 )
 """Names the C++ part of a header uses at global scope, which its namespace must not be."""
@@ -281,7 +282,7 @@ class Context:
         self.defined: set[str] = set()
         self.taken: set[str] = {*FUNCTIONS, *reserved}
         self.declared: set[str] = set()
-        """The names of the C++ functions written for members, which the header's namespace may not take."""
+        """The names of the functions written for members, which the header's namespace may not take."""
         self.functions: set[str] = set()
         """The names of the set and dict wrappers written, which no struct or type may take."""
         self.constants: list[str] = []
@@ -513,7 +514,7 @@ def emit(units: Sequence[BoxDesc | ItemDesc], header: str, source: str) -> str:
     ValueError
         If a field or member has a kind no emitter covers, two Python names become one C name,
         two of `units` become one struct, or the C++ namespace, which is the stem of `header`,
-        would take the name of a struct or function the header declares or of a global name it
+        would take the name of a struct, enum or function the header declares or of a global name it
         uses.
     """
     text, clashing = build(units, header, source, ())
@@ -623,12 +624,7 @@ def build(
     namespace = identifier(PurePath(header).stem)
     if (
         namespace
-        in ctx.taken
-        | ctx.declared
-        | ctx.defined
-        | ctx.functions
-        | {f"{c}_validate" for c in names}
-        | GLOBALS
+        in ctx.taken | ctx.declared | {f"{c}_validate" for c in names} | GLOBALS
     ):
         raise ValueError(
             f"{header}: the C++ namespace {namespace} would have the name of a struct,"
