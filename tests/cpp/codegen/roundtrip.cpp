@@ -99,7 +99,7 @@ static void fill_nested(types::nested &v) {
 static int expect_encoded(const types::encoded &v) {
     using namespace std::string_view_literals;
     EXPECT(v.label_len == 3 && types::label(v) == "abc");
-    EXPECT(v.small == -8);
+    EXPECT(v.small_ == -8);
     EXPECT(v.medium == -1600);
     EXPECT(types::blob(v) == "\0\xff"sv);
     EXPECT(v.day == 738945);
@@ -119,7 +119,7 @@ static int expect_encoded(const types::encoded &v) {
 static void fill_encoded(types::encoded &v) {
     v.label_len = 3;
     std::memcpy(v.label, "abc", 3);
-    v.small = -8;
+    v.small_ = -8;
     v.medium = -1600;
     v.blob_len = 2;
     std::memcpy(v.blob, "\0\xff", 2);

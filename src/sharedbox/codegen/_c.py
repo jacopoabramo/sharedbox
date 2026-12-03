@@ -133,6 +133,12 @@ MACROS = frozenset(
         "Bool",
         "Status",
         "Success",
+        "near",
+        "far",
+        "pascal",
+        "cdecl",
+        "small",
+        "interface",
     ]
 )
 """Names the Windows and X11 headers define as macros, which a member or enumerator must not be."""
@@ -550,8 +556,8 @@ def emit(units: Sequence[BoxDesc | ItemDesc], header: str, source: str) -> str:
     ):
         raise ValueError(
             f"{header}: the C++ namespace {namespace} would have the name of a struct,"
-            " enum or function the header declares, or of a global name it uses; give the"
-            " header another name"
+            " enum or function the header declares, or of a global name it uses;"
+            " give the header another name"
         )
     guard = f"SHAREDBOX_GENERATED_{namespace.upper()}_H"
     return "\n\n".join(

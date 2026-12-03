@@ -651,10 +651,11 @@ class Status(enum.Enum):
 class Reported(SharedBox):
     status: Status
     DELETE: int
+    near: float
 
 
 def test_an_enum_member_named_like_a_windows_macro_compiles(tmp_path: Path) -> None:
-    """Suffix an enumerator and a member that windows.h defines as macros, keep their constants, and build the header."""
+    """Suffix an enumerator and members that windows.h defines as macros, keep their constants, and build the header."""
     text = emit([describe(Reported, "Reported")], HEADER, "codegen_types")
     result = build(text, tmp_path, "header_c", "header_cpp")
     assert result.returncode == 0, result.stdout + result.stderr
@@ -662,6 +663,7 @@ def test_an_enum_member_named_like_a_windows_macro_compiles(tmp_path: Path) -> N
     assert "enum { STATUS_OK = 0, STATUS_ERROR = 1 };" in text
     assert "int64_t DELETE_; /* offset 0, DELETE */" in text
     assert "#define REPORTED_FIELD_DELETE 1" in text
+    assert "double near_; /* offset 8, near */" in text
 
 
 class Update(SharedBox):
