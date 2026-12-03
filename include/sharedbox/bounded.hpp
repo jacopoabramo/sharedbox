@@ -414,7 +414,7 @@ inline result<bounded_lookup> look_up(std::span<const std::byte> field, const ty
 // Stores found.key, and value at the dict's value offset when it is not empty, in slot found.at, which is
 // the slot after the last one used when the key is new.
 inline void store_slot(std::span<std::byte> field, const type_view &t, const bounded_lookup &found,
-                  std::span<const std::byte> value) noexcept {
+                       std::span<const std::byte> value) noexcept {
     std::byte *slot = field.data() + t.slots() + std::size_t{found.at} * t.stride();
     std::memcpy(slot, found.key.get(), t.member(0).size());
     if (!value.empty())
