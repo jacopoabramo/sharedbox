@@ -245,3 +245,81 @@ def test_the_depfile_names_the_module_of_a_box_and_of_its_base(
     listed = dependencies.split()
     assert boxes.resolve().as_posix() in listed
     assert not [f for f in listed if f.endswith("/sharedbox/_box.py")]
+
+
+MODES_BASE = """\
+import enum
+
+
+class Named(enum.Enum):
+    def label(self) -> str:
+        return self.name.lower()
+"""
+MODES = """\
+import enum
+
+from modes_pkg.base import Named
+
+
+class Mode(Named):
+    IDLE = 1
+    RUN = 2
+
+
+class Bits(enum.Flag):
+    A = 1
+    B = 2
+"""
+TYPES_WITH_MODES = """\
+from typing import Literal
+
+from modes_pkg.modes import Bits, Mode
+from sharedbox import SharedBox
+
+
+class WithEnum(SharedBox):
+    mode: Mode
+
+
+class WithFlag(SharedBox):
+    bits: Bits
+
+
+class WithLiteral(SharedBox):
+    mode: Literal[Mode.IDLE, "other"]
+"""
+
+
+@pytest.mark.parametrize(
+    ("argument", "modules"),
+    [
+        ("app_types:WithEnum", ["modes", "base"]),
+        ("app_types:WithFlag", ["modes"]),
+        ("app_types:WithLiteral", ["modes", "base"]),
+    ],
+)
+def test_the_depfile_names_the_module_of_an_enum_and_of_its_base(
+    tmp_path: Path, argument: str, modules: list[str]
+) -> None:
+    """List the module of an enum or flag another package defines, of its base, and of an enum in a literal."""
+    package = tmp_path / "modes_pkg"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "base.py").write_text(MODES_BASE)
+    (package / "modes.py").write_text(MODES)
+    (tmp_path / "app_types.py").write_text(TYPES_WITH_MODES)
+    result = generate(
+        argument,
+        "-o",
+        str(tmp_path / "out.h"),
+        "--depfile",
+        str(tmp_path / "out.h.d"),
+        path=tmp_path,
+        cwd=TESTS,
+    )
+    assert result.returncode == 0, result.stderr
+    _, _, dependencies = (tmp_path / "out.h.d").read_text().partition(": ")
+    listed = dependencies.split()
+    for module in modules:
+        assert (package / f"{module}.py").resolve().as_posix() in listed
+    assert not [f for f in listed if f.endswith("/enum.py")]

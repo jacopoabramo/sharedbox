@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import enum
 import inspect
 import struct
 import textwrap
@@ -132,7 +133,7 @@ def describe(
 
 
 def type_desc(spec: TypeSpec, classes: set[type]) -> TypeDesc:
-    """Describe how values of `spec` are stored, adding each record class met, and its bases, to `classes`."""
+    """Describe how values of `spec` are stored, adding each record, enum and flag class met, and its bases, to `classes`."""
     owner = spec.info[1] if spec.kind == "record" else None
     attributes: dict[str, str] = {}
     if isinstance(owner, type):
@@ -154,16 +155,24 @@ def type_desc(spec: TypeSpec, classes: set[type]) -> TypeDesc:
             extra["dtype"] = DTYPES[code, bits]
             extra["dims"] = struct.unpack_from(f"<{ndim}Q", spec.after, 8)
         case "enum":
+            classes.update(spec.info[0].__mro__)
             extra["names"] = tuple(m.name for m in spec.info[1])
             extra["values"] = tuple(m.value for m in spec.info[1])
             if issubclass(spec.info[0], int):
                 extra["numbers"] = tuple(int(m) for m in spec.info[1])
         case "flag":
+            classes.update(spec.info[0].__mro__)
             extra["bits"] = tuple(
                 (name, m.value) for name, m in spec.info[0].__members__.items()
             )
         case "literal":
             extra["values"] = spec.info[0]
+            classes.update(
+                cls
+                for value in spec.info[0]
+                if isinstance(value, enum.Enum)
+                for cls in type(value).__mro__
+            )
     return TypeDesc(
         spec.kind,
         spec.code,
