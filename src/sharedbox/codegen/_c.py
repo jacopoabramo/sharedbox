@@ -126,7 +126,10 @@ GLOBALS = frozenset(
         "sbx_float16",
         "sbx_bfloat16",
         "sbx_datetime64",
+        "sbx_utf8_valid",
         "SBX_NAT",
+        "SBX_TIME_NAIVE",
+        "SBX_TIME_FOLD",
     ]
 )
 """Names the C++ part of a header uses at global scope, which its namespace must not be."""
@@ -222,6 +225,8 @@ class Context:
         self.known: list[tuple[TypeDesc, str]] = []
         self.defined: set[str] = set()
         self.taken: set[str] = set(FUNCTIONS)
+        self.declared: set[str] = set()
+        """The names of the C++ functions written for members, which the header's namespace may not take."""
         self.constants: list[str] = []
         self.claimed: dict[str, tuple[str, str]] = {}
         """For each C name, said with where it lives, the Python name it stands for and its line."""
@@ -457,7 +462,10 @@ def emit(units: Sequence[BoxDesc | ItemDesc], header: str, source: str) -> str:
         )
     cpp.append(UPDATE)
     namespace = identifier(PurePath(header).stem)
-    if namespace in ctx.taken | {f"{c}_validate" for c in names} | GLOBALS:
+    if (
+        namespace
+        in ctx.taken | ctx.declared | {f"{c}_validate" for c in names} | GLOBALS
+    ):
         raise ValueError(
             f"{header}: the C++ namespace {namespace} would have the name of a struct"
             " or function the header declares, or of a global name it uses; give the"

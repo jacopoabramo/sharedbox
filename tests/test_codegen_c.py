@@ -228,6 +228,13 @@ def test_a_header_named_after_its_struct_is_refused() -> None:
         emit([describe(Point, "Point")], "point.h", "codegen_types")
 
 
+@pytest.mark.parametrize("name", ["label", "blob", "tagged_name"])
+def test_a_header_named_after_a_view_is_refused(name: str) -> None:
+    """Refuse a header whose C++ namespace would take the name of a str or bytes view."""
+    with pytest.raises(ValueError, match=rf"^{name}\.h: the C\+\+ namespace {name}"):
+        emit([describe(Encoded, "Encoded")], f"{name}.h", "codegen_types")
+
+
 class MemberClash(SharedBox):
     int: np.int32
     int_: np.int32

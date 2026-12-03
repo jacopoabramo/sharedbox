@@ -50,7 +50,8 @@ sharedbox/
 |   |   |-- __main__.py        the command line: imports MODULE:ATTR arguments, writes the header and its depfile naming every module the header depends on
 |   |   |-- _describe.py       describe: box classes and item types as frozen dataclasses, from the layout
 |   |   |-- _c.py              emit: the header's frame, structs, constants, validate, C++ check, read, write and update
-|   |   `-- _c_scalars.py      the emitters of the fixed-size kinds, records, tuples and arrays
+|   |   |-- _c_scalars.py      the emitters of the fixed-size kinds, records, tuples and arrays
+|   |   `-- _c_encoded.py      the emitters of str, bytes, date, time, datetime, timedelta and UUID, and the C++ views of str and bytes
 |   |-- bluebox/               bluesky documents between processes (extra: bluebox); imports nothing from bluesky at run time
 |   |   |-- _channel.py        DocumentSender, DocumentReceiver, the errors, ChannelState (the N:state box), remove_channel
 |   |   |-- _codec.py          CBOR of control documents, typed arrays, the private tag, 16 KiB parts

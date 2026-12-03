@@ -166,10 +166,10 @@ global there. The macros are global in both languages.
 Some names would break the header or the code that uses it, so the
 generator refuses them with a message. The namespace can't take the name of
 anything the header declares in it, because after `using namespace` that
-name would be ambiguous. So it refuses a header named after a struct or a
-`validate` function, such as `settings.h` or `settings_validate.h` for
-`Settings`, or after a C++ function every header declares, such as
-`update.h` or `check.h`. Nor can it take a name the C++ part uses at global
+name would be ambiguous. So it refuses a header named after a struct, a
+`validate` function or the C++ function of a `str` or `bytes` member, such
+as `settings.h` or `settings_validate.h` for `Settings`, or after a C++
+function every header declares, such as `update.h` or `check.h`. Nor can it take a name the C++ part uses at global
 scope, because the namespace would clash with that name or put the header's
 names inside it, so `sharedbox.h`, `std.h` and a header named after a name
 of `sharedbox/codegen.h`, such as `sbx_bool.h`, are refused too.
@@ -309,7 +309,7 @@ are in use. In C++, a function named after the member returns a
 `std::string_view` over those bytes, cut at the capacity if `_len` is
 larger. `write` and `update` refuse a field whose length is above its
 capacity, with `status::range`. A stream item that is a `str` or `bytes` on
-its own is refused, because a struct of its two members would be rounded past
+its own is refused, because a struct of its two members can be rounded past
 the stored size; put it in a record instead.
 
 `date`, `time`, `datetime`, `timedelta` and `UUID` members hold the bytes

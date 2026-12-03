@@ -74,6 +74,7 @@ class Text:
         struct, member = path.split(".", 1)
         function = member.replace(".", "_")
         ctx.claim(f"the C++ function {function} of struct {struct}", ctx.where)
+        ctx.declared.add(function)
         return [
             f"// The bytes of {member} in use, at most its capacity.",
             f"inline std::string_view {function}(const struct {struct} &value) {{",
