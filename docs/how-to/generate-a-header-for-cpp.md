@@ -121,7 +121,7 @@ stops the build.
 ## Read the header
 
 For the two types above the header holds one struct each, with the
-members in the order of their stored offsets and each field's documentation
+members in the order the class declares them and each field's documentation
 from Python as a comment:
 
 ```c
@@ -144,11 +144,13 @@ struct sample {
 #define SAMPLE_SCHEMA_HASH UINT64_C(0x0873a4b437aa146f)
 ```
 
-Where `sharedbox` leaves a gap between two fields, the struct fills it with
-a `uint8_t _padN[k]` member, so `sizeof(struct settings)` is the size of the
-record. `sharedbox` puts every field at a multiple of its alignment, so the
-compiler adds no padding of its own and every member is aligned for its
-type: you can take a pointer to one. The header asserts every member's
+`sharedbox` places each field at the first multiple of its alignment after
+the field before it, which is where a C compiler puts the member, so every
+member is aligned for its type and you can take a pointer to one. The
+struct gets a `uint8_t _padN[k]` member only where `sharedbox` leaves more
+room than the compiler would: before an array, which `sharedbox` stores at a
+multiple of 64, and after the last field, up to the size of the record. So
+`sizeof(struct settings)` is the size of the record. The header asserts every member's
 offset and every struct's size and alignment with `_Static_assert`, or
 `static_assert` in C++, so if the struct ever disagrees with `sharedbox`'s
 layout, your build fails with "layout changed" before anything reads a wrong
@@ -280,9 +282,10 @@ types::sample item{i, i * 0.5};
 sender.send(std::as_bytes(std::span{&item, 1}), sharedbox::seconds(1.0));
 ```
 
-Brace initialisation fills the members in their stored order, which is not
-always the order the Python class declares them in, so check the order in
-the generated struct before you rely on it, or assign the members one by one.
+Brace initialisation fills the members in the order the Python class
+declares them. A padding member before an array takes an initialiser of its
+own, though, so assign the members of a struct that holds an array one by
+one.
 
 ## Use it from C
 

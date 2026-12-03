@@ -9,6 +9,7 @@ from pathlib import PurePath
 from typing import Protocol
 
 from .._arrays import DLPACK
+from .._types import round_up
 from . import _c_choices as choices
 from . import _c_collections as collections
 from . import _c_encoded as encoded
@@ -461,7 +462,9 @@ class Context:
         for i, m in sorted(enumerate(members), key=lambda pair: pair[1].offset):
             if unit:
                 self.where = f"{unit}.{m.name}"
-            if m.offset > at:
+            # Where the compiler places the member at its offset anyway, a padding member would take a
+            # brace initialiser meant for the member.
+            if m.offset > round_up(at, c_alignment(m.type)):
                 pad = self.pad(m.offset - at)
                 self.claim(f"the member {member_of(pad)} of struct {cname}", "padding")
                 lines.append(f"    {pad} /* offset {at} */")

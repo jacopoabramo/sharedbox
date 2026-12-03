@@ -241,8 +241,9 @@ Every offset is 64-bit. The full specification is in
 
 ### Record encoding
 
-Fields are packed by descending alignment, not declaration order, each
-starting at a multiple of its own alignment. The native module converts
+Fields and record members are placed in declared order, each starting at
+the next multiple of its own alignment, as a C compiler places a struct's
+members. The native module converts
 values to and from these bytes; nothing is pickled. Everything is
 little-endian. `docs/reference/segment-layout.md` gives every kind and its
 bytes.

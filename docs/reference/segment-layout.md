@@ -172,12 +172,17 @@ with three fields and 64 slots stays in one page up to about 1.8 KB of record
   bits the kind code. For kinds below 64 the low 24 bits are the size or
   capacity; for kinds 64 and up they are the offset of the field's
   description in the table.
-- Offsets are the creator's choice. The Python side packs fields by
-  descending alignment; another creator may pack differently. Attachers
-  read offsets from the field table and never compute them, so a box
-  created elsewhere with its own packing reads correctly from Python as
-  long as the field order, names, kinds and capacities match, which the
-  schema hash checks.
+- Offsets are the creator's choice. The Python side places fields, and the
+  members of a record or tuple, in declared order, each at the first
+  multiple of its alignment after the one before it, as a C compiler
+  places a struct's members; another creator may place them differently.
+  Attachers read field offsets from the field table and never compute
+  them, so a box created elsewhere with its own field offsets reads
+  correctly from Python as long as the field order, names, kinds and
+  capacities match, which the schema hash checks. Member offsets are part
+  of the description table, which Python compares byte for byte with the
+  class's, so the members of a described type must sit where Python puts
+  them.
 - Write counts: one `u64` per field, incremented under the write lock.
 - Metadata: a box created without a metadata area has `metadata` and
   `metadata_size` 0. Otherwise `metadata` is the first multiple of 64 at or

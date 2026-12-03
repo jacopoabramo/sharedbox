@@ -167,6 +167,20 @@ def test_a_wrong_offset_fails_the_build(tmp_path: Path) -> None:
     assert "layout changed" in result.stdout + result.stderr
 
 
+@dataclass(frozen=True)
+class Spaced:
+    a: np.int8
+    b: np.int32
+    c: np.int16
+
+
+def test_brace_initialisation_follows_the_declared_order(tmp_path: Path) -> None:
+    """Fill a struct whose members have gaps between them in the order its class declares them."""
+    text = emit([describe(Spaced, "Spaced")], HEADER, "test_codegen_c")
+    result = build(text, tmp_path, "brace")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_members_carry_the_encoding_a_reader_needs() -> None:
     """Mark a str member UTF-8 and a date member as a date.toordinal() value, and leave a bytes member bare."""
     text = corpus()
@@ -712,9 +726,9 @@ def test_an_enum_member_named_like_a_windows_macro_compiles(tmp_path: Path) -> N
     assert result.returncode == 0, result.stdout + result.stderr
     assert "    ERROR_ = 1, /* Status.ERROR = 2 */" in text
     assert "enum { STATUS_OK = 0, STATUS_ERROR = 1 };" in text
-    assert "int64_t DELETE_; /* offset 0, DELETE */" in text
+    assert "int64_t DELETE_; /* offset 8, DELETE */" in text
     assert "#define REPORTED_FIELD_DELETE 1" in text
-    assert "double near_; /* offset 8, near */" in text
+    assert "double near_; /* offset 16, near */" in text
 
 
 class Update(SharedBox):

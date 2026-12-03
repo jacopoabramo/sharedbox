@@ -336,8 +336,8 @@ inline void zero_unused(const type_view &t, std::byte *bytes) noexcept {
     }
     case kind_record:
     case kind_tuple: {
-        // Members are packed by alignment, not in the order they are listed, so each step takes the
-        // member that starts first after the bytes already covered.
+        // The creator chooses the offsets, which need not follow the order members are listed in, so
+        // each step takes the member that starts first after the bytes already covered.
         std::size_t covered = 0;
         for (;;) {
             std::uint16_t next = t.count();

@@ -52,3 +52,8 @@ foreach(target odr_main odr_main_reversed)
 endforeach()
 target_sources(odr_main PRIVATE odr_a.cpp odr_b.cpp)
 target_sources(odr_main_reversed PRIVATE odr_b.cpp odr_a.cpp)
+
+add_library(brace OBJECT EXCLUDE_FROM_ALL brace.cpp)
+target_include_directories(brace PRIVATE ${GENERATED_DIR})
+target_link_libraries(brace PRIVATE sharedbox::headers)
+set_target_properties(brace PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
