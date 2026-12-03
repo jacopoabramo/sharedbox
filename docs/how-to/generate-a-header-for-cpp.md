@@ -157,11 +157,11 @@ gets a `_` suffix (`int_`), or is not an ASCII identifier, which becomes the
 field's position (`_1`); the comment beside the member gives the Python
 name either way.
 
-In C++ the structs, their asserts, `validate` and the functions that "Use it
-from C++" describes sit in a namespace named after the header file, here
-`my_package_types`, so you write `my_package_types::settings`. C has no
-namespaces, so the same names are global there. The macros are global in
-both languages.
+In C++ the structs, their asserts, `validate` and the functions that
+[Use it from C++](#use-it-from-c) describes sit in a namespace named after
+the header file, here `my_package_types`, so you write
+`my_package_types::settings`. C has no namespaces, so the same names are
+global there. The macros are global in both languages.
 
 Some names would break the header or the code that uses it, so the
 generator refuses them with a message. The namespace can't take the name of
