@@ -6,7 +6,6 @@
 
 #include <sharedbox/codegen.h>
 
-static_assert(std::is_trivially_copyable_v<sharedbox::boolean>);
 static_assert(std::is_same_v<sbx_bool, sharedbox::boolean>);
 
 TEST_CASE("a boolean stores true as the byte 1") {

@@ -114,6 +114,20 @@ KEYWORDS = frozenset(
 FUNCTIONS = frozenset(["check", "read", "write", "update", "record_values"])
 """Names of the C++ functions every header declares, which no struct of its namespace may take."""
 
+GLOBALS = frozenset(
+    [
+        "sharedbox",
+        "std",
+        "sbx_bool",
+        "sbx_bools_valid",
+        "sbx_float16",
+        "sbx_bfloat16",
+        "sbx_datetime64",
+        "SBX_NAT",
+    ]
+)
+"""Names the C++ part of a header uses at global scope, which its namespace must not be."""
+
 ASSERT = """\
 #ifndef SHAREDBOX_LAYOUT_ASSERT
 #ifdef __cplusplus
@@ -342,8 +356,9 @@ def emit(units: Sequence[BoxDesc | ItemDesc], header: str, source: str) -> str:
     ------
     ValueError
         If a field or member has a kind no emitter covers, two Python names become one C name,
-        two of `units` become one struct, or a struct or a `validate` function takes the name of
-        the C++ namespace, which is the stem of `header`.
+        two of `units` become one struct, or the C++ namespace, which is the stem of `header`,
+        would take the name of a struct or function the header declares or of a global name it
+        uses.
     """
     ctx = Context()
     wanted = [ctx.clean(snake(unit.name), 0) for unit in units]
@@ -418,11 +433,11 @@ def emit(units: Sequence[BoxDesc | ItemDesc], header: str, source: str) -> str:
         )
     cpp.append(UPDATE)
     namespace = identifier(PurePath(header).stem)
-    clashing = ctx.taken - FUNCTIONS | {f"{c}_validate" for c in names}
-    if namespace in clashing:
+    if namespace in ctx.taken | {f"{c}_validate" for c in names} | GLOBALS:
         raise ValueError(
             f"{header}: the C++ namespace {namespace} would have the name of a struct"
-            " or function of the header; give the header another name"
+            " or function the header declares, or of a global name it uses; give the"
+            " header another name"
         )
     guard = f"SHAREDBOX_GENERATED_{namespace.upper()}_H"
     return "\n\n".join(

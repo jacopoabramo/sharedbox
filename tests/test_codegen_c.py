@@ -18,6 +18,15 @@ from sharedbox.codegen._describe import describe
 
 PROJECT = Path(__file__).parent / "cpp" / "codegen"
 HEADER = "codegen_types.h"
+CODEGEN_NAMES = sorted(
+    set(
+        re.findall(
+            r"\b(?:sbx|SBX)_\w+",
+            (Path(sharedbox.get_include()) / "sharedbox" / "codegen.h").read_text(),
+        )
+    )
+)
+"""The global names `sharedbox/codegen.h` declares, which no header's namespace may take."""
 
 
 def corpus() -> str:
@@ -324,12 +333,14 @@ def test_a_class_named_update_gets_another_struct_name(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_a_header_named_like_a_generated_function_is_built(tmp_path: Path) -> None:
-    """Build update.h of a box Settings as C++ and still refuse settings.h."""
-    unit = describe(MotorA, "Settings")
-    with pytest.raises(ValueError, match=r"^settings\.h: the C\+\+ namespace settings"):
-        emit([unit], "settings.h", "x")
-    for name in ("check", "read", "write", "update", "record_values"):
-        emit([unit], f"{name}.h", "x")
-    result = build(emit([unit], "update.h", "x"), tmp_path, "header_cpp")
-    assert result.returncode == 0, result.stdout + result.stderr
+@pytest.mark.parametrize(
+    "name",
+    ["check", "read", "write", "update", "record_values", "sharedbox", "std"]
+    + CODEGEN_NAMES,
+)
+def test_a_header_named_like_a_name_it_declares_or_uses_is_refused(name: str) -> None:
+    """Refuse a header whose C++ namespace would take a generated function's name or a global name."""
+    with pytest.raises(
+        ValueError, match=rf"^{name}\.h: the C\+\+ namespace {name} would"
+    ):
+        emit([describe(MotorA, "Settings")], f"{name}.h", "x")
