@@ -629,6 +629,13 @@ def test_a_header_named_after_a_view_is_refused(name: str) -> None:
         emit([describe(Encoded, "Encoded")], f"{name}.h", "codegen_types")
 
 
+@pytest.mark.parametrize("name", ["Color", "Level", "choices_mode", "word_str", "note"])
+def test_a_header_named_after_an_enum_or_accessor_is_refused(name: str) -> None:
+    """Refuse a header whose C++ namespace would take the name of an enum or of an optional's or union's accessor."""
+    with pytest.raises(ValueError, match=rf"^{name}\.h: the C\+\+ namespace {name}"):
+        emit([describe(Choices, "Choices")], f"{name}.h", "codegen_types")
+
+
 class MemberClash(SharedBox):
     int: np.int32
     int_: np.int32
