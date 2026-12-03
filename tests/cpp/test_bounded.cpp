@@ -5,6 +5,7 @@
 #include "table_builder.hpp"
 #include "unique.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -308,4 +309,119 @@ TEST_CASE("a dict refuses a value Python's encoder cannot write") {
     CHECK(c.length() == 0);
     const std::byte good[2] = {std::byte{1}, std::byte{7}};
     CHECK(dict_put(c.field, c.type, bytes_of(key), good));
+}
+
+TEST_CASE("the extension's key plan and the helpers' key walk agree on every key kind") {
+    // set[record {f: float, c: complex, t: time, dt: datetime, n: datetime64, o: optional[time],
+    // p: tuple[float32]}] of capacity 2: the record is 96 bytes, its slots from 8.
+    table_builder t;
+    t.head(kind_set, 1, 8 + 2 * 96);
+    t.put(std::uint32_t{2});
+    const std::size_t set_entry = t.bytes.size();
+    t.entry(8, kind_record, 0);
+    t.pad();
+    const auto record = static_cast<std::uint32_t>(t.bytes.size());
+    t.head(kind_record, 7, 96);
+    t.entry(0, kind_float, 8);
+    t.entry(8, kind_complex, 16);
+    t.entry(24, kind_time, 16);
+    t.entry(40, kind_datetime, 16);
+    t.entry(56, kind_datetime64, 8);
+    const std::size_t optional_entry = t.bytes.size();
+    t.entry(64, kind_optional, 0);
+    const std::size_t tuple_entry = t.bytes.size();
+    t.entry(88, kind_tuple, 0);
+    for (const char *name : {"f", "c", "t", "dt", "n", "o", "p"})
+        t.name(name);
+    t.pad();
+    const auto optional = static_cast<std::uint32_t>(t.bytes.size());
+    t.head(kind_optional, 1, 24);
+    t.entry(8, kind_time, 16);
+    t.pad();
+    const auto tuple = static_cast<std::uint32_t>(t.bytes.size());
+    t.head(kind_tuple, 1, 4);
+    t.entry(0, kind_float32, 4);
+    t.pad();
+    t.patch(set_entry + 4, entry_of(kind_record, record));
+    t.patch(optional_entry + 4, entry_of(kind_optional, optional));
+    t.patch(tuple_entry + 4, entry_of(kind_tuple, tuple));
+    collection_box c("bounded-keys", kind_set, t, 8 + 2 * 96);
+    const type_view key = c.type.member(0);
+    REQUIRE(key.size() == 96);
+    const detail::key_plan plan = detail::plan_of(key);
+
+    using bytes = std::vector<std::byte>;
+    const auto put = [](bytes &k, std::size_t at, auto value) {
+        std::memcpy(k.data() + at, &value, sizeof value);
+    };
+    // A naive time or datetime: microseconds, offset 0, the flags byte naive.
+    const auto naive = [&](bytes &k, std::size_t at, std::uint8_t flags = 1) {
+        put(k, at, std::int64_t{43200000000});
+        k[at + 10] = std::byte{flags};
+    };
+    bytes base(96, std::byte{0});
+    put(base, 0, 1.5);
+    put(base, 8, 1.0);
+    put(base, 16, 2.0);
+    naive(base, 24);
+    naive(base, 40);
+    put(base, 56, std::int64_t{5});
+    base[64] = std::byte{1};
+    naive(base, 72);
+    put(base, 88, 0.5f);
+
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const auto with = [&](auto change) {
+        bytes k = base;
+        change(k);
+        return k;
+    };
+    const std::vector<bytes> keys = {
+        base,
+        with([&](bytes &k) { put(k, 0, 0.0); }),
+        with([&](bytes &k) { put(k, 0, -0.0); }),
+        with([&](bytes &k) { put(k, 0, nan); }),
+        with([&](bytes &k) { put(k, 8, -0.0); }),
+        with([&](bytes &k) { put(k, 8, 0.0); }),
+        with([&](bytes &k) { put(k, 16, nan); }),
+        with([&](bytes &k) { k[24 + 10] = std::byte{1 | 2}; }),
+        with([&](bytes &k) { k[24 + 10] = std::byte{0}; }),
+        with([&](bytes &k) { k[40 + 10] = std::byte{1 | 2}; }),
+        with([&](bytes &k) {
+            put(k, 40 + 8, std::int16_t{60});
+            k[40 + 10] = std::byte{0};
+        }),
+        with([&](bytes &k) { put(k, 56, (std::numeric_limits<std::int64_t>::min)()); }),
+        with([&](bytes &k) { k[72 + 10] = std::byte{1 | 2}; }),
+        with([&](bytes &k) { k[72 + 10] = std::byte{0}; }),
+        with([&](bytes &k) { std::fill(k.begin() + 64, k.begin() + 88, std::byte{0}); }),
+        with([&](bytes &k) { put(k, 88, -0.0f); }),
+        with([&](bytes &k) { put(k, 88, 0.0f); }),
+        with([&](bytes &k) { put(k, 88, std::numeric_limits<float>::quiet_NaN()); }),
+    };
+
+    std::vector<bytes> planned, walked;
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+        CAPTURE(i);
+        bytes a = keys[i], b = keys[i];
+        const bool refused = detail::canonical(plan, a.data()) != nullptr;
+        CHECK(refused == !detail::canonical_key(key, b.data()));
+        if (refused)
+            continue;
+        // The plan leaves the fold bit in place and masks it; the walk clears it.
+        for (std::size_t j = 0; j < a.size(); ++j) {
+            const std::byte mask = plan.mask.empty() ? std::byte{0xff} : plan.mask[j];
+            CHECK((a[j] & mask) == b[j]);
+        }
+        planned.push_back(a);
+        walked.push_back(b);
+    }
+    CHECK(planned.size() == 11);
+    for (std::size_t i = 0; i < planned.size(); ++i)
+        for (std::size_t j = 0; j < planned.size(); ++j) {
+            CAPTURE(i);
+            CAPTURE(j);
+            CHECK(detail::same(plan, planned[i].data(), planned[j].data()) ==
+                  detail::same_key(key, walked[i].data(), walked[j].data()));
+        }
 }
