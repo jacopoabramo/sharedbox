@@ -1,4 +1,4 @@
-from dataclasses import KW_ONLY
+from dataclasses import KW_ONLY, dataclass
 from typing import Annotated, Any, ClassVar
 
 import numpy as np
@@ -18,19 +18,44 @@ class Sample:
     _private: int
 
 
-def test_fields_are_packed_by_alignment() -> None:
-    """Check that fields are packed by descending alignment with the expected offsets, capacities and record size."""
+def test_fields_are_placed_in_declared_order() -> None:
+    """Place each field after the one declared before it, at a multiple of its alignment."""
     layout = build_layout(Sample)
     assert [(f.name, f.kind, f.offset, f.capacity) for f in layout.fields] == [
-        ("flag", "bool", 39, 1),
-        ("count", "int", 0, 8),
-        ("ratio", "float", 8, 8),
-        ("label", "str", 16, 10),
-        ("blob", "bytes", 32, 3),
+        ("flag", "bool", 0, 1),
+        ("count", "int", 8, 8),
+        ("ratio", "float", 16, 8),
+        ("label", "str", 24, 10),
+        ("blob", "bytes", 40, 3),
     ]
-    assert layout.record_size == 40
-    assert layout.by_name["label"].native == (16, 10, 3)
-    assert layout.by_name["flag"].native == (39, 1, 0)
+    assert layout.record_size == 48
+    assert layout.by_name["label"].native == (24, 10, 3)
+    assert layout.by_name["flag"].native == (0, 1, 0)
+
+
+@dataclass(frozen=True)
+class Small:
+    a: np.int8
+    b: np.int32
+    c: np.int16
+
+
+class Holder:
+    a: np.int8
+    b: np.int32
+    c: np.int16
+    small: Small
+
+
+def test_record_members_are_placed_in_declared_order() -> None:
+    """Place fields and record members in declared order with C padding, and round a record up to its alignment."""
+    layout = build_layout(Holder)
+    assert [f.offset for f in layout.fields] == [0, 4, 8, 12]
+    small = layout.by_name["small"].type
+    assert small is not None
+    assert [m.offset for m in small.members] == [0, 4, 8]
+    assert small.size == 12
+    assert layout.record_size == 24
 
 
 def test_check_refuses_what_a_write_would() -> None:
@@ -204,10 +229,8 @@ def test_schema_hash_tracks_layout() -> None:
     assert build_layout(A).schema_hash != build_layout(A2).schema_hash
 
 
-def test_a_reference_field_is_packed_with_8_byte_fields_and_hashed_by_identity() -> (
-    None
-):
-    """Check that a reference field is packed with the 8-byte fields and hashed by the identity of its class."""
+def test_a_reference_field_is_aligned_to_8_and_hashed_by_identity() -> None:
+    """Check that a reference field starts at a multiple of 8 and is hashed by the identity of its class."""
 
     class Motor(SharedBox, identity="motor/1"):
         position: int
@@ -224,8 +247,8 @@ def test_a_reference_field_is_packed_with_8_byte_fields_and_hashed_by_identity()
         },
     )
     layout = build_layout(stage)
-    assert layout.by_name["motor"].native == (0, 256, 5)
-    assert layout.by_name["label"].offset == 256
+    assert layout.by_name["label"].offset == 0
+    assert layout.by_name["motor"].native == (8, 256, 5)
     assert layout.refs == (layout.by_name["motor"],)
     assert layout.schema_hash == 0xE58153F79AA6FDF6
     required = type(

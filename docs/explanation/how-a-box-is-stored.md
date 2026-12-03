@@ -64,8 +64,8 @@ fields: "field table  0x080 - 0x097" {
   shape: sql_table
   tooltip: One 8-byte entry per field in declaration order. Each gives the offset in the record and, in one u32, the kind code and the size. A process that opens the box copies this table once.
   "0x080": "letters  +0x00, int, 8"
-  "0x088": "flag_up  +0x2C, bool, 1"
-  "0x090": "owner  +0x08, str, 32"
+  "0x088": "flag_up  +0x08, bool, 1"
+  "0x090": "owner  +0x0C, str, 32"
 }
 counts: "write counts  0x098 - 0x0AF" {
   shape: sql_table
@@ -84,12 +84,12 @@ slots: "waiter slots  0x0B0 - 0x8AF" {
 }
 record: "record  0x8C0 - 0x8EF" {
   shape: sql_table
-  tooltip: The field values, ordered by alignment, largest first. Every value is little-endian.
+  tooltip: The field values in the order the class declares them, each at a multiple of its alignment. Every value is little-endian.
   "0x8C0": "letters = 2 | 02 00 00 00 00 00 00 00"
-  "0x8C8": "owner length = 3 | 03 00 00 00"
-  "0x8CC": "owner = \"Ada\" | 41 64 61, then unused"
-  "0x8EC": "flag_up = False | 00"
-  "0x8ED": "padding to 48 bytes"
+  "0x8C8": "flag_up = False | 00"
+  "0x8C9": "padding to a multiple of 4"
+  "0x8CC": "owner length = 3 | 03 00 00 00"
+  "0x8D0": "owner = \"Ada\" | 41 64 61, then unused"
 }
 rest: "unused  0x8F0 - 0xFFF" {
   shape: sql_table
