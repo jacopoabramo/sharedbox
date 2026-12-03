@@ -11,6 +11,7 @@
 #include <limits>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace sharedbox;
@@ -163,4 +164,148 @@ TEST_CASE("a dict replaces the value of an equal key and keeps insertion order o
     const auto gone = dict_find(c.field, c.type, bytes_of(one));
     REQUIRE(gone);
     CHECK_FALSE(gone->has_value());
+}
+
+namespace {
+
+static_assert(noexcept(set_add(std::declval<std::span<std::byte>>(), std::declval<const type_view &>(),
+                               std::declval<std::span<const std::byte>>())));
+static_assert(noexcept(set_contains(std::declval<std::span<const std::byte>>(), std::declval<const type_view &>(),
+                                    std::declval<std::span<const std::byte>>())));
+static_assert(noexcept(set_erase(std::declval<std::span<std::byte>>(), std::declval<const type_view &>(),
+                                 std::declval<std::span<const std::byte>>())));
+static_assert(noexcept(dict_put(std::declval<std::span<std::byte>>(), std::declval<const type_view &>(),
+                                std::declval<std::span<const std::byte>>(),
+                                std::declval<std::span<const std::byte>>())));
+static_assert(noexcept(dict_find(std::declval<std::span<const std::byte>>(), std::declval<const type_view &>(),
+                                 std::declval<std::span<const std::byte>>())));
+static_assert(noexcept(dict_erase(std::declval<std::span<std::byte>>(), std::declval<const type_view &>(),
+                                  std::declval<std::span<const std::byte>>())));
+
+// set[inner] of capacity 2, inner a description of the given size and alignment written after the set's.
+table_builder set_around(const table_builder &inner, std::uint8_t kind, std::uint32_t size,
+                         std::uint32_t alignment) {
+    table_builder t;
+    const std::uint32_t a = alignment > 4 ? alignment : 4;
+    const std::uint32_t stride = static_cast<std::uint32_t>(detail::round_up(size, alignment));
+    t.head(kind_set, 1, static_cast<std::uint32_t>(detail::round_up(a + 2 * stride, a)));
+    t.put(std::uint32_t{2});
+    const std::size_t entry = t.bytes.size();
+    t.entry(a, kind, 0);
+    t.pad();
+    const auto at = static_cast<std::uint32_t>(t.bytes.size());
+    t.bytes.insert(t.bytes.end(), inner.bytes.begin(), inner.bytes.end());
+    t.patch(entry + 4, entry_of(kind, at));
+    return t;
+}
+
+// optional[member], the member of the given kind, size or capacity, and alignment.
+table_builder optional_of(std::uint8_t kind, std::uint32_t low, std::uint32_t alignment, std::uint32_t size) {
+    table_builder t;
+    t.head(kind_optional, 1, static_cast<std::uint32_t>(detail::round_up(alignment + size, alignment)));
+    t.entry(alignment, kind, low);
+    t.pad();
+    return t;
+}
+
+void refused(const result<bool> &r) {
+    REQUIRE_FALSE(r);
+    CHECK(r.error().code == status::range);
+}
+
+} // namespace
+
+TEST_CASE("a set of optional times ignores the fold, refuses an aware time and zeroes an absent one") {
+    // set[optional[time]] of capacity 2: slots of 24 from 8, the time at 8 in its optional.
+    collection_box c("bounded-opttime", kind_set,
+                     set_around(optional_of(kind_time, 16, 8, 16), kind_optional, 24, 8), 56);
+    std::byte element[24] = {};
+    element[0] = std::byte{1};
+    const std::int64_t noon = 43200000000;
+    std::memcpy(element + 8, &noon, sizeof noon);
+    element[8 + 10] = std::byte{1 | 2};
+    CHECK(value_of(set_add(c.field, c.type, element)));
+    CHECK(c.field[8 + 8 + 10] == std::byte{1});
+    element[8 + 10] = std::byte{1};
+    CHECK_FALSE(value_of(set_add(c.field, c.type, element)));
+    // A Python writer stores the fold as given; such a slot still matches.
+    c.field[8 + 8 + 10] = std::byte{1 | 2};
+    CHECK(value_of(set_contains(c.field, c.type, element)));
+
+    std::byte aware[24] = {};
+    aware[0] = std::byte{1};
+    std::memcpy(aware + 8, &noon, sizeof noon);
+    const std::int16_t offset = 60;
+    std::memcpy(aware + 8 + 8, &offset, sizeof offset);
+    refused(set_add(c.field, c.type, aware));
+
+    std::byte none[24];
+    std::memset(none, 0xab, sizeof none);
+    none[0] = std::byte{0};
+    CHECK(value_of(set_add(c.field, c.type, none)));
+    for (std::size_t i = 8 + 24; i < 8 + 48; ++i)
+        CHECK(c.field[i] == std::byte{0});
+}
+
+TEST_CASE("a set refuses an element Python's encoder cannot write") {
+    SUBCASE("a union tag out of range") {
+        // set[int8 | bool]: a tag byte, then the member at 1.
+        table_builder u;
+        u.head(kind_union, 2, 2);
+        u.entry(1, kind_int8, 1);
+        u.entry(1, kind_bool, 1);
+        u.pad();
+        collection_box c("bounded-union", kind_set, set_around(u, kind_union, 2, 1), 8);
+        const std::byte element[2] = {std::byte{2}, std::byte{0}};
+        refused(set_add(c.field, c.type, element));
+        CHECK(c.length() == 0);
+    }
+    SUBCASE("an optional's presence byte of 2") {
+        collection_box c("bounded-presence", kind_set,
+                         set_around(optional_of(kind_int8, 1, 1, 1), kind_optional, 2, 1), 8);
+        const std::byte element[2] = {std::byte{2}, std::byte{0}};
+        refused(set_add(c.field, c.type, element));
+    }
+    SUBCASE("a bool of 2") {
+        collection_box c("bounded-bool", kind_set, set_of(kind_bool, 1, 2), 8);
+        const std::byte element[1] = {std::byte{2}};
+        refused(set_add(c.field, c.type, element));
+    }
+    SUBCASE("a str longer than its capacity") {
+        // set[str of capacity 3]: slots of 8 from 4.
+        table_builder t;
+        t.head(kind_set, 1, 20);
+        t.put(std::uint32_t{2});
+        t.entry(4, kind_str, 3);
+        t.pad();
+        collection_box c("bounded-str", kind_set, t, 20);
+        std::byte element[7] = {std::byte{4}, {}, {}, {}, std::byte{'a'}, std::byte{'b'}, std::byte{'c'}};
+        refused(set_add(c.field, c.type, element));
+        element[0] = std::byte{3};
+        CHECK(value_of(set_add(c.field, c.type, element)));
+    }
+}
+
+TEST_CASE("a dict refuses a value Python's encoder cannot write") {
+    // dict[int8, optional[int8]] of capacity 2: the value at 1, slots of 3 from 4.
+    table_builder t;
+    t.head(kind_dict, 2, 12);
+    t.put(std::uint32_t{2});
+    t.entry(0, kind_int8, 1);
+    const std::size_t entry = t.bytes.size();
+    t.entry(1, kind_optional, 0);
+    t.pad();
+    const auto inner = static_cast<std::uint32_t>(t.bytes.size());
+    const table_builder optional = optional_of(kind_int8, 1, 1, 1);
+    t.bytes.insert(t.bytes.end(), optional.bytes.begin(), optional.bytes.end());
+    t.patch(entry + 4, entry_of(kind_optional, inner));
+    collection_box c("bounded-dictvalue", kind_dict, t, 12);
+    const std::int8_t key = 1;
+    const std::byte bad[2] = {std::byte{2}, std::byte{7}};
+    const auto put = dict_put(c.field, c.type, bytes_of(key), bad);
+    REQUIRE_FALSE(put);
+    CHECK(put.error().code == status::range);
+    CHECK(c.length() == 0);
+    const std::byte good[2] = {std::byte{1}, std::byte{7}};
+    CHECK(dict_put(c.field, c.type, bytes_of(key), good));
 }

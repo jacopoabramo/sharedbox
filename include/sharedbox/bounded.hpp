@@ -10,8 +10,11 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <memory>
+#include <new>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace sharedbox {
@@ -100,49 +103,43 @@ inline key_plan plan_of(const type_view &key) {
     return plan;
 }
 
+// The end of the message saying why a key member of the given kind at at is refused, or nullptr when it is
+// not; stores a -0.0 there as 0.0.
+inline const char *member_refusal(std::uint8_t kind, std::byte *at) noexcept {
+    switch (kind) {
+    case kind_float:
+        return double_key(at) ? nullptr : "takes no nan keys";
+    case kind_complex:
+        return double_key(at) && double_key(at + 8) ? nullptr : "takes no nan keys";
+    case kind_float32:
+        return float_key(at) ? nullptr : "takes no nan keys";
+    case kind_complex64:
+        return float_key(at) && float_key(at + 4) ? nullptr : "takes no nan keys";
+    case kind_float16:
+        return number_key<std::uint16_t>(at, 0x7c00, 0x03ff) ? nullptr : "takes no nan keys";
+    case kind_datetime64: {
+        std::int64_t ticks;
+        std::memcpy(&ticks, at, sizeof ticks);
+        return ticks == (std::numeric_limits<std::int64_t>::min)() ? "takes no NaT keys" : nullptr;
+    }
+    case kind_datetime:
+    case kind_time:
+        // Byte 10 holds the flags, bit 0 naive.
+        if ((at[10] & std::byte{1}) == std::byte{0})
+            return kind == kind_datetime ? "takes only naive datetime keys" : "takes only naive time keys";
+        return nullptr;
+    default:
+        return nullptr;
+    }
+}
+
 // The end of the message saying why key is refused, or nullptr when it is not; stores a -0.0 in it as 0.0.
 inline const char *canonical(const key_plan &plan, std::byte *key) noexcept {
     for (const key_check &c : plan.checks) {
         if (c.guard != no_guard && key[c.guard] != std::byte{1})
             continue;
-        std::byte *at = key + c.offset;
-        switch (c.kind) {
-        case kind_float:
-            if (!double_key(at))
-                return "takes no nan keys";
-            break;
-        case kind_complex:
-            if (!double_key(at) || !double_key(at + 8))
-                return "takes no nan keys";
-            break;
-        case kind_float32:
-            if (!float_key(at))
-                return "takes no nan keys";
-            break;
-        case kind_complex64:
-            if (!float_key(at) || !float_key(at + 4))
-                return "takes no nan keys";
-            break;
-        case kind_float16:
-            if (!number_key<std::uint16_t>(at, 0x7c00, 0x03ff))
-                return "takes no nan keys";
-            break;
-        case kind_datetime64: {
-            std::int64_t ticks;
-            std::memcpy(&ticks, at, sizeof ticks);
-            if (ticks == (std::numeric_limits<std::int64_t>::min)())
-                return "takes no NaT keys";
-            break;
-        }
-        case kind_datetime:
-        case kind_time:
-            // Byte 10 holds the flags, bit 0 naive.
-            if ((at[10] & std::byte{1}) == std::byte{0})
-                return c.kind == kind_datetime ? "takes only naive datetime keys" : "takes only naive time keys";
-            break;
-        default:
-            break;
-        }
+        if (const char *refused = member_refusal(c.kind, key + c.offset))
+            return refused;
     }
     return nullptr;
 }
@@ -155,6 +152,120 @@ inline bool same(const key_plan &plan, const std::byte *a, const std::byte *b) n
         if (((a[i] ^ b[i]) & plan.mask[i]) != std::byte{0})
             return false;
     return true;
+}
+
+// As canonical with the plan of t, walking t instead: false for a key it refuses, and a naive time's or
+// datetime's fold bit, which keys do not compare, set to 0.
+inline bool canonical_key(const type_view &t, std::byte *key) noexcept {
+    switch (t.kind()) {
+    case kind_time:
+    case kind_datetime:
+        if (member_refusal(t.kind(), key) != nullptr)
+            return false;
+        key[10] &= std::byte{0xfd};
+        return true;
+    case kind_optional:
+        return key[0] != std::byte{1} || canonical_key(t.member(0), key + t.member_offset(0));
+    case kind_record:
+    case kind_tuple:
+        for (std::uint16_t i = 0; i < t.count(); ++i)
+            if (!canonical_key(t.member(i), key + t.member_offset(i)))
+                return false;
+        return true;
+    default:
+        return member_refusal(t.kind(), key) == nullptr;
+    }
+}
+
+// Whether byte at of a key of type t is the flags byte of a time or datetime, whose fold bit keys do not
+// compare; only the members plan_of reaches count.
+inline bool fold_byte(const type_view &t, std::size_t at) noexcept {
+    switch (t.kind()) {
+    case kind_time:
+    case kind_datetime:
+        return at == 10;
+    case kind_optional:
+    case kind_record:
+    case kind_tuple:
+        for (std::uint16_t i = 0; i < t.count(); ++i) {
+            const std::size_t offset = t.member_offset(i);
+            if (at >= offset && at - offset < t.member(i).size())
+                return fold_byte(t.member(i), at - offset);
+        }
+        return false;
+    default:
+        return false;
+    }
+}
+
+// Whether keys a and b of type t are equal: their bytes are, but for the fold bits fold_byte names.
+inline bool same_key(const type_view &t, const std::byte *a, const std::byte *b) noexcept {
+    for (std::size_t i = 0; i < t.size(); ++i) {
+        const std::byte differ = a[i] ^ b[i];
+        if (differ != std::byte{0} && (differ != std::byte{2} || !fold_byte(t, i)))
+            return false;
+    }
+    return true;
+}
+
+// Whether bytes hold a value of type t that Python's encoder can write, checked as a reader checks it: each
+// bool, presence byte, union tag, enum or literal position and length, each date, time, datetime and
+// timedelta in range, and a str's bytes UTF-8. The bytes a value leaves unused are not read.
+inline bool well_formed(const type_view &t, const std::byte *bytes) noexcept {
+    const std::span<const std::byte> value(bytes, t.size());
+    switch (t.kind()) {
+    case kind_bool:
+        return decode_bool(value).has_value();
+    case kind_str:
+    case kind_bytes:
+    case kind_decimal: {
+        const auto length = load<std::uint32_t>(value, 0);
+        return length <= t.capacity() &&
+               (t.kind() != kind_str || utf8_ok({reinterpret_cast<const char *>(bytes + 4), length}));
+    }
+    case kind_date:
+        return decode_date(value).has_value();
+    case kind_time:
+        return decode_time(value).has_value();
+    case kind_datetime:
+        return decode_datetime(value).has_value();
+    case kind_timedelta:
+        return decode_timedelta(value).has_value();
+    case kind_enum:
+    case kind_literal:
+        return decode_position(t, value).has_value();
+    case kind_optional: {
+        const result<bool> present = decode_present(value);
+        return present && (!*present || well_formed(t.member(0), bytes + t.member_offset(0)));
+    }
+    case kind_union: {
+        const result<std::uint8_t> tag = decode_tag(t, value);
+        return tag && well_formed(t.member(*tag), bytes + t.member_offset(*tag));
+    }
+    case kind_record:
+    case kind_tuple:
+    case kind_timed:
+        for (std::uint16_t i = 0; i < t.count(); ++i)
+            if (!well_formed(t.member(i), bytes + t.member_offset(i)))
+                return false;
+        return true;
+    case kind_list:
+    case kind_set:
+    case kind_dict: {
+        const result<std::uint32_t> length = decode_length(t, value);
+        if (!length)
+            return false;
+        for (std::uint32_t i = 0; i < *length; ++i) {
+            const std::byte *slot = bytes + t.slots() + std::size_t{i} * t.stride();
+            for (std::uint16_t k = 0; k < t.count(); ++k)
+                if (!well_formed(t.member(k), slot + (t.kind() == kind_dict ? t.member_offset(k) : 0)))
+                    return false;
+        }
+        return true;
+    }
+    default:
+        return true;
+    }
 }
 
 inline void zero_range(std::byte *bytes, std::size_t from, std::size_t to) noexcept {
@@ -261,19 +372,21 @@ inline void zero_unused(const type_view &t, std::byte *bytes) noexcept {
     }
 }
 
-// A key looked up in a set or dict field: its canonical bytes, whether Python refuses it, and the slot of
-// the equal key the field holds, or the field's length when it holds none.
+// A key looked up in a set or dict field: its canonical bytes, whether it is one Python refuses or its
+// encoder cannot write, and the slot of the equal key the field holds, or the field's length when it holds
+// none.
 struct bounded_lookup {
     std::uint32_t length = 0;
-    std::vector<std::byte> key;
+    std::unique_ptr<std::byte[]> key;
     bool refused = false;
     std::uint32_t at = 0;
 };
 
 // Looks key up in field, of type t of the given kind: status::range for another kind, a field or key of
-// another size, status::corrupt for a length above the capacity.
+// another size, status::corrupt for a length above the capacity, status::os when the copy of key cannot be
+// allocated.
 inline result<bounded_lookup> look_up(std::span<const std::byte> field, const type_view &t, std::uint8_t kind,
-                                      std::span<const std::byte> key) {
+                                      std::span<const std::byte> key) noexcept {
     const type_view key_type = t.member(0);
     if (t.kind() != kind || field.size() != t.size() || key.size() != key_type.size())
         return unexpected(status::range);
@@ -281,19 +394,21 @@ inline result<bounded_lookup> look_up(std::span<const std::byte> field, const ty
     out.length = load<std::uint32_t>(field, 0);
     if (out.length > t.capacity())
         return unexpected(status::corrupt);
-    const key_plan plan = plan_of(key_type);
-    out.key.assign(key.begin(), key.end());
-    zero_unused(key_type, out.key.data());
-    out.refused = canonical(plan, out.key.data()) != nullptr;
-    // A naive time's fold bit, which the mask leaves out of comparisons, is stored as 0.
-    for (std::size_t i = 0; i < plan.mask.size(); ++i)
-        out.key[i] &= plan.mask[i];
+    out.key.reset(new (std::nothrow) std::byte[key.size()]);
+    if (!out.key)
+        return unexpected(status::os);
+    std::memcpy(out.key.get(), key.data(), key.size());
+    out.refused = !well_formed(key_type, out.key.get());
+    if (!out.refused) {
+        zero_unused(key_type, out.key.get());
+        out.refused = !canonical_key(key_type, out.key.get());
+    }
     out.at = out.length;
     if (!out.refused)
         for (std::uint32_t i = 0; i < out.length && out.at == out.length; ++i)
-            if (same(plan, field.data() + t.slots() + std::size_t{i} * t.stride(), out.key.data()))
+            if (same_key(key_type, field.data() + t.slots() + std::size_t{i} * t.stride(), out.key.get()))
                 out.at = i;
-    return out;
+    return result<bounded_lookup>(std::move(out));
 }
 
 // Stores found.key, and value at the dict's value offset when it is not empty, in slot found.at, which is
@@ -301,7 +416,7 @@ inline result<bounded_lookup> look_up(std::span<const std::byte> field, const ty
 inline void store(std::span<std::byte> field, const type_view &t, const bounded_lookup &found,
                   std::span<const std::byte> value) noexcept {
     std::byte *slot = field.data() + t.slots() + std::size_t{found.at} * t.stride();
-    std::memcpy(slot, found.key.data(), found.key.size());
+    std::memcpy(slot, found.key.get(), t.member(0).size());
     if (!value.empty())
         std::memcpy(slot + t.member_offset(1), value.data(), value.size());
     zero_slot(t, slot);
@@ -323,12 +438,15 @@ inline void erase_slot(std::span<std::byte> field, const type_view &t, const bou
 // The helpers below change or search the bytes of a set or dict field, its u32 length then its slots, as a
 // caller holds them in its copy of a record or item; set or dict is the field's type. Each puts the element
 // or key into the one form Python stores: padding and unused bytes zero, 0.0 for -0.0, the fold bit of a
-// naive time or datetime 0. A type of another kind, or a field, element, key or value of another size than
-// the type gives, is status::range; a length above the capacity is status::corrupt.
+// naive time or datetime 0. An element, key or value Python's encoder cannot write, such as a presence byte
+// of 2 or a str longer than its capacity, counts as one Python refuses. A type of another kind, or a field,
+// element, key or value of another size than the type gives, is status::range; a length above the capacity is
+// status::corrupt.
 
 // Adds element when no equal element is stored; false when one is. status::range when the set is
 // full or the element is one Python refuses: a NaN, a NaT, an aware time.
-inline result<bool> set_add(std::span<std::byte> field, const type_view &set, std::span<const std::byte> element) {
+inline result<bool> set_add(std::span<std::byte> field, const type_view &set,
+                            std::span<const std::byte> element) noexcept {
     result<detail::bounded_lookup> found = detail::look_up(field, set, kind_set, element);
     if (!found)
         return unexpected(found.error());
@@ -342,7 +460,7 @@ inline result<bool> set_add(std::span<std::byte> field, const type_view &set, st
 
 // Whether an element equal to element is stored; false for one Python refuses.
 inline result<bool> set_contains(std::span<const std::byte> field, const type_view &set,
-                                 std::span<const std::byte> element) {
+                                 std::span<const std::byte> element) noexcept {
     result<detail::bounded_lookup> found = detail::look_up(field, set, kind_set, element);
     if (!found)
         return unexpected(found.error());
@@ -351,7 +469,7 @@ inline result<bool> set_contains(std::span<const std::byte> field, const type_vi
 
 // Removes the element equal to element, moving the later ones down; false when none is stored.
 inline result<bool> set_erase(std::span<std::byte> field, const type_view &set,
-                              std::span<const std::byte> element) {
+                              std::span<const std::byte> element) noexcept {
     result<detail::bounded_lookup> found = detail::look_up(field, set, kind_set, element);
     if (!found)
         return unexpected(found.error());
@@ -364,8 +482,8 @@ inline result<bool> set_erase(std::span<std::byte> field, const type_view &set,
 // Stores value under key, replacing the value of an equal key; dict order is insertion order.
 // status::range when the dict is full or the key is one Python refuses.
 inline result<void> dict_put(std::span<std::byte> field, const type_view &dict, std::span<const std::byte> key,
-                             std::span<const std::byte> value) {
-    if (value.size() != dict.member(1).size())
+                             std::span<const std::byte> value) noexcept {
+    if (value.size() != dict.member(1).size() || !detail::well_formed(dict.member(1), value.data()))
         return unexpected(status::range);
     result<detail::bounded_lookup> found = detail::look_up(field, dict, kind_dict, key);
     if (!found)
@@ -378,7 +496,7 @@ inline result<void> dict_put(std::span<std::byte> field, const type_view &dict, 
 
 // The slot holding a key equal to key, or nullopt when none does or Python refuses key.
 inline result<std::optional<std::size_t>> dict_find(std::span<const std::byte> field, const type_view &dict,
-                                                    std::span<const std::byte> key) {
+                                                    std::span<const std::byte> key) noexcept {
     result<detail::bounded_lookup> found = detail::look_up(field, dict, kind_dict, key);
     if (!found)
         return unexpected(found.error());
@@ -388,7 +506,8 @@ inline result<std::optional<std::size_t>> dict_find(std::span<const std::byte> f
 }
 
 // Removes the key equal to key and its value, moving the later slots down; false when none is stored.
-inline result<bool> dict_erase(std::span<std::byte> field, const type_view &dict, std::span<const std::byte> key) {
+inline result<bool> dict_erase(std::span<std::byte> field, const type_view &dict,
+                               std::span<const std::byte> key) noexcept {
     result<detail::bounded_lookup> found = detail::look_up(field, dict, kind_dict, key);
     if (!found)
         return unexpected(found.error());
