@@ -16,8 +16,9 @@ sharedbox/
 |   |-- core.hpp               what every segment kind uses: result and error, liveness, names, mappings, the open step, waiter slots, the type codec, the metadata area and its CBOR check
 |   |-- box.hpp                box layout 3.3 and its protocols: create, publish, open, lock, read, write, record write, metadata, capsule handle
 |   |-- stream.hpp             stream layout 1.5: create, open, the capsule handle, the sender, readers, the gate, dead ends, metadata
+|   |-- bounded.hpp            the one stored form of a set element or dict key, and the set and dict helpers: set_add, set_contains, set_erase, dict_put, dict_find, dict_erase
 |   |-- sharedbox.hpp          includes every kind; the header consumers include
-|   |-- codegen.h              what every generated header includes, C99: sbx_bool (sharedbox::boolean in C++), sbx_float16, sbx_bfloat16, sbx_datetime64, SBX_NAT, and sharedbox::update_record
+|   |-- codegen.h              what every generated header includes, C99: sbx_bool (sharedbox::boolean in C++), sbx_float16, sbx_bfloat16, sbx_datetime64, SBX_NAT, SBX_TIMED_MARK, SBX_TIME_NAIVE, SBX_TIME_FOLD, sbx_utf8_valid, and sharedbox::update_record
 |   |-- python.hpp             optional, needs Python.h: sharedbox::python::take_box and take_stream, which take a box or stream from a Python object
 |   |-- sharedbox_c.h          minimal C interface: sbx_open, sbx_import, sbx_read, sbx_write, sbx_schema_hash, sbx_release, sbx_field_desc, typed sbx_read_* and sbx_write_*, sbx_metadata_head, sbx_read_metadata, sbx_add_metadata
 |   `-- sharedbox_c.cpp        its implementation, compiled by the consumer (CMake target sharedbox::c)

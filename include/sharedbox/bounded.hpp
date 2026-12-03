@@ -413,7 +413,7 @@ inline result<bounded_lookup> look_up(std::span<const std::byte> field, const ty
 
 // Stores found.key, and value at the dict's value offset when it is not empty, in slot found.at, which is
 // the slot after the last one used when the key is new.
-inline void store(std::span<std::byte> field, const type_view &t, const bounded_lookup &found,
+inline void store_slot(std::span<std::byte> field, const type_view &t, const bounded_lookup &found,
                   std::span<const std::byte> value) noexcept {
     std::byte *slot = field.data() + t.slots() + std::size_t{found.at} * t.stride();
     std::memcpy(slot, found.key.get(), t.member(0).size());
@@ -441,7 +441,7 @@ inline void erase_slot(std::span<std::byte> field, const type_view &t, const bou
 // naive time or datetime 0. An element, key or value Python's encoder cannot write, such as a presence byte
 // of 2 or a str longer than its capacity, counts as one Python refuses. A type of another kind, or a field,
 // element, key or value of another size than the type gives, is status::range; a length above the capacity is
-// status::corrupt.
+// status::corrupt; a copy of the element or key that cannot be allocated is status::os.
 
 // Adds element when no equal element is stored; false when one is. status::range when the set is
 // full or the element is one Python refuses: a NaN, a NaT, an aware time.
@@ -454,7 +454,7 @@ inline result<bool> set_add(std::span<std::byte> field, const type_view &set,
         return unexpected(status::range);
     if (found->at != found->length)
         return false;
-    detail::store(field, set, *found, {});
+    detail::store_slot(field, set, *found, {});
     return true;
 }
 
@@ -490,7 +490,7 @@ inline result<void> dict_put(std::span<std::byte> field, const type_view &dict, 
         return unexpected(found.error());
     if (found->refused || (found->at == found->length && found->length == dict.capacity()))
         return unexpected(status::range);
-    detail::store(field, dict, *found, value);
+    detail::store_slot(field, dict, *found, value);
     return {};
 }
 
