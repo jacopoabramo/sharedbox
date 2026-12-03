@@ -91,10 +91,12 @@ says how CMake finds `sharedbox` in the first place.
 The generator also writes a dependency file naming the `.py` file of every
 module that can change the header: the modules of your types' top-level
 packages, the module of every box class you pass and of its base classes,
-the module of every record class a type holds, wherever they live, and the
-modules of `sharedbox.codegen` itself. CMake reads it, so when you edit
-`_types.py`, edit a box or record in another package, or upgrade
-`sharedbox`, the next build generates the header again. A build that changes
+the module of every record or enum class a type holds and of its base
+classes, the class of an enum value in a `Literal` included, and the modules
+of `sharedbox.codegen` itself. It leaves out the classes of `sharedbox` and
+of the standard library. CMake reads the file, so when you edit `_types.py`,
+edit a box, record or enum in another package, or upgrade `sharedbox`, the
+next build generates the header again. A build that changes
 nothing leaves the header alone.
 
 ## Generate the header without CMake
@@ -155,10 +157,11 @@ byte.
 A struct member keeps the Python name unless that name is a C keyword, which
 gets a `_` suffix (`int_`), or is not an ASCII identifier, which becomes the
 field's position (`_1`); the comment beside the member gives the Python
-name either way. A name that the Windows or X11 headers define as a macro,
-such as `ERROR`, `DELETE` or `NULL`, gets the suffix too (`ERROR_`), because
-the macro would replace the name wherever one of those headers is included,
-and the C++ part of the header includes `windows.h` on Windows.
+name either way. Some names that the Windows or X11 headers define as
+macros, such as `ERROR`, `DELETE`, `NULL` or `near`, get the suffix too
+(`ERROR_`), because the macro would replace the name wherever one of those
+headers is included, and the C++ part of the header includes `windows.h` on
+Windows.
 
 In C++ the structs, their asserts, `validate` and the functions that
 [Use it from C++](#use-it-from-c) describes sit in a namespace named after
