@@ -501,7 +501,7 @@ def test_cpp_adds_to_sets_in_a_record_and_an_optional(
     program: Path, unique_name: str
 ) -> None:
     """Add to the set of a record and of a present optional in C++, and refuse the set of an absent one."""
-    empty = Bin(BoundedSet(np.int8, capacity=3))
+    empty = Bin(np.int8(0), BoundedSet(np.int8, capacity=3))
     with Shelf.create(unique_name, bin=empty, spare=None) as box:
         result = run(program, "nested-shelf", "shelf", unique_name)
         assert result.returncode == 0, result.stdout

@@ -199,8 +199,9 @@ Bag = Annotated[BoundedSet[np.int8], Capacity(3)]
 
 @dataclass(frozen=True)
 class Bin:
-    """A stream item type whose record holds a set."""
+    """A stream item type whose record holds a set after another member."""
 
+    count: np.int8
     ids: Annotated[BoundedSet[np.int8], Capacity(3)]
 
 
