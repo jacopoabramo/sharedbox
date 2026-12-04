@@ -780,11 +780,32 @@ TEST_CASE("a late freer leaves a reclaimed entry alone") {
         CHECK(e.pidns == pidns);
         CHECK(e.mode == mode);
         CHECK(h.lossless_readers == 1);
+        // A freer of the dead claim that passed its owner check and stalled before step 1 takes nothing back.
+        CHECK(detail::take_back_mode(h, e, dead.gen()) == nullptr);
+        CHECK(e.mode == mode);
+        CHECK(h.lossless_readers == 1);
         reader.close();
         CHECK(word_of(e).state() == detail::owner_state::free);
         CHECK(h.lossless_readers == 0);
         static_cast<void>(unlink(name));
     }
+}
+
+TEST_CASE("a reader whose entry a scan freed before it stored its mode leaves nothing in the entry") {
+    const std::string name = unique("stream-entry-lost");
+    stream st = make(name, 4);
+    stream_header &h = header_of(st);
+    reader_entry &e = entries_of(st)[0];
+    const auto claiming = detail::claim_free(detail::entry_record(e));
+    REQUIRE(claiming.has_value());
+    REQUIRE(detail::seal(detail::entry_record(e), *claiming));
+    // A scan that judges the live claimer dead frees the entry before its mode is stored.
+    REQUIRE(detail::free_entry(h, e, word_of(e)));
+    CHECK_FALSE(detail::store_mode(h, e, *claiming, read_mode::lossless));
+    CHECK(word_of(e).state() == detail::owner_state::free);
+    CHECK(e.mode == 0);
+    CHECK(h.lossless_readers == 0);
+    static_cast<void>(unlink(name));
 }
 
 namespace {
