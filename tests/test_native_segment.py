@@ -457,6 +457,7 @@ def test_another_major_version_is_refused(unique_name: str) -> None:
 def test_a_segment_of_0_12_names_its_release(unique_name: str) -> None:
     """Refuse a segment whose offset 8 holds core major 1 and name sharedbox 0.12 as its maker."""
     segment = create(unique_name)
+    # core 1.0, box layout 3.3: the words 0.12 wrote at offsets 8 to 15
     patch_header(unique_name, 8, "<Q", 1 | 3 << 32 | 3 << 48)
     with pytest.raises(SchemaMismatchError, match="sharedbox 0.12 or earlier"):
         attach(unique_name)
