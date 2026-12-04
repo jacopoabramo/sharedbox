@@ -37,7 +37,12 @@ holds a slot but is awake does not cost the writer a call either.
 A process can be killed while it holds a slot, so the next process that
 registers or attaches checks each taken slot's owner, as
 [Checking a process is alive](checking-a-process-is-alive.md) describes,
-and frees the slots of owners that are gone. A watcher spends nearly all
+and frees the slots of owners that are gone. Freeing a slot takes several
+steps, and the process that frees it can be killed part way too. The slot
+then reads as being freed, so the next process that checks it runs the
+steps that are left. Each slot also counts how often it was claimed, and
+every step checks that count, so a step that runs late does nothing to a
+slot that a new owner has claimed since. A watcher spends nearly all
 its time inside a wait, so that is usually where its process is killed.
 The slot records which count the wait added itself to, and freeing the
 slot takes that 1 back, so later writes stop paying a wake call for a

@@ -190,8 +190,8 @@ version 2.0, from offset 0:
   `u32`, `schema_hash`, `create_id`, `creator_start`,
   `creator_pidns`, `creator_pid`, `waiter_slots`, `size`.
 - Box line 1, at offset 64: `seq` (sequence lock; the generation is
-  `seq >> 1`, there is no generation field), `writer_pid`, `wake_word`,
-  `waiters` and `sleepers`, which writes and waits change; then written
+  `seq >> 1`, there is no generation field), `writer_pid`, `wake_word`, a
+  reserved word and `sleepers`, which writes and waits change; then written
   once at creation `field_count`, `record_size`, `record`,
   `types_size`, `metadata_size` and `metadata` (the offset of the
   metadata area, 0 for none); last `metadata_head`, the newest metadata
@@ -203,10 +203,11 @@ version 2.0, from offset 0:
   for kinds 64 and up, else 0; entries inside descriptions have the same
   shape), then the write counts, each a `u64` at the start of its own
   64-byte line, the first line at the first multiple of 64 after the table,
-  then `waiter_slots` slots of 32 bytes (`owner_start`, `owner_pidns`,
-  `owner_pid`, `interrupt`, `asleep_on`: the offset of the count the
+  then `waiter_slots` slots of 32 bytes (`owner`, the owner word
+  `pid << 32 | gen << 8 | state`; `start` and `pidns`, the owner's stamps;
+  `asleep_on`, the guard word `gen << 8 | index` of the sleeper count the
   slot's current wait added 1 to, which freeing a dead owner's slot takes
-  back), then the description table of `types_size` bytes. Kinds are 0 to 5, 6 to 12 (fixed-size
+  back; `interrupt`), then the description table of `types_size` bytes. Kinds are 0 to 5, 6 to 12 (fixed-size
   scalars), 13 to 23 (fixed-width numbers and `datetime64`), and 64 to 77
   (described types; 75, an array up to a maximum shape, in a stream
   item or a box field, written as its shape line and the elements in use;

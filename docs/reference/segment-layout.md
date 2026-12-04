@@ -127,7 +127,7 @@ struct header {                     // sharedbox::header, 128 bytes
     uint64_t seq;                   // 64  sequence lock: even when free, odd while writing
     uint32_t writer_pid;            // 72  holder of the write lock, 0 if none
     uint32_t wake_word;             // 76  futex word (Linux)
-    uint32_t waiters;               // 80  occupied waiter slots
+    uint32_t reserved0;             // 80  zero
     uint32_t sleepers;              // 84  threads inside a wait on this box
     uint16_t field_count;           // 88  1 to 256
     uint16_t reserved1;             // 90  zero
@@ -142,14 +142,14 @@ struct header {                     // sharedbox::header, 128 bytes
 ```
 
 The common line is written once at creation. Line 1 starts with the words
-that writes and waits change (`seq`, `writer_pid`, `wake_word`, `waiters`,
+that writes and waits change (`seq`, `writer_pid`, `wake_word` and
 `sleepers`), so a write touches one header line, then holds geometry
 written once at creation, bytes 88 to 119, and ends with `metadata_head`,
 which each added metadata version changes. Attach copies the common line
 and bytes 88 to 119, never the changing words, and uses only the copy.
 
-The metadata fields use the last spare bytes of line 1, so only `reserved1`
-(two bytes) and `reserved2` (four) are left. A reader accepts a mapping
+The metadata fields use the last spare bytes of line 1, so only `reserved0`
+(four bytes), `reserved1` (two) and `reserved2` (four) are left. A reader accepts a mapping
 larger than its geometry needs (see Attach), which lets a later minor
 version add after the metadata area. There is one header per box, and
 readers and writers touch only line 1. The waiter slots, not the header, are
@@ -206,12 +206,11 @@ with three fields and 64 slots stays in one page up to about 1.7 KB of record
 
   ```cpp
   struct waiter_slot {              // sharedbox::waiter_slot
-      uint64_t owner_start;         // 0   process start time, see Liveness
-      uint64_t owner_pidns;         // 8   pid namespace, see Liveness; 0 on Windows
-      uint32_t owner_pid;           // 16  0 = free
-      uint32_t interrupt;           // 20  set by interrupt(), cleared by the waiter
-      uint32_t asleep_on;           // 24  offset of the count the current wait added 1 to; 0 = none
-      uint32_t reserved;            // 28  0
+      uint64_t owner;               // 0   owner word: pid << 32 | gen << 8 | state
+      uint64_t start;               // 8   owner's start time, see Liveness; 0 until stamped
+      uint64_t pidns;               // 16  owner's pid namespace, see Liveness; 0 on Windows
+      uint32_t asleep_on;           // 24  guard word: gen << 8 | index of the sleeper count; 0 = none
+      uint32_t interrupt;           // 28  set by interrupt(), cleared by the waiter
   };
   ```
 
@@ -696,8 +695,7 @@ struct stream_header {              // sharedbox::stream_header, 256 bytes
     uint32_t space_word;            // 192  the sender sleeps on it (Linux)
     uint32_t lossless_readers;      // 196  open lossless readers
     uint32_t data_waiting;          // 200  reader threads asleep on data_word
-    uint32_t waiters;               // 204  claimed waiter slots
-    uint8_t  reserved4[48];         // 208  zero
+    uint8_t  reserved4[52];         // 204  zero
 };
 
 struct reader_entry {               // sharedbox::reader_entry, 64 bytes
@@ -710,8 +708,7 @@ struct reader_entry {               // sharedbox::reader_entry, 64 bytes
 };
 ```
 
-- `waiters` and the waiter slots are the core's; see Waiter slots. A waiter
-  slot's index is not tied to a reader entry's index.
+- The waiter slots are the core's; see Waiter slots. A waiter slot's index is not tied to a reader entry's index.
 - `release_floor` is a position, 0 until a sender first releases a reader.
   Only the sender stores it, and it only grows. A lossless reader whose
   `position` is below it does not hold the sender back; see Send and receive.
@@ -997,78 +994,87 @@ Every shared word is a plain integer in the mapping, accessed through
 
 - `waiter_slots` is set at creation: the `max_waiters` class keyword,
   default 64, 1 to 4096.
-- Register: first free every slot whose owner is dead (Liveness). Claim a
-  slot with a compare-and-swap of `owner_pid` from 0 to this process's
-  pid, then increment `waiters`, clear `interrupt`, store `owner_pidns` and
-  last `owner_start` (release). A slot with a nonzero `owner_start` has
-  always been counted, so freeing it may decrement `waiters`. A slot whose
-  `owner_start` is still 0 belongs to a claim in progress; if its pid is no
-  longer running, the claimer died mid-claim and the slot is freed without
-  a decrement. A claimer killed between its compare-and-swap and its
-  increment therefore cannot push `waiters` below the true count; one
-  killed after the increment leaves it one too high, which costs a system
-  call on each wake and never loses one. No slot free gives
+- Owner word: a slot's `owner` is `pid << 32 | gen << 8 | state`. The
+  state is free (0), claiming (1), owned (2) or freeing (3); ended (4) is
+  for a stream's sender only. `gen` counts the slot's claims in 24 bits,
+  from 1, and goes from 16,777,215 back to 1, skipping 0. A free slot keeps
+  the generation of its last owner, and a new segment's slots are all
+  zero: free, generation 0. `start` and `pidns`, the stamps, are 0 until
+  an owner stamps them.
+- Guard word: while a wait runs in the slot, `asleep_on` holds
+  `gen << 8 | index`, the generation of the owner's claim and the index of
+  the sleeper count the wait added 1 to. A box has one, `sleepers`, at
+  index 0; a stream has `data_waiting` at index 0 and `space_waiting` at
+  index 1. Since no generation is 0, `asleep_on` is 0 only when no wait
+  runs.
+- Register: first finish every free that stalled and free every slot
+  whose owner is dead (Liveness). Then claim a slot in three steps:
+  1. change `owner` from `free(g)` to `claiming(pid, g + 1)` with a
+     compare-and-swap;
+  2. clear `interrupt`, store `pidns`, then `start` (release);
+  3. change `owner` from `claiming(pid, g + 1)` to `owned(pid, g + 1)`
+     with a compare-and-swap.
+
+  If step 3 fails, another process judged the claimer dead and freed the
+  slot in between, and the claimer claims again. No free slot gives
   `status::no_slot`.
-- Free a dead owner's slot: change `owner_start` with a compare-and-swap
-  from the value read to `UINT64_MAX - 1` (the `start_freeing` marker),
-  which is never a start time on Linux (clock ticks since boot) or Windows
-  (FILETIME). Only the process whose compare-and-swap succeeds goes on,
-  and every scan skips a slot holding the marker. It then checks that
-  `owner_pid` still holds the pid it read; if not, it puts the old
-  `owner_start` back and leaves the slot to its new owner. Otherwise it
-  decrements `waiters` if the value it read was nonzero, then exchanges
-  `asleep_on` for 0. If the old value is the offset of a count this kind
-  keeps (a box's `sleepers` at 84; a stream's `space_waiting` at 168 or
-  `data_waiting` at 200), the owner died inside a wait and the freer
-  subtracts 1 from that count; any other value is ignored, so a corrupt
-  slot cannot make the freer write elsewhere. It then stores
-  `owner_pidns = 0`, then `owner_pid = 0` (release), and last changes
-  `owner_start` from the marker to 0 with a compare-and-swap, which fails
-  harmlessly once a new claimer has stored its own.
-- A scan reads `owner_pid`, then `owner_start` and `owner_pidns`, then
-  `owner_pid` again, and skips the slot if the pid changed: otherwise a
-  slot freed and claimed between the first two reads would pair the dead
-  pid with the new owner's start, and the compare-and-swap would mark a
-  live slot.
-- Release: store `owner_start = 0` (release), decrement `waiters`, store
-  `owner_pidns = 0`, then `owner_pid = 0` (release). A handle frees only a
-  slot it claimed that still records its own `(pid, start, pidns)`; a
-  child created by `fork` inherits its parent's claims but leaves them to
-  the parent.
+- A scan reads `owner`, then the stamps, then `owner` again, and skips the
+  slot if the word changed. The generation makes this exact: two claims by
+  the same pid differ in it. An owned slot's owner is judged by its pid
+  and stamps, a claiming slot's by the stamps written so far. A free
+  clears the stamps, so they never belong to a previous owner, and on
+  Linux a claim whose `pidns` is still 0 counts as alive.
+- Free: a compare-and-swap changes `owner` from `owned(pid, g)`, or from a
+  dead `claiming(pid, g)`, to `freeing(pid, g)`. The freer then reads the
+  stamps, checks that `owner` still holds `freeing(pid, g)`, and runs
+  three steps. Each is a compare-and-swap keyed on `g` or on a value read
+  under the freeing word, so a step that runs twice changes nothing the
+  second time:
+  1. change `asleep_on` from a guard word of generation `g` to 0, and only
+     if that succeeds subtract 1 from the count its index names. An index
+     that names no count this kind keeps is cleared without a
+     subtraction, so a corrupt slot cannot make the freer write elsewhere;
+  2. change `start` from the value read to 0, and only if that succeeds
+     change `pidns` from the value read to 0;
+  3. change `owner` from `freeing(pid, g)` to `free(g)`.
+- Any process that finds a slot in freeing runs the same steps, whether the
+  freer before it died, stalled or still runs, so a free that stopped part
+  way always finishes. A freer that runs late, after the slot went free and
+  was claimed again, changes nothing: the owner word and the guard word
+  carry the new generation, and the new owner's stamps differ from the
+  values the freer read.
+- Release: the owner's own release takes the same path from its own
+  `owned` word. A handle frees only a slot it claimed that is owned under
+  its own `(pid, start, pidns)`; a child created by `fork` inherits its
+  parent's claims but leaves them to the parent.
 - A thread waits in a slot it holds, one thread at a time, and a slot is
   not released while a wait in it runs. The Python watcher registers one slot
   for its lifetime, and a one-off `Segment.wait()` without a slot claims
   one for the call.
 - The slot table and the protocol above are the core's, shared by every
-  kind. A box's `waiters` is the count of claimed slots in its header; a
-  stream's is `waiters` in its line 3, and the stream sizes its table at
-  `max_readers + 1`.
+  kind; a stream sizes its table at `max_readers + 1`. No count of claimed
+  slots is stored: a program that needs one reads the owner words.
 
-Known limits, each after a process is killed at one specific step:
+Known limits:
 
-- A freer killed while holding the marker, before it clears `owner_pid`,
-  leaves the slot unusable until the segment is created again, and
-  `waiters` one too high if it was killed before its decrement. Killed
-  after it won the slot and before its subtraction of the sleeper count, it
-  leaves that count one too high and the slot stuck with the marker.
-- An owner killed between its exit exchange of `asleep_on` and its
-  subtraction of the sleeper count leaves that count one too high.
-- An owner killed partway through a release leaves a slot with no start,
-  which is freed without a decrement, so `waiters` stays one too high if
-  the kill came before the decrement. On Linux, a kill after
-  `owner_pidns = 0` leaves a namespace of 0, which is never freed (see
-  Liveness); the count stays correct.
-- A claimer killed on Linux before it stores `owner_pidns` leaves the slot
-  stuck the same way, and counted once too many if it had already
-  incremented `waiters`.
-- The check that `owner_pid` still holds the pid cannot tell an unstamped
-  claimer from another one with the same pid, which needs the pid to be
-  reused within a few instructions.
-- A thread killed inside a wait after it adds 1 to the sleeper count and
-  before it stores the count's offset in `asleep_on` leaves that count one
-  too high, for a box and for a stream alike. Killed later in the wait,
-  before its exit exchange of `asleep_on`, it leaves `asleep_on` set, and
-  freeing its slot takes the 1 back.
+- An owner killed between adding 1 to a sleeper count and storing its
+  guard word, or an owner or freer killed between taking a guard word back
+  and subtracting, leaves that count one too high. Whoever resumes such a
+  free finds the guard word already 0 and skips the subtraction, so the
+  count is never too low.
+- On Linux, a claimer killed before it stores `pidns` leaves the slot
+  claimed for good, since an unstamped claim counts as alive.
+- A live claimer judged dead, as by a process that sits in another pid
+  namespace, has its slot freed and claimed again, and its late stamp
+  stores can overwrite the new owner's stamps.
+- A stalled freer acts on a new owner only if the slot's generation wraps,
+  16,777,215 claims, while it is stalled.
+- A late freer clears a new owner's stamps only if that owner started in
+  the same clock tick and pid namespace as the dead one, so that the values
+  the freer compares against match. The owner then no longer finds the
+  slot its own and cannot release it. On Linux the slot then counts as
+  alive and stays claimed until the segment is created again; on Windows
+  it is freed once the owner exits.
 
 A count that is too high costs a system call on each write; it never loses
 a wake-up.
@@ -1076,15 +1082,17 @@ a wake-up.
 ### Wait and wake
 
 - Wait (slot `i`, last seen generation `g`, timeout):
-  - Add 1 to `sleepers`, then store its offset, 84, in slot `i`'s
-    `asleep_on`, both sequentially consistent, for the whole wait. Then
+  - Add 1 to `sleepers`, then store the guard word `gen << 8 | 0` in slot
+    `i`'s `asleep_on`, `gen` being the generation of the slot's owner word,
+    both sequentially consistent, for the whole wait. Then
     load `wake_word` (sequentially consistent), then return at once if
     `seq >> 1 != g` or slot `i`'s `interrupt` is set (clearing it with a
     compare-and-swap).
-  - On every return, exchange `asleep_on` for 0 and subtract 1 from
-    `sleepers` only if the exchange gave a nonzero value. The order keeps
-    the count from going below the number of threads inside a wait: a
-    freer of the slot takes the 1 back only after the store, and only once.
+  - On every return, change `asleep_on` from that guard word to 0 with a
+    compare-and-swap, and subtract 1 from `sleepers` only if it succeeds.
+    The order keeps the count from going below the number of threads inside
+    a wait: a freer of the slot takes the 1 back only after the store, and
+    only once.
   - Linux: `FUTEX_WAIT` (shared, not private) on `wake_word` with the value
     loaded before the check, so a write in between makes the call return
     at once.
@@ -1118,7 +1126,8 @@ a wake-up.
   set, or the timeout passes. A box counts the threads inside a wait in
   `sleepers`, a stream the threads asleep on each word in `data_waiting`
   and `space_waiting`; a wake is made only when the count is not 0. Each
-  wait names its count in its slot's `asleep_on` as a box's wait does.
+  wait stores its guard word in its slot's `asleep_on` as a box's wait
+  does.
   On Windows a wake sets the event of every claimed slot, so the other end
   of a stream may wake and sleep again. `interrupt` on a stream end adds 1
   to that end's word and wakes it on Linux, and sets that slot's event on
@@ -1149,7 +1158,7 @@ A process is named by its pid and its start time.
   `/proc/<pid>/stat` shifts a start time by the reading process's time
   namespace. A kernel without time namespaces leaves the upper bits 0, and
   a `/proc/self/ns/time` that exists but cannot be read makes the whole
-  value 0. A slot whose `owner_pidns` differs
+  value 0. A slot whose recorded namespace differs
   from the checking process's own counts as alive, because its pid cannot
   be checked from there; only its owner, or creating the segment again,
   frees it. This covers containers that share `/dev/shm` but not a pid
@@ -1292,8 +1301,9 @@ each step that ends without a change, it checks the processes it waits for
 with the rules of Liveness:
 
 - A sender waiting for space frees the entries of readers whose process has
-  exited, with the `start_freeing` exchange that waiter slots use (see
-  Waiter slots). For each it sets `mode` to 0, subtracts 1 from
+  exited. Only the process that changes the entry's `owner_start` from the
+  value it read to `UINT64_MAX - 1` (the `start_freeing` marker, never a
+  start time) with a compare-and-swap goes on. For each it sets `mode` to 0, subtracts 1 from
   `lossless_readers` if the mode was lossless, clears the owner, and adds 1
   to `readers_epoch` once for the scan. It then frees the waiter slots of
   dead processes. `reader()` does the same before it claims anything.
@@ -1323,19 +1333,17 @@ Known limits:
   receives with a timeout of 0 never sees the stream end after its sender
   dies.
 - A process killed while it waits, after it adds 1 to `data_waiting` or
-  `space_waiting` and before it stores the count's offset in its slot's
-  `asleep_on`, leaves that count one too high for good. That costs a wake
-  call on each send or receive; no wake is lost. Killed later in the wait,
-  before its exit exchange of `asleep_on`, it leaves the offset, and freeing
-  its waiter slot takes the 1 back. Killed between that exchange and its
-  subtraction, it leaves the count one too high. A freer of its slot killed
-  after it won the slot and before its subtraction leaves the count one too
-  high and the slot stuck with the marker.
+  `space_waiting` and before it stores its guard word in its slot's
+  `asleep_on`, or between taking the guard word back and its subtraction,
+  leaves that count one too high for good, and so does a freer of its slot
+  killed between taking the guard word and its subtraction. That costs a
+  wake call on each send or receive; no wake is lost. Killed while its
+  guard word is stored, it leaves the guard word, and freeing its waiter
+  slot takes the 1 back.
 - A process killed in the few instructions between setting `sender_start` to
   `start_freeing` and its next store leaves `sender_start` at
   `start_freeing`. Every later `sender()` then gives `status::busy`, and
-  readers wait until their timeout instead of getting `status::ended`. The
-  waiter slots have the same limit.
+  readers wait until their timeout instead of getting `status::ended`.
 - A process killed while it frees a reader entry leaves the entry unusable
   until the stream is created again.
 - A waiting end spins for up to 1000 checks before it sleeps, which uses a
@@ -1565,7 +1573,6 @@ public:
     result<std::uint16_t> register_waiter();
     void release_waiter(std::uint16_t slot) noexcept;
     bool waiter_held(std::uint16_t slot) const noexcept;
-    std::uint32_t waiters() const noexcept;
     std::uint32_t sleepers() const noexcept;
     result<wake> wait(std::uint16_t slot, std::uint64_t last_generation, seconds timeout);
     result<void> interrupt(std::uint16_t slot);
