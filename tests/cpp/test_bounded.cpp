@@ -19,6 +19,11 @@ using namespace sharedbox;
 
 namespace {
 
+template <class T> void refused_range(const result<T> &r) {
+    REQUIRE_FALSE(r);
+    CHECK(r.error().code == status::range);
+}
+
 template <class T> std::span<const std::byte> bytes_of(const T &value) {
     return std::as_bytes(std::span(&value, 1));
 }
@@ -165,6 +170,30 @@ TEST_CASE("a dict replaces the value of an equal key and keeps insertion order o
     const auto gone = dict_find(c.field, c.type, bytes_of(one));
     REQUIRE(gone);
     CHECK_FALSE(gone->has_value());
+}
+
+TEST_CASE("a set or dict holding a kind this header does not know refuses every helper") {
+    collection_box set("bounded-unknown-set", kind_set, set_of(30, 1, 2), 8);
+    CHECK(set.type.holds_unknown());
+    const std::int8_t three = 3;
+    refused_range(set_add(set.field, set.type, bytes_of(three)));
+    refused_range(set_contains(set.field, set.type, bytes_of(three)));
+    refused_range(set_erase(set.field, set.type, bytes_of(three)));
+
+    // dict[int8, kind 30] laid out as dict[int8, int]: the value of 8 bytes at 8, aligned to 8.
+    table_builder t;
+    t.head(kind_dict, 2, 56);
+    t.capacity(3);
+    t.entry(0, kind_int8, 1);
+    t.put(stored_field{8, 8, 30, 3, 0, 0});
+    t.pad();
+    collection_box dict("bounded-unknown-dict", kind_dict, t, 56);
+    CHECK(dict.type.holds_unknown());
+    const std::int64_t value = 30;
+    refused_range(dict_put(dict.field, dict.type, bytes_of(three), bytes_of(value)));
+    refused_range(dict_find(dict.field, dict.type, bytes_of(three)));
+    refused_range(dict_erase(dict.field, dict.type, bytes_of(three)));
+    CHECK((set.length() == 0 && dict.length() == 0));
 }
 
 namespace {

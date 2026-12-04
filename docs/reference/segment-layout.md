@@ -860,7 +860,7 @@ whatever its kind: `layout_major` at offset 8 and `layout_minor` at offset
   a member of that size and alignment.
 - A reader opens and reads a field or a stream's item of a kind it does
   not know, or one holding such a member, and `type_view::holds_unknown`
-  tells the second apart. It never writes one: `write`, `write_held` and
+  reports both. It never writes one: `write`, `write_held` and
   the steps of an `attr` return `status::range` for such a field, and
   `stream::sender` returns it for such an item. The Python extension,
   which converts every value, refuses such a box or stream with
@@ -1602,8 +1602,8 @@ every wait for another writer's lock, as timed out, once it is true.
 The header also declares these names:
 
 - `type_view` and `handle::field_type(index)`: a field's type, read from
-  its description. `holds_unknown()` is true for a type with a member, at
-  any depth, of a kind the header does not know. `handle::types_table()`
+  its description. `holds_unknown()` is true for a type of a kind the
+  header does not know, or with a member of such a kind at any depth. `handle::types_table()`
   returns the table's bytes. For
   an `attr`, `attr_flags()` gives its flags byte, and `value_offset()`,
   `timestamp_offset()` and `setpoint_offset()` give where each part starts
@@ -1632,8 +1632,9 @@ The header also declares these names:
   bit of a naive time or datetime 0, so the Python side finds it. `set_add`,
   `set_contains`, `set_erase` and `dict_erase` return a `bool`, `dict_find`
   the slot of the key or an empty optional, and `dict_put` nothing.
-  `status::range` is a type of another kind, a field, element, key or value
-  of another size, a new element or key in a full set or dict, or one Python
+  `status::range` is a type of another kind, a type that is or holds a
+  kind the header does not know, a field, element, key or value of another
+  size, a new element or key in a full set or dict, or one Python
   refuses (a NaN, a NaT, an aware time, a presence byte of 2 or a `str` over
   its capacity); a search or removal reports such an element as not found.
   `status::corrupt` is a length above the capacity and `status::os` a copy of

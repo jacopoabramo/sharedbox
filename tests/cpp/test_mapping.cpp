@@ -235,6 +235,8 @@ TEST_CASE("open accepts a kind it does not know") {
     auto opened = handle::open(name, seconds(1.0));
     REQUIRE(opened.has_value());
     CHECK((opened->field(1).kind == 24 && opened->field(1).offset == 9 && opened->field(1).capacity == 16));
+    CHECK(opened->field_type(1).holds_unknown());
+    CHECK_FALSE(opened->field_type(0).holds_unknown());
     const char text[16] = "opaque bytes";
     const sharedbox::value value{1, std::as_bytes(std::span(text))};
     const auto written = opened->write({&value, 1}, seconds(1.0));
