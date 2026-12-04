@@ -12,7 +12,6 @@ import logging
 import os
 import queue
 import secrets
-import struct
 import sys
 import threading
 import time
@@ -66,6 +65,7 @@ from ._types import (
     Table,
     TypeSpec,
     misplaced_max_array,
+    pack_entry,
     parse,
 )
 
@@ -132,10 +132,13 @@ def item_of(hint: object, label: str | None = None) -> Item:
     if misplaced_max_array(spec):
         raise TypeError(f"{label}: {MAX_ARRAY_PLACES}")
     table = Table()
-    entry = table.entry(spec, 0)
-    # The field's capacity, as a box field holds it: the entry's extra, or the size of a fixed kind.
-    _, size, _, _, _, extra = struct.unpack("<IIBBHI", entry)
-    low = extra if spec.described or spec.kind in PREFIXED else size
+    # The field's capacity, as a box field holds it: the description's offset, the capacity of a
+    # prefixed kind, or the size of a fixed kind.
+    if spec.described:
+        low = table.describe(spec)
+    else:
+        low = spec.capacity if spec.kind in PREFIXED else spec.size
+    entry = pack_entry(spec, 0, low if spec.described else spec.entry_extra)
     if spec.bytearray:
         table.bytearrays.append((-1, 0))
     if spec.read_as is not None or spec.write_as is not None:
