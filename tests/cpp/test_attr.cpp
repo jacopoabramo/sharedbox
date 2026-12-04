@@ -153,7 +153,10 @@ TEST_CASE("an attr description parses with the size of its parts") {
     SUBCASE("settable whose argument is not T") {
         CHECK(parse(attr({{kind_int, 8}}, {{kind_float, 8}}, attr_settable | attr_request)) == status::corrupt);
     }
-    SUBCASE("flags 1") { CHECK(parse(attr({{kind_int, 8}}, {}, 1)) == status::corrupt); }
+    SUBCASE("flags 1") {
+        CHECK(parse(attr({{kind_int, 8}}, {{kind_int, 8}}, attr_request)) == status::ok);
+        CHECK(parse(attr({{kind_int, 8}}, {{kind_int, 8}}, 1 | attr_request)) == status::corrupt);
+    }
     SUBCASE("settable without a value") {
         CHECK(parse(attr(std::nullopt, {{kind_int, 8}}, attr_settable | attr_request)) == status::corrupt);
     }
