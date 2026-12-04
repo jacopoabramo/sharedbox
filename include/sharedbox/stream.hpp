@@ -62,8 +62,7 @@ struct stream_header {
     std::uint32_t space_word;
     std::uint32_t lossless_readers;
     std::uint32_t data_waiting;
-    std::uint32_t waiters;
-    std::uint8_t reserved4[48];
+    std::uint8_t reserved4[52];
 };
 
 // One line of the reader table. owner_pid is 0 when the entry is free, mode 0 until its reader has a
@@ -91,7 +90,7 @@ static_assert(offsetof(stream_header, write_pos) == 128 && offsetof(stream_heade
               offsetof(stream_header, readers_epoch) == 164 && offsetof(stream_header, space_waiting) == 168 &&
               offsetof(stream_header, release_floor) == 176 && offsetof(stream_header, metadata_head) == 184);
 static_assert(offsetof(stream_header, space_word) == 192 && offsetof(stream_header, lossless_readers) == 196 &&
-              offsetof(stream_header, data_waiting) == 200 && offsetof(stream_header, waiters) == 204);
+              offsetof(stream_header, data_waiting) == 200 && offsetof(stream_header, reserved4) == 204);
 static_assert(sizeof(reader_entry) == 64 && alignof(reader_entry) == 8);
 static_assert(offsetof(reader_entry, position) == 0 && offsetof(reader_entry, owner_start) == 8 &&
               offsetof(reader_entry, owner_pidns) == 16 && offsetof(reader_entry, owner_pid) == 24 &&
@@ -109,8 +108,7 @@ static_assert(offsetof(stream_header, sender_pid) % detail::align32 == 0 &&
               offsetof(stream_header, space_waiting) % detail::align32 == 0 &&
               offsetof(stream_header, space_word) % detail::align32 == 0 &&
               offsetof(stream_header, lossless_readers) % detail::align32 == 0 &&
-              offsetof(stream_header, data_waiting) % detail::align32 == 0 &&
-              offsetof(stream_header, waiters) % detail::align32 == 0);
+              offsetof(stream_header, data_waiting) % detail::align32 == 0);
 static_assert(offsetof(reader_entry, owner_pid) % detail::align32 == 0 &&
               offsetof(reader_entry, mode) % detail::align32 == 0);
 
@@ -273,16 +271,15 @@ inline status bind_stream(stream_state &s, void *segment, const stream_header &h
     s.layout_major = h.common.layout_major;
     s.layout_minor = h.common.layout_minor < layout_minor ? h.common.layout_minor : layout_minor;
     s.waiters.slots = reinterpret_cast<waiter_slot *>(base + shape.waiters);
-    s.waiters.claimed = &s.hdr->waiters;
     s.waiters.base = base;
     s.waiters.sleeper_counts = {offsetof(stream_header, data_waiting), offsetof(stream_header, space_waiting)};
     s.waiters.count = h.common.waiter_slots;
     return status::ok;
 }
 
-// Frees the entries of readers whose process has exited, as free_dead_slot frees waiter slots: only the
-// process whose compare-and-swap sets owner_start to start_freeing goes on. Then frees their waiter slots.
-// Known limit: a freer killed in the middle leaves the entry unusable until the stream is created again.
+// Frees the entries of readers whose process has exited: only the process whose compare-and-swap sets owner_start
+// to start_freeing goes on. Then frees their waiter slots. Known limit: a freer killed in the middle leaves the
+// entry unusable until the stream is created again.
 inline void free_dead_readers(stream_state &s) noexcept {
     stream_header &h = *s.hdr;
     bool freed = false;
@@ -327,7 +324,7 @@ struct no_sender_pause {
 };
 
 // Claims the sender recorded as pid seen, whose process has exited, by setting sender_start to start_freeing
-// from the start it read, as free_dead_slot does for a waiter slot. Sender replacement and ending the stream
+// from the start it read. Sender replacement and ending the stream
 // both go through it, so exactly one of them acts on a dead owner. On success start holds the start read
 // and the caller must leave sender_start to its own store. Gives false when the owner is alive, another claim
 // is in progress or sender_pid is no longer seen.
