@@ -154,10 +154,10 @@ version add after the metadata area. There is one header per box, and
 readers and writers touch only line 1. The waiter slots, not the header, are
 the large part of the tail, and `max_waiters` sizes them. Worked example, a box with an `int`, a
 `float` and a `bool` and the default 64 waiter slots: header 128, field table
-24, write counts 24, waiter slots 2048, padding 16, record 24 (the Python side
-rounds a record up to a multiple of 8): 2264 bytes used, one 4 KiB page. A box
-with three fields and 64 slots stays in one page up to about 1.8 KB of record
-(4096 - 2240 = 1856).
+48, write counts 24, waiter slots 2048, padding 56, record 24 (the Python side
+rounds a record up to a multiple of 8): 2328 bytes used, one 4 KiB page. A box
+with three fields and 64 slots stays in one page up to about 1.7 KB of record
+(4096 - 2304 = 1792).
 
 - Version: bytes 8 to 11 are `02 00 00 00` (format 2.0: `layout_major` 2,
   `layout_minor` 0) and bytes 12 to 15 are zero. The version counts the
@@ -165,10 +165,24 @@ with three fields and 64 slots stays in one page up to about 1.8 KB of record
 - Magic: `SBX_BOX_` for a box and `SBX_STRM` for a stream, each read as a
   little-endian `u64`. The magic names the kind, so attach checks it first.
   A box opens only a box, and a stream only a stream (see Stream layout).
-- Field table entry, 8 bytes: `u32 offset`, `u32 capacity_and_kind`: top 8
-  bits the kind code. For kinds below 64 the low 24 bits are the size or
-  capacity; for kinds 64 and up they are the offset of the field's
-  description in the table.
+- Field table entry, 16 bytes. Every entry has this shape, in the field
+  table, inside a description body and as a stream's item:
+
+  ```cpp
+  struct stored_field {             // sharedbox::stored_field
+      uint32_t offset;              //  0  from the start of the record or of the value holding it
+      uint32_t size;                //  4  bytes the value takes, a length prefix included
+      uint8_t  kind;                //  8  the kind code
+      uint8_t  align_log2;          //  9  the value's alignment is 1 << align_log2, at most 64
+      uint16_t reserved;            // 10  zero
+      uint32_t extra;               // 12  see below
+  };
+  ```
+
+  `extra` is the capacity of a `str`, `bytes` or `decimal`, the offset of
+  the description in the table for a kind from 64 on, and 0 for every other
+  kind. The size and the alignment are the entry's span; Kind codes gives
+  them for each kind.
 - Offsets are the creator's choice. The Python side places fields, and the
   members of a record or tuple, in declared order, each at the first
   multiple of its alignment after the one before it, as a C compiler
@@ -217,32 +231,32 @@ with three fields and 64 slots stays in one page up to about 1.8 KB of record
 
 ### Kind codes
 
-| code | kind | entry's low 24 bits | size, alignment |
+| code | kind | entry's `extra` | size, alignment |
 | --- | --- | --- | --- |
-| 0 | bool | 1 | 1, 1 |
-| 1 | int | 8 | 8, 8 |
-| 2 | float | 8 | 8, 8 |
+| 0 | bool | 0 | 1, 1 |
+| 1 | int | 0 | 8, 8 |
+| 2 | float | 0 | 8, 8 |
 | 3 | str | capacity | 4 + capacity, 4 |
 | 4 | bytes | capacity | 4 + capacity, 4 |
-| 5 | ref | 256 | 256, 8 |
-| 6 | complex | 16 | 16, 8 |
-| 7 | date | 4 | 4, 4 |
-| 8 | time | 16 | 16, 8 |
-| 9 | datetime | 16 | 16, 8 |
-| 10 | timedelta | 12 | 12, 4 |
-| 11 | uuid | 16 | 16, 1 |
+| 5 | ref | 0 | 256, 8 |
+| 6 | complex | 0 | 16, 8 |
+| 7 | date | 0 | 4, 4 |
+| 8 | time | 0 | 16, 8 |
+| 9 | datetime | 0 | 16, 8 |
+| 10 | timedelta | 0 | 12, 4 |
+| 11 | uuid | 0 | 16, 1 |
 | 12 | decimal | capacity | 4 + capacity, 4 |
-| 13 | int8 | 1 | 1, 1 |
-| 14 | int16 | 2 | 2, 2 |
-| 15 | int32 | 4 | 4, 4 |
-| 16 | uint8 | 1 | 1, 1 |
-| 17 | uint16 | 2 | 2, 2 |
-| 18 | uint32 | 4 | 4, 4 |
-| 19 | uint64 | 8 | 8, 8 |
-| 20 | float16 | 2 | 2, 2 |
-| 21 | float32 | 4 | 4, 4 |
-| 22 | complex64 | 8 | 8, 4 |
-| 23 | datetime64 | 8 | 8, 8 |
+| 13 | int8 | 0 | 1, 1 |
+| 14 | int16 | 0 | 2, 2 |
+| 15 | int32 | 0 | 4, 4 |
+| 16 | uint8 | 0 | 1, 1 |
+| 17 | uint16 | 0 | 2, 2 |
+| 18 | uint32 | 0 | 4, 4 |
+| 19 | uint64 | 0 | 8, 8 |
+| 20 | float16 | 0 | 2, 2 |
+| 21 | float32 | 0 | 4, 4 |
+| 22 | complex64 | 0 | 8, 4 |
+| 23 | datetime64 | 0 | 8, 8 |
 | 64 | enum | description offset | 2, 2 |
 | 65 | flag | description offset | 8, 8 |
 | 66 | literal | description offset | 2, 2 |
@@ -258,12 +272,12 @@ with three fields and 64 slots stays in one page up to about 1.8 KB of record
 | 76 | attr | description offset | from the description |
 | 77 | timed | description offset | from the description |
 
-A field of a kind the reader does not know is opened as opaque bytes: a
-kind below 64 is sized by its entry, one from 64 by its description's
-head. A member entry inside a description records no size, so a reader
-refuses, with `status::unsupported`, a description that holds a kind it
-does not know. A described size is a multiple of its alignment, except an
-array's and a `max_array`'s: their size is their data, after the 64-byte
+A value of a kind the reader does not know, a field or a member at any
+depth, is opened as opaque bytes of its entry's span, and its description,
+if it has one, is never read.
+
+A described size is a multiple of its alignment, except an array's and a
+`max_array`'s: their size is their data, after the 64-byte
 shape line for a `max_array`, and their alignment 64. A `str`, `bytes` or
 `decimal` takes 4 bytes plus its capacity at alignment 4, so its size need
 not be a multiple of 4 either. A field or member that follows one of these
@@ -357,8 +371,10 @@ Little-endian.
 The description table follows the waiter slots. Each description is an
 8-byte head, `u8 kind`, `u8 flags` (zero, except for an `attr`),
 `u16 count`, `u32 size`, a body, and zero padding to a multiple of 8. An
-entry inside a body has the shape of a field table entry, with the offset
-counted from the start of the value. A name is a `u16` length, then UTF-8.
+entry inside a body is a 16-byte `stored_field`, with the offset counted
+from the start of the value; the bytes before the first entry of a body are
+a multiple of 8, so every entry starts 8-aligned. A name is a `u16` length,
+then UTF-8.
 
 | kind | count | body |
 | --- | --- | --- |
@@ -369,8 +385,8 @@ counted from the start of the value. A name is a `u16` length, then UTF-8.
 | union | 2 to 255 | `count` entries; member `i` has tag `i` |
 | record | 1 to 256 | `count` entries, then `count` member names |
 | tuple | 1 to 256 | `count` entries |
-| list, set | 1 | `u32` capacity, then the element's entry |
-| dict | 2 | `u32` capacity, then the key's entry and the value's |
+| list, set | 1 | `u32` capacity, 4 zero bytes, then the element's entry |
+| dict | 2 | `u32` capacity, 4 zero bytes, then the key's entry and the value's |
 | array | 0 | `u8` DLPack code, `u8` bits, `u16` lanes (1), `u8` ndim (1 to 8), 3 zero bytes, then `ndim` `u64` dimensions |
 | max_array | 0 | as `array`, the dimensions being the maximum ones |
 | timed | 1 | one entry, at offset 0 |
@@ -382,9 +398,14 @@ every other; nesting is at most 16 deep; counts are in the ranges above;
 members lie inside their parent, aligned and apart; every size the
 description implies is computed without overflow and matches the head; an
 array's code is one of 0, 1, 2, 4, 5, 6, its bits a multiple of 8 and every
-dimension at least 1. A failure refuses the segment. A reference may only
-be a field, and an array only a field, a record or tuple member, or the
-member of an optional or a `timed`. A `max_array` may only be a box field
+dimension at least 1. Every entry, top-level and member, has a zero
+`reserved` and an `align_log2` of at most 6. An entry of a kind the reader
+knows also has the size and alignment that kind's encoding gives, and an
+`extra` of 0 unless the kind has a capacity or a description; a capacity
+is 1 byte to 1 MiB for a `str`, `bytes` or `decimal`. A failure refuses
+the segment. A reference may only be a field, and an array only a field,
+a record or tuple member, or the member of an optional or a `timed`. A
+`max_array` may only be a box field
 or a stream's item, the value or an argument of an `attr` field, or the
 member of a record, tuple or `timed` reached from one of these through
 records, tuples and `timed` values alone; a `max_array` under any other kind is refused. A `timed` may go wherever a record may.
@@ -645,9 +666,10 @@ struct stream_header {              // sharedbox::stream_header, 256 bytes
     // line 1: written once at creation
     uint64_t capacity;              //  64  slots in the ring, at least 2
     uint64_t slot_size;             //  72  bytes per slot, a multiple of 64
-    uint8_t  reserved1[24];         //  80  zero
+    stored_field item;              //  80  the item's entry, at offset 0
+    uint8_t  reserved1[8];          //  96  zero
     uint32_t types_size;            // 104  bytes of the description table
-    uint32_t item_entry;            // 108  the item's capacity_and_kind
+    uint32_t reserved2;             // 108  zero
     uint32_t max_readers;           // 112  1 to 4095
     uint32_t metadata_size;         // 116  bytes of the metadata area, 0 for none
     uint64_t metadata;              // 120  offset of the metadata area, 0 for none
@@ -694,9 +716,10 @@ struct reader_entry {               // sharedbox::reader_entry, 64 bytes
   64 bytes (an array, or a record holding one) starts 64 bytes in.
   `slot_size` is the end of the item rounded up to a multiple of 64.
 - The item is the bytes of one value in the encodings above, a length prefix
-  included, described by `item_entry` (a `capacity_and_kind` word, as a
-  field table entry has) and the description table. An item of a kind
-  this build does not know is refused.
+  included, described by `item`, an entry as the field table holds, whose
+  offset is 0, and the description table. An item of a kind this build does
+  not know, or holding one at any depth, is refused with
+  `status::unsupported`.
 - The item's `seq` for position `p` is `2p + 1` while the sender writes it
   and `2p + 2` once it is published. 0 means the slot was never written.
   Position `p` lives in slot `p % capacity`.
@@ -822,20 +845,24 @@ whatever its kind: `layout_major` at offset 8 and `layout_minor` at offset
 - A minor version may only add: fields in bytes that are reserved and zero
   in older minors, or features that stay off unless the segment says they
   are on and the reader knows them.
-- That includes field kinds: `handle::open` and `handle::from_capsule`
-  accept a field whose kind code they do not know. Its bytes are otherwise
-  opaque, and the field must lie inside the record without overlapping
-  another. A reader opens and reads a field of a kind it does not know; it
-  never writes one, and `write` returns `status::range` for it. The Python
-  extension, which converts every field, refuses such a segment with
-  `SchemaMismatchError`. A segment that uses an unknown kind inside a
-  described type, or as a stream item, is refused with
-  `status::unsupported`.
-- For an unknown kind below 64, the entry's low 24 bits are the field's
-  whole span in the record (1 byte to 1 MiB), so a future kind with a length
-  prefix counts the prefix in it, and no alignment is asked. For an unknown
-  kind from 64 on, the low 24 bits are the offset of its description, whose
-  head's `size` is the span, and no alignment is asked either.
+- That includes kinds: `handle::open` and `handle::from_capsule` accept a
+  field, or a member of a field at any depth, whose kind code they do not
+  know. The value is the opaque bytes of its entry's span, and its
+  description, if it has one, is never read. The span must have a size of
+  at least 1 byte and an alignment of at most 64, the offset must be a
+  multiple of the alignment, and the value must lie inside its parent, the
+  record or the enclosing value, without overlapping its siblings. A
+  member's parent checks it as it checks a known member: a record's or
+  tuple's lies inside the record and apart from the others, and an
+  optional's, a union's, a list's or a dict's sits where the encoding puts
+  a member of that size and alignment.
+- A reader opens and reads a field of a kind it does not know, or one
+  holding such a member, and `type_view::holds_unknown` tells the second
+  apart. It never writes one: `write`, `write_held` and the steps of an
+  `attr` return `status::range` for it. The Python extension, which
+  converts every value, refuses such a segment with `SchemaMismatchError`,
+  naming the kind. A stream whose item is of an unknown kind, or holds one,
+  is refused with `status::unsupported`.
 - A change to how existing bytes are read or written raises the major.
 - The package takes a semver major step whenever the major changes; before
   1.0, a minor version step does.
@@ -904,17 +931,17 @@ Every shared word is a plain integer in the mapping, accessed through
        2^32 - 4096, then the metadata area: `metadata` and
        `metadata_size` both 0, or `metadata` a multiple of 64 at or after
        the record's end, with `metadata_size` at least 64 and the area
-       inside the mapping, then each field table entry (capacity 1 byte to
-       1 MiB, and the sizes of Kind codes for the fixed kinds, alignment
-       for the known kinds, the field inside the record, no two fields
-       overlapping), then the description table (Descriptions). A field
-       of an unknown kind is opaque (Versioning rules), and a description
-       holding one is `status::unsupported`. Any other failed check is
-       `status::corrupt`.
+       inside the mapping, then each field table entry (its span and
+       `extra` as Descriptions checks every entry, the field inside the
+       record, aligned, no two fields overlapping), then the description
+       table (Descriptions). A value of an unknown kind, a field or a
+       member at any depth, is opaque (Versioning rules). A failed check
+       is `status::corrupt`.
    For `foreign` and `kind_mismatch`, the error's `found` holds the magic
    that was read. For `layout` it holds the version:
    `layout_major << 16 | layout_minor`.
-   For `unsupported` it holds the kind.
+   A box never gives `unsupported`; a stream's open gives it with the kind
+   in `found`.
 4. Copy the field table and use only the copy afterwards. If `metadata`
    is not 0, copy the metadata area's first line, check it (see Metadata)
    and use only that copy too.
@@ -1438,7 +1465,7 @@ inline constexpr std::uint64_t box_magic = 0x5F584F425F584253;       // "SBX_BOX
 inline constexpr std::uint64_t stream_magic = 0x4D5254535F584253;    // "SBX_STRM"
 // Also: the layout constants handle_version, header_size, name_max, max_fields,
 // max_capacity, max_waiter_slots, default_waiter_slots, record_alignment, page_size,
-// max_timeout, default_lock_timeout, kind_shift, capacity_mask, max_types_size,
+// max_timeout, default_lock_timeout, max_types_size,
 // max_type_depth, max_mapping_size, first_described_kind, max_date_ordinal,
 // unix_epoch_ordinal, micros_per_day, max_offset_minutes, literal_none through
 // literal_enum, and the kind codes kind_bool, kind_int, kind_float, kind_str,
@@ -1573,7 +1600,9 @@ every wait for another writer's lock, as timed out, once it is true.
 The header also declares these names:
 
 - `type_view` and `handle::field_type(index)`: a field's type, read from
-  its description. `handle::types_table()` returns the table's bytes. For
+  its description. `holds_unknown()` is true for a type with a member, at
+  any depth, of a kind the header does not know. `handle::types_table()`
+  returns the table's bytes. For
   an `attr`, `attr_flags()` gives its flags byte, and `value_offset()`,
   `timestamp_offset()` and `setpoint_offset()` give where each part starts
   in the field, 0 for a part the `attr` lacks.
@@ -1636,9 +1665,9 @@ The header also declares these names:
   `interrupted`: a stream wait ended by `interrupt()`. `metadata_full`: an
   add to a segment without a metadata area, or to a stream whose ring
   still holds an item sent under a version the add would overwrite.
-  `unsupported`: the segment holds, inside a field or as a stream item, a
-  kind this version does not know, which the error's `found` names; a
-  newer version probably created it.
+  `unsupported`: the stream's item is, or holds, a kind this version does
+  not know, which the error's `found` names; a newer version probably
+  created it.
 - `create` and `write` take raw bytes in the record encoding, without the
   length prefix of `str`, `bytes` and `Decimal`; converting language values
   stays in each binding.
@@ -1806,7 +1835,7 @@ public:
 class stream {                              // move-only; the destructor releases it
 public:
     static result<stream> create(std::string_view name, std::span<const std::byte> types,
-                                 std::uint32_t item_entry, std::uint64_t capacity,
+                                 const stored_field &item, std::uint64_t capacity,
                                  std::uint32_t max_readers, std::uint64_t schema_hash,
                                  const metadata_spec &metadata = {});
     static result<stream> open(std::string_view name, seconds timeout);
@@ -1841,12 +1870,15 @@ public:
 The header also declares the structs `stream_header` and `reader_entry` (see
 Stream layout). Every function returning a `result` is `[[nodiscard]]`.
 
-- `stream::create` takes the item as an `item_entry`, a `capacity_and_kind`
-  word as a field table entry has, and the description table `types` that
-  entry refers to. `status::range` for a name that breaks the rules, a
-  `capacity` below 2, a `max_readers` outside 1 to 4095, a table that does
-  not parse or an item of an unknown kind, or a shape whose slots would
-  pass 2^46 bytes; `status::exists` if the name is taken.
+- `stream::create` takes the item as an entry, a `stored_field` at offset 0
+  with the kind and `extra` set, and the description table `types` that
+  entry refers to. It sets the entry's span from the kind and the
+  description and stores the entry in the header; a nonzero size is
+  checked instead. `status::range` for a name that breaks the rules, an
+  item offset other than 0, a `capacity` below 2, a `max_readers` outside
+  1 to 4095, a table that does not parse, an item of an unknown kind or a
+  size that differs from its kind's, or a shape whose slots would pass
+  2^46 bytes; `status::exists` if the name is taken.
 - `stream::open` compares nothing: the caller compares `schema_hash()` with
   its own. Its errors are those of Attach, and `status::corrupt` for an
   item type or slot size that does not fit.
