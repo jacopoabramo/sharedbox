@@ -337,7 +337,7 @@ TEST_CASE("a box opens with a max_array field and a record holding one") {
 
 TEST_CASE("a max_array value is its shape line and its stored elements") {
     table_builder t;
-    t.head(kind_max_array, 0, 64 + 4 * 3 * 4);
+    t.head(kind_max_array, 0, 128);
     t.put(dl_dtype{1, 32, 1});
     t.put(std::uint8_t{2});
     t.put(std::uint8_t{0});
@@ -346,7 +346,7 @@ TEST_CASE("a max_array value is its shape line and its stored elements") {
     t.put(std::uint64_t{3});
     const std::string name = unique("l3-max-array-value");
     const field_spec spec[1] = {{0, 0, kind_max_array}};
-    auto box = handle::create(name, spec, 64 + 4 * 3 * 4, 1, 4, {}, t.span());
+    auto box = handle::create(name, spec, 128, 1, 4, {}, t.span());
     REQUIRE(box);
     auto value_of = [](std::uint64_t rows, std::uint64_t cols, std::size_t size) {
         std::vector<std::byte> bytes(size);
@@ -362,7 +362,7 @@ TEST_CASE("a max_array value is its shape line and its stored elements") {
     };
     const std::vector<std::byte> good = value_of(2, 3, 64 + 2 * 3 * 4);
     REQUIRE(write(good).has_value());
-    std::vector<std::byte> out(64 + 4 * 3 * 4);
+    std::vector<std::byte> out(128);
     const auto read = box->read(0, out);
     REQUIRE(read);
     CHECK(std::memcmp(out.data(), good.data(), good.size()) == 0);

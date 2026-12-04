@@ -102,9 +102,10 @@ static_assert(header_size % detail::align64 == 0 && sizeof(stored_field) % detai
 static_assert(sizeof(waiter_slot) % detail::align64 == 0 && page_size % alignof(header) == 0);
 namespace detail {
 
-// Bytes the field occupies in the record, the length prefix of str, bytes and decimal included.
+// Bytes the field occupies in the record: for str, bytes and decimal the length prefix and the capacity,
+// rounded up to 4.
 inline std::uint64_t field_span(const field_spec &f) noexcept {
-    return (prefixed(f.kind) ? 4u : 0u) + std::uint64_t{f.capacity};
+    return prefixed(f.kind) ? round_up(4 + std::uint64_t{f.capacity}, 4) : std::uint64_t{f.capacity};
 }
 
 // The field table entry of f before parse_filling sets its span: extra is the capacity of a str, bytes or
@@ -140,7 +141,7 @@ inline status place_fields(field_spec *fields, std::uint16_t count, const type_t
         if (!unknown_ok && !kind_known(t.kind))
             return status::corrupt;
         f.kind = t.kind;
-        f.capacity = prefixed(t.kind) ? t.size - 4 : t.size;
+        f.capacity = prefixed(t.kind) ? t.capacity : t.size;
         if (f.offset % t.alignment != 0 || f.offset > record_size || t.size > record_size - f.offset)
             return status::corrupt;
     }
@@ -337,8 +338,8 @@ public:
     // Takes the write lock for several stores. Readers in every process retry until end_record_write or
     // abort_record_write.
     [[nodiscard]] result<record_write> begin_record_write(seconds lock_timeout);
-    // The whole slot of a field in the record, the length prefix included: 4 + capacity bytes for a field
-    // with one, capacity otherwise. Empty for a field past field_count().
+    // The whole slot of a field in the record, the length prefix and padding included: 4 + capacity rounded
+    // up to 4 bytes for a field with one, capacity otherwise. Empty for a field past field_count().
     [[nodiscard]] std::span<std::byte> held_bytes(const record_write &w, std::uint16_t field) const;
     // Stores the values while the lock is held, counting no write. status::range, with nothing stored, when a
     // value does not fit its field.

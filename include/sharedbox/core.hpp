@@ -1245,7 +1245,7 @@ private:
         if (prefixed(kind)) {
             if (extra == 0 || extra > max_capacity)
                 return status::corrupt;
-            out = {kind, 4 + extra, 4, extra, no_node};
+            out = {kind, static_cast<std::uint32_t>(round_up(4 + std::uint64_t{extra}, 4)), 4, extra, no_node};
             return status::ok;
         }
         if (extra != 0)
@@ -1459,8 +1459,8 @@ inline status type_parser::describe(std::uint8_t kind, std::uint32_t at, std::ui
             if (ok && out_ != nullptr)
                 out_->numbers_[node.numbers + i] = dim;
         }
-        // A max_array's data starts with the 64-byte line of its stored shape.
-        ok = ok && total + (kind == kind_max_array ? 64 : 0) == head.size;
+        // A max_array's data starts with the 64-byte line of its stored shape, and the whole is padded to 64.
+        ok = ok && (kind == kind_max_array ? round_up(total + 64, 64) : total) == head.size;
         out.alignment = 64;
         break;
     }

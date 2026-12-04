@@ -25,7 +25,7 @@ inline sharedbox::stored_field entry_of(std::uint8_t kind, std::uint32_t low, st
     if (described(kind))
         return {offset, 0, kind, 0, 0, low};
     if (prefixed(kind))
-        return {offset, 4 + low, kind, 2, 0, low};
+        return {offset, static_cast<std::uint32_t>(round_up(4 + std::uint64_t{low}, 4)), kind, 2, 0, low};
     return {offset, low, kind, static_cast<std::uint8_t>(std::countr_zero(kind_alignment(kind))), 0, 0};
 }
 
@@ -133,7 +133,8 @@ inline void max_array(table_builder &t, std::vector<std::uint64_t> dims = {2048,
     std::uint64_t data = 2;
     for (const std::uint64_t d : dims)
         data *= d;
-    t.head(sharedbox::kind_max_array, 0, size != 0 ? size : static_cast<std::uint32_t>(64 + data));
+    t.head(sharedbox::kind_max_array, 0,
+           size != 0 ? size : static_cast<std::uint32_t>(sharedbox::detail::round_up(64 + data, 64)));
     t.put(sharedbox::dl_dtype{1, 16, 1});
     t.put(static_cast<std::uint8_t>(dims.size()));
     t.put(reserved);

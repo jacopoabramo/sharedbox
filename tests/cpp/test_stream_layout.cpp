@@ -32,7 +32,7 @@ table_builder bytes_array(std::uint64_t n) {
 // A uint16 array of at most 4 x 3 elements, its shape stored with each value.
 table_builder max_array_item() {
     table_builder t;
-    t.head(kind_max_array, 0, 64 + 4 * 3 * 2);
+    t.head(kind_max_array, 0, 128);
     t.put(dl_dtype{1, 16, 1});
     t.put(std::uint8_t{2});
     t.put(std::uint8_t{0});
@@ -285,8 +285,8 @@ TEST_CASE("a stream of a max_array item is created at the current layout and ope
     REQUIRE(made);
     const stream_header &h = header_of(*made);
     CHECK(h.common.layout_minor == layout_minor);
-    CHECK(h.slot_size == detail::round_up(detail::item_start(64) + 64 + 24, 64));
-    CHECK((h.item.size == 64 + 24 && h.item.align_log2 == 6 && h.item.extra == 0));
+    CHECK(h.slot_size == detail::round_up(detail::item_start(64) + 128, 64));
+    CHECK((h.item.size == 128 && h.item.align_log2 == 6 && h.item.extra == 0));
     auto opened = stream::open(name, seconds(1.0));
     REQUIRE(opened);
     CHECK(opened->item_type().kind() == kind_max_array);

@@ -157,7 +157,7 @@ class TypeSpec:
     kind: str
     """A key of `CODES`."""
     size: int
-    """Bytes the value takes in the record, a length prefix included."""
+    """Bytes the value takes in the record, the length prefix and padding included."""
     alignment: int
     text: str
     """This type's part of the schema text."""
@@ -593,8 +593,10 @@ def array_spec(
         )
     code, bits = DLPACK[name]
     kind = "max_array" if maxes else "array"
-    # A max_array's elements follow the 64-byte line that holds its stored shape.
-    size = math.prod(dims) * bits // 8 + (64 if maxes else 0)
+    size = math.prod(dims) * bits // 8
+    if maxes:
+        # A max_array's elements follow the 64-byte line that holds its stored shape; the whole is padded to 64.
+        size = round_up(64 + size, 64)
     if size >= 1 << 32:
         raise TypeError(
             f"{where}: the array takes {size} bytes; a record holds less than 4 GiB"
@@ -630,7 +632,7 @@ def dispatch(
         kind = TEXT[hint]
         return TypeSpec(
             kind,
-            4 + capacity,
+            round_up(4 + capacity, 4),
             4,
             f"{kind}:{capacity}",
             capacity=capacity,
