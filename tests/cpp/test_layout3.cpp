@@ -170,6 +170,17 @@ TEST_CASE("kinds 6 to 12 are fixed kinds with their sizes") {
     static_cast<void>(unlink(name));
 }
 
+TEST_CASE("create refuses a fixed kind whose field_spec gives a size of 0 or another size than the kind's") {
+    using namespace sharedbox;
+    const std::string name = unique("l3-fixed-size");
+    for (const std::uint32_t size : {0u, 4u, 16u}) {
+        const field_spec spec[1] = {{0, size, kind_int}};
+        const auto made = handle::create(name, spec, 16, 1, 4, {});
+        REQUIRE_FALSE(made);
+        CHECK(made.error().code == status::range);
+    }
+}
+
 TEST_CASE("a record that, with the tail before it, passes the mapping limit is refused") {
     const std::string name = unique("l3-big");
     const auto made =

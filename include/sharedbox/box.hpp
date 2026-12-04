@@ -680,8 +680,12 @@ inline result<handle> create_impl(std::string_view name, std::span<const field_s
     std::unique_ptr<stored_field[]> entries(new (std::nothrow) stored_field[fields.size()]);
     if (entries == nullptr)
         return unexpected(status::os);
-    for (std::size_t i = 0; i < fields.size(); ++i)
+    for (std::size_t i = 0; i < fields.size(); ++i) {
+        // parse_filling fills a size of 0, which a field_spec of a fixed kind must not give.
+        if (fields[i].capacity == 0 && !described(fields[i].kind))
+            return unexpected(status::range);
         entries[i] = stored_entry(fields[i]);
+    }
     std::unique_ptr<state> s = make_state(name, count, waiter_slots);
     if (s == nullptr)
         return unexpected(status::os);
