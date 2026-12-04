@@ -756,6 +756,12 @@ public:
         }
         if (!*opened)
             throw_stream(opened->error(), name);
+        // The header opens an item that is, or holds, a kind it does not know, which this module cannot convert.
+        const type_view item_type = (*opened)->item_type();
+        if (const std::uint8_t kind =
+                detail::kind_known(item_type.kind()) ? unknown_member(item_type) : item_type.kind();
+            kind != 0)
+            throw_stream({status::unsupported, 0, kind}, name);
         const std::string &table = nb::cast<const Types &>(types).table();
         const std::span<const std::byte> stored = (*opened)->types_table();
         const bool same_table =
