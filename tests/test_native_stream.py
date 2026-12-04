@@ -24,7 +24,7 @@ from sharedbox._native import (
     WaiterSlotsFullError,
     WouldBlock,
 )
-from sharedbox._types import Table, parse
+from sharedbox._stream import item_of
 
 LOSSLESS, LOSSY, LATEST = 1, 2, 3
 
@@ -35,15 +35,10 @@ class Point:
     label: Annotated[str, Capacity(8)]
 
 
-def item(hint: object) -> tuple[Types, int, int]:
+def item(hint: object) -> tuple[Types, bytes, int]:
     """Return the one-field Types, item entry and schema hash `_stream.py` builds for `hint`."""
-    spec = parse(hint, "item")
-    table = Table()
-    low = table.describe(spec) if spec.described else spec.entry_low
-    types = Types(
-        [(0, low, spec.code)], ["item"], bytes(table.data), table.info, table.bytearrays
-    )
-    return types, low | spec.code << 24, hash(spec.text) & 0xFFFFFFFFFFFFFFFF
+    built = item_of(hint, "item")
+    return built.types, built.entry, built.schema_hash
 
 
 def create(name: str, hint: object, capacity: int = 4, max_readers: int = 2) -> Stream:

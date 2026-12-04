@@ -38,8 +38,8 @@ SLOTS = 4
 REGIONS = [
     (0, 64),
     (64, 64),
-    (128, len(FIELDS) * 8),
-    (128 + len(FIELDS) * 16, SLOTS * 32),
+    (128, len(FIELDS) * 16),
+    (128 + len(FIELDS) * 24, SLOTS * 32),
 ]
 
 

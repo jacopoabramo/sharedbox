@@ -35,7 +35,7 @@ std::array<std::byte, 16> datetime_bytes(std::int64_t micros, std::int16_t offse
 table_builder int_list(std::uint32_t capacity) {
     table_builder t;
     t.head(kind_list, 1, 8 + 8 * capacity);
-    t.put(capacity);
+    t.capacity(capacity);
     t.entry(8, kind_int, 8);
     t.pad();
     return t;
@@ -97,7 +97,7 @@ TEST_CASE("positions, tags, presence and lengths stay below their counts") {
     t.entry(8, kind_int, 8);
     t.entry(8, kind_float, 8);
     const std::uint32_t list_at = t.head(kind_list, 1, 32);
-    t.put(std::uint32_t{3});
+    t.capacity(3);
     t.entry(8, kind_int, 8);
     t.pad();
     const std::string name = unique("values-enum");

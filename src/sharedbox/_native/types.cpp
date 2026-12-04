@@ -130,7 +130,7 @@ void store_new_item(PyObject *container, bool is_list, std::uint32_t index, PyOb
 }
 
 // The int64 stored after the value of a timed.
-constexpr detail::type_ref timestamp_type{kind_int, 8, 8, detail::no_node};
+constexpr detail::type_ref timestamp_type{kind_int, 8, 8, 0, detail::no_node};
 
 std::size_t timestamp_at(const detail::type_ref &value) { return (std::size_t{value.size} + 7) & ~std::size_t{7}; }
 
@@ -289,15 +289,15 @@ Types::Types(const std::vector<std::tuple<std::uint32_t, std::uint32_t, std::uin
       set_type_(reinterpret_cast<PyTypeObject *>(nb::type<NativeSet>().ptr())),
       dict_type_(reinterpret_cast<PyTypeObject *>(nb::type<NativeDict>().ptr())) {
     check_names(labels_, fields.size());
-    std::vector<std::uint32_t> entries;
+    std::vector<stored_field> entries;
     entries.reserve(fields.size());
     for (const auto &[offset, capacity, kind] : fields) {
-        if (capacity > capacity_mask || kind > 255)
-            throw std::invalid_argument("a field's capacity or kind is out of range");
-        entries.push_back(capacity | kind << kind_shift);
+        if (kind > 255)
+            throw std::invalid_argument("a field's kind is out of range");
+        entries.push_back(detail::stored_entry({offset, capacity, static_cast<std::uint8_t>(kind)}));
     }
     const auto *bytes = reinterpret_cast<const std::byte *>(table_.data());
-    if (tree_.parse({bytes, table_.size()}, entries, true) != status::ok)
+    if (tree_.parse_filling({bytes, table_.size()}, entries) != status::ok)
         throw std::invalid_argument("the description table does not pass the layout's checks");
     for (std::size_t i = 0; i < fields.size(); ++i)
         if (!detail::kind_known(tree_.field(static_cast<std::uint16_t>(i)).kind))

@@ -60,7 +60,7 @@ table_builder set_of(std::uint8_t kind, std::uint32_t size, std::uint32_t capaci
     table_builder t;
     const std::uint32_t slots = size >= 8 ? 8 : 4;
     t.head(kind_set, 1, static_cast<std::uint32_t>(detail::round_up(slots + capacity * size, slots)));
-    t.put(capacity);
+    t.capacity(capacity);
     t.entry(slots, kind, size);
     t.pad();
     return t;
@@ -101,7 +101,7 @@ TEST_CASE("a set stores a record element with zero padding") {
     // set[record {a: int8, b: float}] of capacity 2: b at 0, a at 8, then 7 bytes of padding.
     table_builder t;
     t.head(kind_set, 1, 40);
-    t.put(std::uint32_t{2});
+    t.capacity(2);
     const std::size_t entry = t.bytes.size();
     t.entry(8, kind_record, 0);
     t.pad();
@@ -112,7 +112,7 @@ TEST_CASE("a set stores a record element with zero padding") {
     t.name("a");
     t.name("b");
     t.pad();
-    t.patch(entry + 4, entry_of(kind_record, record));
+    t.patch(entry + 12, record);
     collection_box c("bounded-record", kind_set, t, 40);
 
     std::byte element[16];
@@ -132,7 +132,7 @@ TEST_CASE("a dict replaces the value of an equal key and keeps insertion order o
     // dict[int8, int] of capacity 3: the key at 0, the value at 8, slots of 16 from 8.
     table_builder t;
     t.head(kind_dict, 2, 56);
-    t.put(std::uint32_t{3});
+    t.capacity(3);
     t.entry(0, kind_int8, 1);
     t.entry(8, kind_int, 8);
     t.pad();
@@ -190,13 +190,13 @@ table_builder set_around(const table_builder &inner, std::uint8_t kind, std::uin
     const std::uint32_t a = alignment > 4 ? alignment : 4;
     const std::uint32_t stride = static_cast<std::uint32_t>(detail::round_up(size, alignment));
     t.head(kind_set, 1, static_cast<std::uint32_t>(detail::round_up(a + 2 * stride, a)));
-    t.put(std::uint32_t{2});
+    t.capacity(2);
     const std::size_t entry = t.bytes.size();
     t.entry(a, kind, 0);
     t.pad();
     const auto at = static_cast<std::uint32_t>(t.bytes.size());
     t.bytes.insert(t.bytes.end(), inner.bytes.begin(), inner.bytes.end());
-    t.patch(entry + 4, entry_of(kind, at));
+    t.patch(entry + 12, at);
     return t;
 }
 
@@ -276,7 +276,7 @@ TEST_CASE("a set refuses an element Python's encoder cannot write") {
         // set[str of capacity 3]: slots of 8 from 4.
         table_builder t;
         t.head(kind_set, 1, 20);
-        t.put(std::uint32_t{2});
+        t.capacity(2);
         t.entry(4, kind_str, 3);
         t.pad();
         collection_box c("bounded-str", kind_set, t, 20);
@@ -291,7 +291,7 @@ TEST_CASE("a dict refuses a value Python's encoder cannot write") {
     // dict[int8, optional[int8]] of capacity 2: the value at 1, slots of 3 from 4.
     table_builder t;
     t.head(kind_dict, 2, 12);
-    t.put(std::uint32_t{2});
+    t.capacity(2);
     t.entry(0, kind_int8, 1);
     const std::size_t entry = t.bytes.size();
     t.entry(1, kind_optional, 0);
@@ -299,7 +299,7 @@ TEST_CASE("a dict refuses a value Python's encoder cannot write") {
     const auto inner = static_cast<std::uint32_t>(t.bytes.size());
     const table_builder optional = optional_of(kind_int8, 1, 1, 1);
     t.bytes.insert(t.bytes.end(), optional.bytes.begin(), optional.bytes.end());
-    t.patch(entry + 4, entry_of(kind_optional, inner));
+    t.patch(entry + 12, inner);
     collection_box c("bounded-dictvalue", kind_dict, t, 12);
     const std::int8_t key = 1;
     const std::byte bad[2] = {std::byte{2}, std::byte{7}};
@@ -316,7 +316,7 @@ TEST_CASE("the extension's key plan and the helpers' key walk agree on every key
     // p: tuple[float32]}] of capacity 2: the record is 96 bytes, its slots from 8.
     table_builder t;
     t.head(kind_set, 1, 8 + 2 * 96);
-    t.put(std::uint32_t{2});
+    t.capacity(2);
     const std::size_t set_entry = t.bytes.size();
     t.entry(8, kind_record, 0);
     t.pad();
@@ -342,9 +342,9 @@ TEST_CASE("the extension's key plan and the helpers' key walk agree on every key
     t.head(kind_tuple, 1, 4);
     t.entry(0, kind_float32, 4);
     t.pad();
-    t.patch(set_entry + 4, entry_of(kind_record, record));
-    t.patch(optional_entry + 4, entry_of(kind_optional, optional));
-    t.patch(tuple_entry + 4, entry_of(kind_tuple, tuple));
+    t.patch(set_entry + 12, record);
+    t.patch(optional_entry + 12, optional);
+    t.patch(tuple_entry + 12, tuple);
     collection_box c("bounded-keys", kind_set, t, 8 + 2 * 96);
     const type_view key = c.type.member(0);
     REQUIRE(key.size() == 96);

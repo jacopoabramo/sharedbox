@@ -219,8 +219,7 @@ TEST_CASE("a box without metadata keeps its metadata bytes zero") {
     reference.record = 320;
     CHECK(std::memcmp(&reference, owner->base(), sizeof reference) == 0);
     std::vector<std::byte> tail(reference.record - header_size);
-    const stored_field table[2] = {{0, 8u | std::uint32_t{kind_int} << 24},
-                                   {8, 16u | std::uint32_t{kind_bytes} << 24}};
+    const stored_field table[2] = {{0, 8, kind_int, 3, 0, 0}, {8, 20, kind_bytes, 2, 0, 16}};
     std::memcpy(tail.data(), table, sizeof table);
     CHECK(std::memcmp(tail.data(), bytes + header_size, tail.size()) == 0);
     CHECK(owner->metadata_head() == 0);
@@ -449,8 +448,8 @@ TEST_CASE("a write stamps the marks a value holds wherever they sit") {
     SUBCASE("a list of timed values") {
         table_builder t;
         t.head(kind_list, 1, 40);
-        t.put(std::uint32_t{2});
-        t.entry(8, kind_timed, 24);
+        t.capacity(2);
+        t.entry(8, kind_timed, 32);
         t.pad();
         const table_builder inner = timed(kind_int, 8);
         t.bytes.insert(t.bytes.end(), inner.bytes.begin(), inner.bytes.end());
@@ -483,9 +482,9 @@ TEST_CASE("a write stamps the marks a value holds wherever they sit") {
     SUBCASE("the values of a dict") {
         table_builder t;
         t.head(kind_dict, 2, 56);
-        t.put(std::uint32_t{2});
+        t.capacity(2);
         t.entry(0, kind_int, 8);
-        t.entry(8, kind_timed, 32);
+        t.entry(8, kind_timed, 48);
         t.pad();
         const table_builder inner = timed(kind_int, 8);
         t.bytes.insert(t.bytes.end(), inner.bytes.begin(), inner.bytes.end());
@@ -507,11 +506,11 @@ TEST_CASE("a write stamps the marks a value holds wherever they sit") {
     SUBCASE("a present optional in a record") {
         table_builder t;
         t.head(kind_record, 1, 24);
-        t.entry(0, kind_optional, 24);
+        t.entry(0, kind_optional, 32);
         t.name("a");
         t.pad();
         t.head(kind_optional, 1, 24);
-        t.entry(8, kind_timed, 40);
+        t.entry(8, kind_timed, 56);
         const table_builder inner = timed(kind_int, 8);
         t.bytes.insert(t.bytes.end(), inner.bytes.begin(), inner.bytes.end());
         const field_spec spec[1] = {{0, 0, kind_record}};
@@ -538,7 +537,7 @@ TEST_CASE("a write stamps the marks a value holds wherever they sit") {
         table_builder t;
         t.head(kind_union, 2, 24);
         t.entry(8, kind_int, 8);
-        t.entry(8, kind_timed, 24);
+        t.entry(8, kind_timed, 40);
         const table_builder inner = timed(kind_int, 8);
         t.bytes.insert(t.bytes.end(), inner.bytes.begin(), inner.bytes.end());
         const field_spec spec[1] = {{0, 0, kind_union}};
@@ -586,7 +585,7 @@ TEST_CASE("a write stamps a timed that is a tuple member or holds a timed") {
     SUBCASE("a tuple member") {
         table_builder t;
         t.head(kind_tuple, 1, 16);
-        t.entry(0, kind_timed, 16);
+        t.entry(0, kind_timed, 24);
         const table_builder inner = timed(kind_int, 8);
         t.bytes.insert(t.bytes.end(), inner.bytes.begin(), inner.bytes.end());
         const field_spec spec[1] = {{0, 0, kind_tuple}};
@@ -605,7 +604,7 @@ TEST_CASE("a write stamps a timed that is a tuple member or holds a timed") {
     SUBCASE("a timed inside a timed") {
         table_builder t;
         t.head(kind_timed, 1, 24);
-        t.entry(0, kind_timed, 16);
+        t.entry(0, kind_timed, 24);
         const table_builder inner = timed(kind_int, 8);
         t.bytes.insert(t.bytes.end(), inner.bytes.begin(), inner.bytes.end());
         const field_spec spec[1] = {{0, 0, kind_timed}};
@@ -625,4 +624,34 @@ TEST_CASE("a write stamps a timed that is a tuple member or holds a timed") {
         CHECK(get_at<std::int64_t>(out, 16) == 77);
         static_cast<void>(unlink(name));
     }
+}
+
+TEST_CASE("a box field holding an unknown member reads and refuses a write") {
+    // record { a: int32 at 0, b: int at 8 }, whose b becomes kind 90 of the same span once created.
+    table_builder t;
+    t.head(kind_record, 2, 16);
+    t.entry(0, kind_int32, 4);
+    t.entry(8, kind_int, 8);
+    t.name("a");
+    t.name("b");
+    t.pad();
+    const field_spec spec[1] = {{0, 0, kind_record}};
+    const std::string name = unique("l3-unknown-member");
+    std::vector<std::byte> bytes(16);
+    put_at(bytes, 0, std::int32_t{7});
+    put_at(bytes, 8, std::int64_t{9});
+    const value initial{0, bytes};
+    auto owner = handle::create(name, spec, 16, 1, 4, {&initial, 1}, t.span());
+    REQUIRE(owner);
+    // The kind byte of the record's second entry, which follows the 8-byte head and the first entry.
+    static_cast<std::byte *>(owner->base())[detail::tail_end(1, 4) + 8 + 16 + 8] = std::byte{90};
+    auto other = handle::open(name, seconds(1.0));
+    REQUIRE(other);
+    std::vector<std::byte> out(16);
+    REQUIRE(other->read(0, out));
+    CHECK(out == bytes);
+    const auto written = other->write({&initial, 1}, seconds(1.0));
+    REQUIRE_FALSE(written);
+    CHECK(written.error().code == status::range);
+    static_cast<void>(unlink(name));
 }

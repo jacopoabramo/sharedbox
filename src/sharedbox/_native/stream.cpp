@@ -718,10 +718,19 @@ private:
     std::atomic<std::uint64_t> missed_total_{0};
 };
 
+// The item's entry from its 16 stored bytes.
+stored_field item_of(const nb::bytes &entry) {
+    stored_field item{};
+    if (entry.size() != sizeof item)
+        throw std::invalid_argument("an item entry is 16 bytes");
+    std::memcpy(&item, entry.c_str(), sizeof item);
+    return item;
+}
+
 class Stream {
 public:
-    static Stream create(const std::string &name, nb::handle types, std::uint32_t entry, std::uint64_t schema_hash,
-                         std::uint64_t capacity, std::uint32_t max_readers,
+    static Stream create(const std::string &name, nb::handle types, const nb::bytes &entry,
+                         std::uint64_t schema_hash, std::uint64_t capacity, std::uint32_t max_readers,
                          const std::optional<nb::bytes> &metadata, std::uint64_t metadata_capacity,
                          std::uint32_t metadata_versions) {
         const std::string &table = nb::cast<const Types &>(types).table();
@@ -729,15 +738,16 @@ public:
                                  metadata_versions};
         check_metadata_spec("stream '" + name + "'", spec);
         result<stream> made =
-            stream::create(name, {reinterpret_cast<const std::byte *>(table.data()), table.size()}, entry,
+            stream::create(name, {reinterpret_cast<const std::byte *>(table.data()), table.size()}, item_of(entry),
                            capacity, max_readers, schema_hash, spec);
         if (!made)
             throw_stream(made.error(), name);
         return Stream(make_core(std::move(*made)), types);
     }
 
-    static Stream attach(const std::string &name, nb::handle types, std::uint32_t entry,
+    static Stream attach(const std::string &name, nb::handle types, const nb::bytes &entry,
                          std::uint64_t schema_hash) {
+        const stored_field item = item_of(entry);
         std::optional<result<stream>> opened;
         {
             nb::gil_scoped_release unlocked;
@@ -751,7 +761,7 @@ public:
         const bool same_table =
             stored.size() == table.size() && std::memcmp(stored.data(), table.data(), table.size()) == 0;
         if ((*opened)->schema_hash() != schema_hash || !same_table ||
-            static_cast<const stream_header *>((*opened)->base())->item_entry != entry)
+            std::memcmp(&static_cast<const stream_header *>((*opened)->base())->item, &item, sizeof item) != 0)
             throw SchemaMismatch("stream '" + name + "' holds another item type");
         return Stream(make_core(std::move(**opened)), types);
     }
