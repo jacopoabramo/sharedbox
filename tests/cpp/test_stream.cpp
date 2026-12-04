@@ -13,6 +13,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 
@@ -457,7 +459,7 @@ TEST_CASE("a second sender is busy, and a refused reader gives back its waiter s
     auto first = st.sender();
     REQUIRE(first);
     CHECK(st.sender_pid() == detail::current_pid());
-    // Closing a frees a waiter slot, so the second sender() reaches the claim of sender_pid.
+    // Closing a frees a waiter slot, so the second sender() reaches the sender's owner word.
     a->close();
     CHECK(st.sender().error().code == status::busy);
     CHECK(st.reader(read_mode::latest, start_at::newest));
@@ -810,12 +812,26 @@ TEST_CASE("a reader whose entry a scan freed before it stored its mode leaves no
 
 namespace {
 
+detail::owner_word sender_word(const stream &st) {
+    return detail::owner_word::from_bits(detail::atomic(header_of(st).sender).load());
+}
+
 // Makes the sender of st look like one whose process has exited.
-void forge_dead_sender(stream &st) {
-    auto &h = *static_cast<stream_header *>(st.base());
+void forge_dead_sender(const stream &st) {
+    stream_header &h = header_of(st);
+    const std::uint32_t gen = detail::next_gen(sender_word(st).gen());
     detail::atomic(h.sender_pidns).store(detail::current_pidns());
-    detail::atomic(h.sender_start).store(detail::current_start() + 1);
-    detail::atomic(h.sender_pid).store(detail::current_pid());
+    detail::atomic(h.sender_start).store(12345);
+    detail::atomic(h.sender).store(detail::owner_word::pack(no_process, gen, detail::owner_state::owned).bits());
+}
+
+// A second view of the segment st keeps mapped, for the detail functions that take one.
+std::unique_ptr<detail::stream_state> state_of(const stream &st) {
+    std::unique_ptr<detail::stream_state> s =
+        detail::make_stream_state(st.name(), header_of(st).common.waiter_slots);
+    REQUIRE(s != nullptr);
+    REQUIRE(detail::bind_stream(*s, st.base(), header_of(st)) == status::ok);
+    return s;
 }
 
 } // namespace
@@ -826,21 +842,19 @@ TEST_CASE("a dead sender claimed by one path is left alone by the other") {
     auto reader = st.reader(read_mode::lossless, start_at::newest);
     REQUIRE(reader);
     forge_dead_sender(st);
-    auto &h = *static_cast<stream_header *>(st.base());
-    const std::uint32_t dead = detail::current_pid();
-    SUBCASE("a reader waiting while the replacement holds the claim does not end the stream") {
-        std::uint64_t start = 0;
-        bool backed_off = false;
-        REQUIRE(detail::claim_dead_sender(h, dead, start, [&]() noexcept {
-            backed_off = receive(*reader, 0.3).error().code == status::timeout;
-        }));
-        CHECK(backed_off);
+    stream_header &h = header_of(st);
+    const detail::owner_word dead = sender_word(st);
+    SUBCASE("a reader waiting while a replacement holds its claim does not end the stream") {
+        const auto claiming = detail::replace_dead_sender(*state_of(st), dead, h.sender_start);
+        REQUIRE(claiming.has_value());
+        CHECK(receive(*reader, 0.3).error().code == status::timeout);
         CHECK_FALSE(st.ended());
+        CHECK(detail::seal(detail::sender_record(h), *claiming));
     }
-    SUBCASE("a replacement while a claim is in progress gives busy") {
-        detail::atomic(h.sender_start).store(detail::start_freeing);
-        CHECK(st.sender().error().code == status::busy);
-        CHECK_FALSE(st.ended());
+    SUBCASE("a replacement while an ending is under way finishes it and gives ended") {
+        REQUIRE(detail::begin_free(detail::sender_record(h), dead));
+        CHECK(st.sender().error().code == status::ended);
+        CHECK(st.ended());
     }
     SUBCASE("a reader waiting with a dead sender ends the stream and leaves no sender") {
         CHECK(receive(*reader, 2.0).error().code == status::ended);
@@ -852,11 +866,107 @@ TEST_CASE("a dead sender claimed by one path is left alone by the other") {
         auto sender = st.sender();
         REQUIRE(sender);
         CHECK_FALSE(st.ended());
-        CHECK(st.sender_pid() == dead);
+        CHECK(st.sender_pid() == detail::current_pid());
+        CHECK(sender_word(st).gen() == detail::next_gen(dead.gen()));
         CHECK(send(*sender, 0));
         CHECK(receive(*reader, 0.0));
     }
     static_cast<void>(unlink(name));
+}
+
+TEST_CASE("an ending abandoned after any step is finished by the next reader") {
+    for (int k = 0; k <= 3; ++k) {
+        CAPTURE(k);
+        const std::string name = unique("stream-end-abandoned");
+        stream st = make(name, 4);
+        auto reader = st.reader(read_mode::lossless, start_at::oldest);
+        auto sender = st.sender();
+        REQUIRE((reader && sender));
+        REQUIRE(send(*sender, 0));
+        // The sender died between the seq store of item 0 and its write_pos store.
+        stream_header &h = header_of(st);
+        detail::atomic(h.write_pos).store(0);
+        forge_dead_sender(st);
+        const detail::owner_word dead = sender_word(st);
+        REQUIRE(detail::begin_free(detail::sender_record(h), dead));
+        if (k > 0)
+            detail::finish_sender_free(
+                *state_of(st), detail::owner_word::pack(dead.pid(), dead.gen(), detail::owner_state::freeing),
+                [k](int step) noexcept { return step != k; });
+        CHECK(sender_word(st).state() == detail::owner_state::freeing);
+
+        const auto got = receive(*reader, 2.0);
+        CHECK((got && got->position == 0));
+        CHECK(receive(*reader, 2.0).error().code == status::ended);
+        CHECK(sender_word(st).state() == detail::owner_state::ended);
+        CHECK(detail::atomic(h.write_pos).load() == 1);
+        CHECK(h.sender_start == 0);
+        static_cast<void>(unlink(name));
+    }
+}
+
+TEST_CASE("a replacement and an ending on one dead sender: exactly one wins") {
+    for (int round = 0; round < 200; ++round) {
+        CAPTURE(round);
+        const std::string name = unique("stream-end-or-replace");
+        stream st = make(name, 4);
+        auto reader = st.reader(read_mode::lossless, start_at::oldest);
+        auto sender = st.sender();
+        REQUIRE((reader && sender));
+        REQUIRE(send(*sender, 0));
+        stream_header &h = header_of(st);
+        detail::atomic(h.write_pos).store(0);
+        forge_dead_sender(st);
+        const std::unique_ptr<detail::stream_state> view = state_of(st);
+
+        std::optional<stream_sender> replacement;
+        status refused = status::ok;
+        std::thread ender([&] { detail::end_if_sender_died(*view); });
+        std::thread replacer([&] {
+            auto claimed = st.sender();
+            if (claimed)
+                replacement = std::move(*claimed);
+            else
+                refused = claimed.error().code;
+        });
+        ender.join();
+        replacer.join();
+
+        const detail::owner_word w = sender_word(st);
+        if (replacement) {
+            CHECK(w.state() == detail::owner_state::owned);
+            CHECK(w.pid() == detail::current_pid());
+        } else {
+            CHECK(refused == status::ended);
+            CHECK(w.state() == detail::owner_state::ended);
+        }
+        CHECK(detail::atomic(h.write_pos).load() == 1);
+        const auto got = receive(*reader, 0.0);
+        CHECK((got && got->position == 0));
+        CHECK(receive(*reader, 0.0).error().code == (replacement ? status::timeout : status::ended));
+        static_cast<void>(unlink(name));
+    }
+}
+
+TEST_CASE("close and sender() race without a claim on an ended stream") {
+    for (int round = 0; round < 200; ++round) {
+        CAPTURE(round);
+        const std::string name = unique("stream-close-race");
+        stream st = make(name, 4);
+        auto sender = st.sender();
+        REQUIRE(sender);
+        status other = status::ok;
+        std::thread claimer([&] {
+            auto claimed = st.sender();
+            other = claimed ? status::ok : claimed.error().code;
+        });
+        sender->close();
+        CHECK(st.sender().error().code == status::ended);
+        claimer.join();
+        CHECK((other == status::busy || other == status::ended));
+        CHECK(st.ended());
+        static_cast<void>(unlink(name));
+    }
 }
 
 namespace {
@@ -920,7 +1030,7 @@ TEST_CASE("a reader one past write_pos of an ended stream gets ended") {
     for (std::uint64_t i = 0; i < 4; ++i)
         REQUIRE(send(*sender, i));
     rewind_write_pos(st);
-    detail::atomic(static_cast<stream_header *>(st.base())->state).store(stream_ended);
+    detail::atomic(header_of(st).sender).store(detail::owner_word::pack(0, 1, detail::owner_state::ended).bits());
     for (std::uint64_t expected = 0; expected < 4; ++expected) {
         const auto got = receive(*reader);
         REQUIRE((got && got->position == expected));
