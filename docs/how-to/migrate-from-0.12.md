@@ -6,8 +6,10 @@ icon: lucide/arrow-up-circle
 
 `sharedbox` 0.13 writes a new version into every
 [segment](../explanation/glossary.md#segment), the block of shared memory
-that holds one box or stream. The version is the number in the segment's
-first line that a reader checks before it opens the segment. 0.12 and 0.13
+that holds one [box](../explanation/glossary.md#box) or
+[stream](../explanation/glossary.md#stream). The version is the number in
+the segment's first line that a reader checks before it opens the segment.
+0.12 and 0.13
 write different numbers and each refuses the other's, so a process of 0.12
 cannot open a box or stream that a process of 0.13 made, nor the reverse.
 
@@ -17,10 +19,8 @@ constants.
 
 ## Run one release in every process
 
-A process of 0.12 and a process of 0.13 cannot share a
-[box](../explanation/glossary.md#box) or a
-[stream](../explanation/glossary.md#stream). Whichever opens the other's
-segment raises
+A process of 0.12 and a process of 0.13 cannot share a box or a stream.
+Whichever opens the other's segment raises
 [`SchemaMismatchError`][sharedbox.SchemaMismatchError]. The error of 0.13
 names the release that made the segment:
 
@@ -43,8 +43,8 @@ number stored in its first line, in place of a core version and a layout
 version for its kind. The constants `sharedbox::core_major`,
 `sharedbox::core_minor`, `sharedbox::stream_layout_major` and
 `sharedbox::stream_layout_minor` are gone. `sharedbox::layout_major` and
-`sharedbox::layout_minor` remain, name the format version for boxes and
-streams alike, and are 2 and 0 now.
+`sharedbox::layout_minor` remain, and they now hold the format version of
+boxes and streams alike: 2 and 0 in 0.13.
 
 The first line of a segment is the 64-byte struct `sharedbox::common_header`,
 and it changed with the constants. Its members `core_major`, `core_minor`,
@@ -69,8 +69,9 @@ segment for its version, the `error` it returns has `status::layout`, and
 its `found` member is now `layout_major << 16 | layout_minor`. A C
 consumer sees the same pair in the `layout_major` and `layout_minor` of the
 `sbx_handle`, the struct that `__sharedbox_box__` and `__sharedbox_stream__`
-hand over in a capsule, so a box and a stream of one release report the
-same pair. The C++ names also live in an inline namespace, one that
+hand over in a capsule (a Python object that carries a C pointer from one
+extension module to another), so a box and a stream of one release report
+the same pair. The C++ names also live in an inline namespace, one that
 `sharedbox::` reaches without writing it, and that namespace is now
 `sharedbox::v4`. Code that writes `sharedbox::handle` needs no change.
 
@@ -82,6 +83,7 @@ or [`__sharedbox_stream__`][sharedbox.SharedStream.__sharedbox_stream__]
 returns. Both methods take a `max_version` argument, the `(major, minor)`
 version the consumer supports, and they now compare only its major with the
 segment's. A consumer that passed `(3, 3)` for a box or `(1, 5)` for a
-stream must pass `(2, 0)` instead, or the pair its header implements, which
-`sharedbox::python::take_box` and `take_stream` already do. A call with
-`(2, 0)` works for both kinds, and any other major raises `BufferError`.
+stream passes `(2, 0)` for both kinds now, and any other major raises
+`BufferError`. A consumer that calls `sharedbox::python::take_box` or
+`take_stream` needs no change, because they pass the version of the headers
+they were built with.
