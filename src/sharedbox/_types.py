@@ -1619,6 +1619,19 @@ def collection_spec(
     )
 
 
+def pack_entry(spec: TypeSpec, offset: int, extra: int) -> bytes:
+    """Return the 16-byte entry of `spec` at `offset`, with `extra` as its last word."""
+    return struct.pack(
+        "<IIBBHI",
+        offset,
+        spec.size,
+        spec.code,
+        spec.alignment.bit_length() - 1,
+        0,
+        extra,
+    )
+
+
 class Table:
     """The description table of one class, written as its fields are laid out."""
 
@@ -1632,15 +1645,8 @@ class Table:
 
     def entry(self, spec: TypeSpec, offset: int) -> bytes:
         """Return the 16-byte entry of a member at `offset`, writing its description first if it has one."""
-        extra = self.describe(spec) if spec.described else spec.entry_extra
-        return struct.pack(
-            "<IIBBHI",
-            offset,
-            spec.size,
-            spec.code,
-            spec.alignment.bit_length() - 1,
-            0,
-            extra,
+        return pack_entry(
+            spec, offset, self.describe(spec) if spec.described else spec.entry_extra
         )
 
     def describe(self, spec: TypeSpec) -> int:
