@@ -213,7 +213,7 @@ CAPACITY = st.integers(1, 8)
 
 @st.composite
 def unions(draw: st.DrawFn) -> Any:
-    """Draw a union of two or three record-free scalars that no value could belong to twice."""
+    """Draw a union of two or three record-free scalars."""
     size = draw(st.integers(1, 64))
     choices = {
         "bool": bool,

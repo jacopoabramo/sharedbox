@@ -5,7 +5,7 @@ from typing import Annotated, Any, ClassVar
 import numpy as np
 import pytest
 
-from sharedbox import DType, MaxShape, SharedBox
+from sharedbox import DType, MaxShape, Shape, SharedBox
 from sharedbox._layout import Capacity, build_layout, class_identity
 
 
@@ -103,6 +103,24 @@ def test_max_array_rounds_to_64() -> None:
         data: Annotated[np.ndarray, MaxShape((3,)), DType("float64")]
 
     assert build_layout(Grown).record_size == 128
+
+
+@dataclass(frozen=True)
+class Ruler:
+    marks: Annotated[np.ndarray, Shape((3,)), DType("float32")]
+    after: int
+
+
+def test_fixed_array_keeps_its_data_size() -> None:
+    """Place a float32 Shape((3,)) array at size 12 with an int after it at 16, in a record of alignment 64 and size 64."""
+
+    class Holder:
+        ruler: Ruler
+
+    ruler = build_layout(Holder).by_name["ruler"].type
+    assert ruler is not None
+    assert [(m.offset, m.type.size) for m in ruler.members] == [(0, 12), (16, 8)]
+    assert (ruler.alignment, ruler.size) == (64, 64)
 
 
 def test_check_refuses_what_a_write_would() -> None:
