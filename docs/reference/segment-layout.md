@@ -718,8 +718,9 @@ struct reader_entry {               // sharedbox::reader_entry, 64 bytes
 - The item is the bytes of one value in the encodings above, a length prefix
   included, described by `item`, an entry as the field table holds, whose
   offset is 0, and the description table. An item of a kind this build does
-  not know, or holding one at any depth, is refused with
-  `status::unsupported`.
+  not know, or holding one at any depth, is opaque bytes (Versioning
+  rules): readers receive it, and `sender()` refuses it with
+  `status::range`.
 - The item's `seq` for position `p` is `2p + 1` while the sender writes it
   and `2p + 2` once it is published. 0 means the slot was never written.
   Position `p` lives in slot `p % capacity`.
@@ -739,7 +740,7 @@ struct reader_entry {               // sharedbox::reader_entry, 64 bytes
   `types_size` a multiple of 8 and at most 16 MiB. A failed check is
   `status::corrupt`. Last, open parses the item type and requires that
   `slot_size` is what the item needs. An item of a kind open does not
-  know, or holding one, is `status::unsupported`.
+  know, or holding one, opens as opaque bytes.
 
 ## Metadata
 
@@ -846,8 +847,9 @@ whatever its kind: `layout_major` at offset 8 and `layout_minor` at offset
   in older minors, or features that stay off unless the segment says they
   are on and the reader knows them.
 - That includes kinds: `handle::open` and `handle::from_capsule` accept a
-  field, or a member of a field at any depth, whose kind code they do not
-  know. The value is the opaque bytes of its entry's span, and its
+  field, and `stream::open` and `stream::from_capsule` an item, whose kind
+  code they do not know or that holds a member of such a kind at any
+  depth. The value is the opaque bytes of its entry's span, and its
   description, if it has one, is never read. The span must have a size of
   at least 1 byte and an alignment of at most 64, the offset must be a
   multiple of the alignment, and the value must lie inside its parent, the
@@ -856,13 +858,13 @@ whatever its kind: `layout_major` at offset 8 and `layout_minor` at offset
   tuple's lies inside the record and apart from the others, and an
   optional's, a union's, a list's or a dict's sits where the encoding puts
   a member of that size and alignment.
-- A reader opens and reads a field of a kind it does not know, or one
-  holding such a member, and `type_view::holds_unknown` tells the second
-  apart. It never writes one: `write`, `write_held` and the steps of an
-  `attr` return `status::range` for it. The Python extension, which
-  converts every value, refuses such a segment with `SchemaMismatchError`,
-  naming the kind. A stream whose item is of an unknown kind, or holds one,
-  is refused with `status::unsupported`.
+- A reader opens and reads a field or a stream's item of a kind it does
+  not know, or one holding such a member, and `type_view::holds_unknown`
+  tells the second apart. It never writes one: `write`, `write_held` and
+  the steps of an `attr` return `status::range` for such a field, and
+  `stream::sender` returns it for such an item. The Python extension,
+  which converts every value, refuses such a box or stream with
+  `SchemaMismatchError`, naming the kind.
 - A change to how existing bytes are read or written raises the major.
 - The package takes a semver major step whenever the major changes; before
   1.0, a minor version step does.
@@ -940,8 +942,8 @@ Every shared word is a plain integer in the mapping, accessed through
    For `foreign` and `kind_mismatch`, the error's `found` holds the magic
    that was read. For `layout` it holds the version:
    `layout_major << 16 | layout_minor`.
-   A box never gives `unsupported`; a stream's open gives it with the kind
-   in `found`.
+   Open never gives `unsupported`: a value of a kind it does not know
+   opens as opaque bytes.
 4. Copy the field table and use only the copy afterwards. If `metadata`
    is not 0, copy the metadata area's first line, check it (see Metadata)
    and use only that copy too.
@@ -1665,9 +1667,9 @@ The header also declares these names:
   `interrupted`: a stream wait ended by `interrupt()`. `metadata_full`: an
   add to a segment without a metadata area, or to a stream whose ring
   still holds an item sent under a version the add would overwrite.
-  `unsupported`: the stream's item is, or holds, a kind this version does
-  not know, which the error's `found` names; a newer version probably
-  created it.
+  `unsupported`: a kind this version does not know, which the error's
+  `found` names. No call of this version gives it, because such a value
+  opens as opaque bytes (Versioning rules).
 - `create` and `write` take raw bytes in the record encoding, without the
   length prefix of `str`, `bytes` and `Decimal`; converting language values
   stays in each binding.
@@ -1876,8 +1878,8 @@ Stream layout). Every function returning a `result` is `[[nodiscard]]`.
   description and stores the entry in the header; a nonzero size is
   checked instead. `status::range` for a name that breaks the rules, an
   item offset other than 0, a `capacity` below 2, a `max_readers` outside
-  1 to 4095, a table that does not parse, an item of an unknown kind or a
-  size that differs from its kind's, or a shape whose slots would pass
+  1 to 4095, a table that does not parse, an item of an unknown kind or
+  holding one, a size that differs from its kind's, or a shape whose slots would pass
   2^46 bytes; `status::exists` if the name is taken.
 - `stream::open` compares nothing: the caller compares `schema_hash()` with
   its own. Its errors are those of Attach, and `status::corrupt` for an
@@ -1900,8 +1902,9 @@ Stream layout). Every function returning a `result` is `[[nodiscard]]`.
   `release` destroys the stream and the caller deletes the struct.
   `nullptr` when memory runs out, leaving the stream as it was.
 - `sender` gives `status::busy` while a running process holds the sender,
-  `status::ended` once a sender has closed the stream, and `status::no_slot`
-  when no waiter slot is free.
+  `status::ended` once a sender has closed the stream, `status::no_slot`
+  when no waiter slot is free, and `status::range` for an item that is, or
+  holds, a kind this version does not know.
 - `reader` gives `status::no_slot` when `max_readers` readers are open or no
   waiter slot is free.
 - `send` copies `item_size()` bytes into the next slot and returns its
