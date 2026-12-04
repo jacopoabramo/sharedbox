@@ -683,10 +683,9 @@ struct stream_header {              // sharedbox::stream_header, 256 bytes
     uint64_t metadata;              // 120  offset of the metadata area, 0 for none
     // line 2: the sender's words
     uint64_t write_pos;             // 128  items sent; the next send's position
-    uint64_t sender_start;          // 136  start time of the sender's process
-    uint64_t sender_pidns;          // 144  its pid namespace; 0 on Windows
-    uint32_t sender_pid;            // 152  0 = no sender
-    uint32_t state;                 // 156  0 open, 1 ended
+    uint64_t sender_start;          // 136  the sender's start time, see Liveness
+    uint64_t sender_pidns;          // 144  the sender's pid namespace; 0 on Windows
+    uint64_t sender;                // 152  pid << 32 | gen << 8 | state, see Waiter slots
     uint32_t data_word;             // 160  readers sleep on it (Linux)
     uint32_t readers_epoch;         // 164  changed when a reader joins, leaves or is freed
     uint32_t space_waiting;         // 168  sender threads asleep on space_word
@@ -715,6 +714,11 @@ struct reader_entry {               // sharedbox::reader_entry, 64 bytes
   waiter slot's, with the same owner word, states, generations and
   stamps. Its `mode` is its guard word, `gen << 8 | mode`, where `gen` is
   the generation of the reader's claim and the low 8 bits hold the mode.
+- The sender's `sender`, `sender_start` and `sender_pidns` are an owner
+  word and its stamps too. The sender has no guard word, and its word has
+  a fifth state, ended (4), which nothing changes: the stream has ended
+  once the word is ended. A new stream's word is 0, free with generation
+  0, and the sender's word is never free again after its first claim.
 - `release_floor` is a position, 0 until a sender first releases a reader.
   Only the sender stores it, and it only grows. A lossless reader whose
   `position` is below it does not hold the sender back; see Send and receive.
@@ -1102,8 +1106,10 @@ Known limits:
   value the freer compares against matches. The owner then no longer finds
   the slot its own: its waits in the slot give `status::range`, and in
   Python a one-off `wait()` raises and the watcher moves to another slot.
-  It cannot release the slot either. Other processes judge it by its pid
-  alone from then on, so the slot is freed once no process has that pid.
+  It cannot release the slot either. From then on a process in the pid
+  namespace the slot records judges the owner by its pid alone and frees
+  the slot once no process has that pid; a process in another namespace
+  counts the owner as alive.
 
 A count that is too high costs a system call on each write; it never loses
 a wake-up.
@@ -1216,8 +1222,9 @@ and a creator that still runs is reported as still creating the box.
 ### Send and receive
 
 The sender writes position `p` into slot `p % capacity`, where `p` is
-`write_pos`. Only the sender stores `write_pos`, and the process that claims
-a dead sender (see Dead stream ends).
+`write_pos`. Only the sender stores `write_pos`, and a process that ends or
+replaces a dead sender, which completes its last publish (see Dead stream
+ends).
 
 Send:
 
@@ -1260,10 +1267,11 @@ Receive, for a reader whose next position is `r`:
    it is `2r + 2` the reader copies the item as in step 3 without reading
    `write_pos`, so it may take an item a moment before the sender stores
    `write_pos` for it, and its position may be `write_pos + 1` until the
-   sender, or whoever claims a dead sender, stores `write_pos`. Otherwise it
+   sender, or whoever ends or replaces a dead sender, stores `write_pos`. Otherwise it
    loads `write_pos` with acquire. If that is at most `r` there is nothing to
-   read. The reader gives `status::ended` if `state` is ended (read before
-   `write_pos`, since the sender stores `state` after its last `write_pos`).
+   read. The reader gives `status::ended` if the sender's word is ended (read
+   before `write_pos`, since the word becomes ended after the last
+   `write_pos`).
    Otherwise, with a timeout of 0 it gives `status::timeout` at once. With a
    longer timeout it checks `write_pos` up to 1000 times, then sleeps on
    `data_word` in steps of at most 0.1 s, counting itself in `data_waiting`
@@ -1330,15 +1338,18 @@ then adds 1 to `readers_epoch`. A lossless reader then adds 1 to
 `space_word` and wakes it, since it may have been the one holding the
 sender back. Last it gives back its waiter slot.
 
-The sender claims `sender_pid` with a compare-and-swap from 0 to its pid,
-after claiming a waiter slot, and stores `sender_pidns` and `sender_start`.
-It gives `status::busy` while another running process holds `sender_pid`.
-Closing the sender stores `state = 1` (ended), clears `sender_start`,
-`sender_pidns` and `sender_pid`, adds 1 to `data_word`, wakes it, and gives
-back the waiter slot. `ended` is never undone: `sender()` on an ended stream
-gives `status::ended`, and so does a `sender()` that finds the stream ended
-after it claimed `sender_pid`, which it then clears. A reader opened after
-the sender closed receives what is buffered, then `status::ended`.
+After claiming a waiter slot, the sender claims the sender's word, which it
+reads as a scan reads a waiter slot's. From `free(g)` it claims the word in
+the three steps that claim a waiter slot. An owned or claiming word gives
+`status::busy` while its owner runs, and an owner that has exited is
+replaced (see Dead stream ends). A word in freeing is an ending under way:
+`sender()` finishes it and gives `status::ended`, as it does for an ended
+word. Closing the sender takes the free path from its own `owned(pid, g)`
+word, which ends the stream (see Dead stream ends), then gives back the
+waiter slot; a sender whose word no longer holds that value leaves it
+alone. Nothing changes an ended word, so no claim succeeds after a close. A
+reader opened after the sender closed receives what is buffered, then
+`status::ended`.
 
 A process created by `fork` inherits its parent's senders and readers but
 cannot use them: a send or receive from the child gives `status::range`, and
@@ -1366,24 +1377,46 @@ with the rules of Liveness:
   freed or finished any entry it adds 1 to `readers_epoch`, once. It then
   frees the waiter slots of dead processes.
 - A reader waiting for data ends the stream when the sender's process has
-  exited. It first claims the dead sender by changing `sender_start` from the
-  value it read to `UINT64_MAX - 1` (the `start_freeing` marker, never a
-  start time) with a compare-and-swap. If that
-  succeeds, it completes the dead sender's last publish (see below), then
-  changes `state` from 0 to 1, clears `sender_pidns`,
-  `sender_pid` and `sender_start`, adds 1 to `data_word` and wakes it.
-  Readers then receive what was published, then `status::ended`.
-- `sender()` replaces a recorded sender whose process has exited. It claims
-  the dead sender the same way, so a replacement and an ending never both
-  act on one dead owner, completes the dead sender's last publish, then
-  stores its own pid.
+  exited. It reads the sender's word as a scan reads a waiter slot's, and
+  judges an owned or claiming word by the same rules. On Linux a claim
+  with neither stamp, which those rules count as alive, counts as dead when
+  the word and both stamps are unchanged 100 ms later (`claim_grace`),
+  since a live claimer stamps within microseconds. A process that cannot
+  read its own namespace or start time does not apply this. The reader
+  changes the word from `owned(pid, g)`, or from a dead `claiming(pid, g)`,
+  to `freeing(pid, g)` with a compare-and-swap and runs the three steps of
+  a free:
+  1. complete the dead sender's last publish (see below);
+  2. if the `sender_start` read is not 0, change it from that value to 0,
+     leaving `sender_pidns`;
+  3. change the word from `freeing(pid, g)` to `ended`, with pid 0 and
+     generation `g`.
+
+  It then adds 1 to `data_word` and wakes it. Readers receive what was
+  published, then `status::ended`. A reader or `sender()` that finds the
+  word in freeing runs the same steps, so an ending whose process was
+  killed part way still finishes, and a sender's close is the same free.
+- `sender()` replaces a recorded sender whose process has exited, judged
+  as above. It changes `sender_start` from the value it read to 0 with a
+  compare-and-swap, so that no process judges its claim by the dead
+  owner's start. It then changes the word from `owned(pid, g)` or
+  `claiming(pid, g)` straight to `claiming(own pid, g + 1)` with a
+  compare-and-swap, completes the dead sender's last publish, stores
+  `sender_pidns` and then `sender_start` (release), and changes the word to
+  `owned(own pid, g + 1)`. An ending and a replacement both begin with a
+  compare-and-swap from the dead owner's word, so exactly one of them acts
+  on it. If the last change fails, a reader judged the claim dead and began
+  to end the stream; `sender()` finishes the ending and gives
+  `status::ended`.
 - A sender killed after storing `seq` of slot `p % capacity` as `2p + 2` and
   before storing `write_pos` leaves `write_pos` at `p` with item `p` whole
-  in its slot. Whoever claims the dead sender loads `write_pos`, and if that
-  slot's `seq` is `2p + 2` stores `write_pos = p + 1` and wakes `data_word`
-  as a send does, before ending the stream or letting a replacement send.
-  Readers then receive the item the dead sender published, then
-  `status::ended` or the replacement's items.
+  in its slot. Completing its last publish loads `write_pos` and, if that
+  slot's `seq` is `2p + 2`, changes `write_pos` from `p` to `p + 1` with a
+  compare-and-swap. If that succeeds it wakes `data_word` as a send does.
+  Run twice, it changes nothing the second time. An ending runs it before
+  the word becomes ended, and a replacement before it sends, so readers
+  receive the item the dead sender published, then `status::ended` or the
+  replacement's items.
 
 Known limits:
 
@@ -1395,22 +1428,24 @@ Known limits:
   freer killed at the points the [waiter slot limits](#waiter-slots) name
   leaves one of them one too high for good. That costs a wake call on each
   send or receive; no wake is lost.
-- A process killed in the few instructions between setting `sender_start` to
-  `start_freeing` and its next store leaves `sender_start` at
-  `start_freeing`. Every later `sender()` then gives `status::busy`, and
-  readers wait until their timeout instead of getting `status::ended`.
 - A reader killed between adding 1 to `lossless_readers` and storing its
   `mode`, or a reader or freer killed between taking `mode` back and the
   subtraction, leaves `lossless_readers` one too high. The sender then
   runs the gate instead of skipping it and scans the reader table once
   every `capacity` sends, but no entry holds it back.
 - The other limits of a waiter slot's claim and free hold for a reader
-  entry too (Waiter slots): a claimer killed before it stamps, a live
-  claimer judged dead, a generation that wraps while a freer is stalled,
-  and a late freer that clears the `start` of a new owner who started in
-  the same clock tick. In the last case the reader still frees its entry
-  when it closes, because it checks only the owner word, which keeps its
-  pid and generation.
+  entry and for the sender too (Waiter slots): a claimer killed before it
+  stamps, a live claimer judged dead, a generation that wraps while a
+  freer is stalled, and a late freer that clears the `start` of a new owner
+  who started in the same clock tick. A live reader judged dead can also
+  overwrite the `position` of the entry's next reader with its own late
+  stores, until that reader's next receive stores its position again. A
+  sender claim killed before it stamps is not kept for good, since the
+  grace above ends or replaces it, but a claimer that a debugger or
+  `SIGSTOP` stops before its stamps for longer than the grace is judged
+  dead while alive. When a late freer clears a new owner's `start`, a
+  reader or sender still frees its own record when it closes, because it
+  checks only the owner word, which keeps its pid and generation.
 - A waiting end spins for up to 1000 checks before it sleeps, which uses a
   CPU for that time whenever the timeout is above 0.
 
@@ -1870,7 +1905,6 @@ inline constexpr std::uint32_t stream_header_size = 256;
 inline constexpr std::uint64_t min_stream_capacity = 2;
 inline constexpr std::uint32_t max_stream_readers = max_waiter_slots - 1;   // 4095
 inline constexpr std::uint64_t max_stream_size = std::uint64_t{1} << 46;
-inline constexpr std::uint32_t stream_open = 0, stream_ended = 1;
 inline constexpr double liveness_delay = 0.1;       // seconds a wait lasts before it checks for dead processes
 inline constexpr unsigned spin_before_sleep = 1000; // checks a waiting end makes before it sleeps
 
@@ -1982,10 +2016,11 @@ Stream layout). Every function returning a `result` is `[[nodiscard]]`.
   `release` destroys the stream and the caller deletes the struct.
   `nullptr` when memory runs out, leaving the stream as it was.
 - `sender` gives `status::busy` while a running process holds the sender,
-  `status::ended` once a sender has closed the stream, `status::no_slot`
-  when no waiter slot is free, and `status::range` for an item that is, or
-  holds, a kind this version does not know (see
-  [Versioning rules](#versioning-rules)).
+  `status::ended` once a sender has closed the stream or a reader ended it,
+  `status::no_slot` when no waiter slot is free, `status::range` for an
+  item that is, or holds, a kind this version does not know (see
+  [Versioning rules](#versioning-rules)), and `status::corrupt` for a
+  sender's word in no known state.
 - `reader` gives `status::no_slot` when `max_readers` readers are open or no
   waiter slot is free.
 - `send` copies `item_size()` bytes into the next slot and returns its

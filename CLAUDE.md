@@ -245,6 +245,10 @@ come a 64-byte entry per reader, the waiter slots, `capacity` slots each
 holding a `seq` and one item, the description table, and the metadata
 area laid out as a box's. The stream layout keeps `metadata_size` and
 `metadata` in the geometry line and `metadata_head` in the sender's line.
+The sender's line holds the sender's owner word `sender` at 152, whose
+state `ended` (4) marks the end of the stream for good, with its stamps
+`sender_start` and `sender_pidns`; a reader entry has an owner word and
+stamps too, and its `mode` is its guard word.
 The geometry line does not store where the reader table, the slots and the
 description table start; open computes them from `capacity`, `slot_size`,
 `max_readers` and `types_size`. Every offset is 64-bit. The full
