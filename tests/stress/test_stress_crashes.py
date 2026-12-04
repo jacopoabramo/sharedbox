@@ -58,10 +58,10 @@ def test_processes_killed_mid_write_leave_nothing_behind(
                 box.value = -i
             assert box.value == -i
             slot = box._segment.register_waiter()
-            if box._segment._waiters == 1:
+            if box._segment._claimed_slots == 1:
                 recovered_slots += 1
             box._segment.release_waiter(slot)
-        waiters_left = box._segment._waiters
+        waiters_left = box._segment._claimed_slots
     Tick.unlink(unique_name)
     report(
         {

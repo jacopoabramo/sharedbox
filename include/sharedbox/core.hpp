@@ -26,6 +26,7 @@
 #include <limits>
 #include <memory>
 #include <new>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <thread>
@@ -201,15 +202,15 @@ using seconds = std::chrono::duration<double>;
 
 enum class wake { changed, interrupted };
 
+// A waiter slot. owner holds a detail::owner_word; start and pidns are its owner's stamps: start is 0 until
+// stamped and after a free, and pidns keeps the previous owner's value until a claimer stamps its own. asleep_on
+// holds a detail::guard_word naming the sleeper count the current wait in the slot added 1 to, 0 for none.
 struct waiter_slot {
-    std::uint64_t owner_start;
-    std::uint64_t owner_pidns;
-    std::uint32_t owner_pid;
-    std::uint32_t interrupt;
-    // The offset from the mapping's start of the count the current wait in this slot added 1 to; 0 when
-    // none.
+    std::uint64_t owner;
+    std::uint64_t start;
+    std::uint64_t pidns;
     std::uint32_t asleep_on;
-    std::uint32_t reserved;
+    std::uint32_t interrupt;
 };
 
 // The stored value of a kind_ref field: which box it refers to. All zero when empty; create never gives
@@ -278,11 +279,9 @@ static_assert(sizeof(dl_dtype) == 4);
 static_assert(std::is_standard_layout_v<waiter_slot> && std::is_trivially_copyable_v<waiter_slot>);
 static_assert(std::is_standard_layout_v<box_ref> && std::is_trivially_copyable_v<box_ref>);
 static_assert(sizeof(waiter_slot) == 32 && alignof(waiter_slot) == 8);
-static_assert(offsetof(waiter_slot, owner_start) == 0);
-static_assert(offsetof(waiter_slot, owner_pidns) == 8);
-static_assert(offsetof(waiter_slot, owner_pid) == 16);
-static_assert(offsetof(waiter_slot, interrupt) == 20);
-static_assert(offsetof(waiter_slot, asleep_on) == 24 && offsetof(waiter_slot, reserved) == 28);
+static_assert(offsetof(waiter_slot, owner) == 0 && offsetof(waiter_slot, start) == 8 &&
+              offsetof(waiter_slot, pidns) == 16 && offsetof(waiter_slot, asleep_on) == 24 &&
+              offsetof(waiter_slot, interrupt) == 28);
 static_assert(sizeof(box_ref) == 256 && alignof(box_ref) == 8);
 static_assert(offsetof(box_ref, create_id) == 0);
 static_assert(offsetof(box_ref, schema_hash) == 8);
@@ -295,11 +294,11 @@ namespace detail {
 inline constexpr std::size_t align32 = std::atomic_ref<std::uint32_t>::required_alignment;
 inline constexpr std::size_t align64 = std::atomic_ref<std::uint64_t>::required_alignment;
 } // namespace detail
-static_assert(offsetof(waiter_slot, owner_start) % detail::align64 == 0 &&
-              offsetof(waiter_slot, owner_pidns) % detail::align64 == 0);
-static_assert(offsetof(waiter_slot, owner_pid) % detail::align32 == 0 &&
-              offsetof(waiter_slot, interrupt) % detail::align32 == 0 &&
-              offsetof(waiter_slot, asleep_on) % detail::align32 == 0);
+static_assert(offsetof(waiter_slot, owner) % detail::align64 == 0 &&
+              offsetof(waiter_slot, start) % detail::align64 == 0 &&
+              offsetof(waiter_slot, pidns) % detail::align64 == 0);
+static_assert(offsetof(waiter_slot, asleep_on) % detail::align32 == 0 &&
+              offsetof(waiter_slot, interrupt) % detail::align32 == 0);
 
 static_assert(SBX_OK == int(status::ok) && SBX_E_EXISTS == int(status::exists));
 static_assert(SBX_E_NOT_FOUND == int(status::not_found) && SBX_E_LAYOUT == int(status::layout));
@@ -2141,13 +2140,158 @@ inline bool wait_published(void *base, backoff &wait) noexcept {
     return true;
 }
 
-// One process's view of a segment's waiter slot table: the slots and the count of claimed ones, both in
-// the mapping; the mapping's start and the offsets from it of the counts a slot's asleep_on may name, 0
-// marking an unused entry; which slots this process claimed; and on Windows each slot's event. The owner
-// sets the pointers and offsets once the segment is mapped and calls release_owned_slots before unmapping it.
+// The state of a record that has an owner, such as a waiter slot. ended is for a stream's sender only.
+enum class owner_state : std::uint8_t { free = 0, claiming = 1, owned = 2, freeing = 3, ended = 4 };
+
+// The largest generation; generations count a record's claims from 1, skipping 0 when they wrap.
+inline constexpr std::uint32_t max_gen = (std::uint32_t{1} << 24) - 1;
+
+// The owner word of a record: the owner's pid, the record's generation and its state, stored as
+// pid << 32 | gen << 8 | state. A free record keeps the generation of its last owner.
+class owner_word {
+public:
+    static constexpr owner_word pack(std::uint32_t pid, std::uint32_t gen, owner_state state) noexcept {
+        return owner_word(std::uint64_t{pid} << 32 | std::uint64_t{gen & max_gen} << 8 |
+                          static_cast<std::uint8_t>(state));
+    }
+    static constexpr owner_word from_bits(std::uint64_t bits) noexcept { return owner_word(bits); }
+    constexpr std::uint64_t bits() const noexcept { return bits_; }
+    constexpr std::uint32_t pid() const noexcept { return static_cast<std::uint32_t>(bits_ >> 32); }
+    constexpr std::uint32_t gen() const noexcept { return static_cast<std::uint32_t>(bits_ >> 8) & max_gen; }
+    constexpr owner_state state() const noexcept { return static_cast<owner_state>(bits_ & 0xff); }
+
+private:
+    explicit constexpr owner_word(std::uint64_t bits) noexcept : bits_(bits) {}
+    std::uint64_t bits_;
+};
+
+// A guard word: what an owner added to a count, tagged with the generation of the owner's claim, stored
+// as gen << 8 | value; 0 for none, since no generation is 0.
+class guard_word {
+public:
+    static constexpr guard_word pack(std::uint32_t gen, std::uint8_t value) noexcept {
+        return guard_word((gen & max_gen) << 8 | value);
+    }
+    static constexpr guard_word from_bits(std::uint32_t bits) noexcept { return guard_word(bits); }
+    constexpr std::uint32_t bits() const noexcept { return bits_; }
+    constexpr std::uint32_t gen() const noexcept { return bits_ >> 8; }
+    constexpr std::uint8_t value() const noexcept { return static_cast<std::uint8_t>(bits_ & 0xff); }
+
+private:
+    explicit constexpr guard_word(std::uint32_t bits) noexcept : bits_(bits) {}
+    std::uint32_t bits_;
+};
+
+constexpr std::uint32_t next_gen(std::uint32_t gen) noexcept { return gen >= max_gen ? 1 : gen + 1; }
+
+// The words of one owned record, all inside the mapping.
+struct owned_record {
+    std::uint64_t &owner;
+    std::uint64_t &start;
+    std::uint64_t &pidns;
+};
+
+// A consistent read: the owner word, then the stamps, then the owner word again; nullopt if it changed.
+// The generation makes the second read exact: two claims by one pid differ in it.
+inline std::optional<owner_word> read_owner(owned_record r, std::uint64_t &start, std::uint64_t &pidns) noexcept {
+    const std::uint64_t seen = atomic(r.owner).load(std::memory_order_acquire);
+    start = atomic(r.start).load(std::memory_order_acquire);
+    pidns = atomic(r.pidns).load(std::memory_order_acquire);
+    if (atomic(r.owner).load(std::memory_order_acquire) != seen)
+        return std::nullopt;
+    return owner_word::from_bits(seen);
+}
+
+// Whether the recorded owner has exited: owned by pid and stamps, claiming by the stamps written so far. A
+// claiming record's start is never a previous owner's, but until the claimer stores its own pidns the
+// record holds the previous owner's, or 0 on a record never claimed. On Linux a pidns of 0 counts as alive.
+inline bool owner_dead(owner_word w, std::uint64_t start, std::uint64_t pidns) noexcept {
+    const owner_state state = w.state();
+    return (state == owner_state::owned || state == owner_state::claiming) && owner_exited(w.pid(), start, pidns);
+}
+
+// free(g) -> claiming(pid, next_gen(g)); the new word, or nullopt if the word was not free.
+inline std::optional<owner_word> claim_free(owned_record r) noexcept {
+    std::uint64_t seen = atomic(r.owner).load(std::memory_order_relaxed);
+    const owner_word was = owner_word::from_bits(seen);
+    if (was.state() != owner_state::free)
+        return std::nullopt;
+    const owner_word claiming = owner_word::pack(current_pid(), next_gen(was.gen()), owner_state::claiming);
+    if (!atomic(r.owner).compare_exchange_strong(seen, claiming.bits(), std::memory_order_acq_rel,
+                                                 std::memory_order_relaxed))
+        return std::nullopt;
+    return claiming;
+}
+
+// Stores pidns then start, then claiming -> owned; false if the record was freed in between, when the
+// caller claims again.
+inline bool seal(owned_record r, owner_word claiming) noexcept {
+    atomic(r.pidns).store(current_pidns(), std::memory_order_release);
+    atomic(r.start).store(current_start(), std::memory_order_release);
+    std::uint64_t expected = claiming.bits();
+    return atomic(r.owner).compare_exchange_strong(
+        expected, owner_word::pack(claiming.pid(), claiming.gen(), owner_state::owned).bits(),
+        std::memory_order_acq_rel, std::memory_order_relaxed);
+}
+
+// owned or claiming -> freeing with the same pid and gen; false if the word changed.
+inline bool begin_free(owned_record r, owner_word seen) noexcept {
+    if (seen.state() != owner_state::owned && seen.state() != owner_state::claiming)
+        return false;
+    std::uint64_t expected = seen.bits();
+    return atomic(r.owner).compare_exchange_strong(
+        expected, owner_word::pack(seen.pid(), seen.gen(), owner_state::freeing).bits(), std::memory_order_acq_rel,
+        std::memory_order_relaxed);
+}
+
+// The hook of a free that never stops it.
+struct no_stop {
+    constexpr bool operator()(int) const noexcept { return true; }
+};
+
+// Runs the free's steps for a record in freeing(pid, g), whether the freer before this one died, stalled or
+// still runs:
+//
+// 1. undo(g) takes back what the owner added to a count: it changes the record's guard word of generation g
+//    to 0 by compare-and-swap and returns the count to subtract 1 from, or nullptr for none, as when
+//    another freer took the guard word first;
+// 2. when the start read under the freeing word is not 0, start goes to 0 by compare-and-swap from that
+//    value. pidns is never written by a free: every process of one namespace stores the same value, so no
+//    compare-and-swap of it can tell a late freer from a new claimer's store. The next claimer overwrites
+//    it before it stores start;
+// 3. freeing -> last, last being free(g) or ended.
+//
+// A freer that runs late, after the record went free and was claimed again, changes nothing: the owner
+// word and the guard words carry the new generation, and the start a new owner wrote differs unless it
+// started in the same clock tick. Hook is called with the step number after each step
+// and stops the free when it returns false, for tests.
+template <class Undo, class Hook = no_stop>
+void finish_free(owned_record r, owner_word freeing, Undo undo, owner_state last, Hook hook = {}) noexcept {
+    std::uint64_t start = atomic(r.start).load(std::memory_order_acquire);
+    if (atomic(r.owner).load(std::memory_order_acquire) != freeing.bits())
+        return;
+    std::uint32_t *count = undo(freeing.gen());
+    if (!hook(1))
+        return;
+    if (count != nullptr)
+        atomic(*count).fetch_sub(1, std::memory_order_seq_cst);
+    if (!hook(2))
+        return;
+    if (start != 0)
+        atomic(r.start).compare_exchange_strong(start, 0, std::memory_order_acq_rel, std::memory_order_relaxed);
+    if (!hook(3))
+        return;
+    std::uint64_t expected = freeing.bits();
+    atomic(r.owner).compare_exchange_strong(expected, owner_word::pack(0, freeing.gen(), last).bits(),
+                                            std::memory_order_acq_rel, std::memory_order_relaxed);
+}
+
+// One process's view of a segment's waiter slot table: the slots, in the mapping; the mapping's start and
+// the offsets from it of the sleeper counts a slot's guard word may name by index, 0 marking an unused
+// entry; which slots this process claimed; and on Windows each slot's event. The owner sets the pointers
+// and offsets once the segment is mapped and calls release_owned_slots before unmapping it.
 struct waiter_table {
     waiter_slot *slots = nullptr;
-    std::uint32_t *claimed = nullptr;
     std::byte *base = nullptr;
     std::array<std::uint32_t, 2> sleeper_counts{};
     std::uint16_t count = 0;
@@ -2202,137 +2346,103 @@ inline bool owned_clear(waiter_table &t, std::uint16_t i) noexcept {
     return (t.owned[i / 64].fetch_and(~bit, std::memory_order_acq_rel) & bit) != 0;
 }
 
-// Whether slot i still records this process: a slot freed by mistake and claimed by another process
-// is left to its new owner.
-inline bool slot_is_mine(const waiter_table &t, std::uint16_t i) noexcept {
+inline owned_record slot_record(const waiter_table &t, std::uint16_t i) noexcept {
     waiter_slot &w = t.slots[i];
-    return atomic(w.owner_pid).load(std::memory_order_acquire) == current_pid() &&
-           atomic(w.owner_start).load(std::memory_order_acquire) == current_start() &&
-           atomic(w.owner_pidns).load(std::memory_order_acquire) == current_pidns();
+    return {w.owner, w.start, w.pidns};
 }
 
-// owner_start while another process frees a dead owner's slot; no real start time has this value.
-inline constexpr std::uint64_t start_freeing = UINT64_MAX - 1;
-
-// Frees slot i, which this process claimed and stamped. owner_start goes first, so a process killed at a
-// later step leaves no stamped slot for a freer to decrement again. Killed before the pidns store, it leaves an
-// unstamped slot of an exited process, which a freer frees without a decrement (the count stays one too high
-// if the kill came before the fetch_sub). Killed between the pidns and pid stores, it leaves namespace 0,
-// which on Linux counts as alive: the slot is never freed, and the count stays correct. A claimer killed
-// between its pid compare-and-swap and its pidns store also leaves namespace 0 and a slot never freed on
-// Linux, counted once too many if it had already added itself to the count.
-inline void free_slot(const waiter_table &t, std::uint16_t i) noexcept {
-    waiter_slot &w = t.slots[i];
-    atomic(w.owner_start).store(0, std::memory_order_release);
-    atomic(*t.claimed).fetch_sub(1, std::memory_order_seq_cst);
-    atomic(w.owner_pidns).store(0, std::memory_order_relaxed);
-    atomic(w.owner_pid).store(0, std::memory_order_release);
+// Step 1 of the free of slot w: changes asleep_on from a guard word of generation gen to 0 and returns
+// the sleeper count the guard named, or nullptr when asleep_on holds no guard of gen. A guard whose index
+// names no count is cleared without a subtraction, so a corrupt slot cannot make a freer write anywhere else.
+inline std::uint32_t *take_back_sleeper(const waiter_table &t, waiter_slot &w, std::uint32_t gen) noexcept {
+    std::uint32_t seen = atomic(w.asleep_on).load(std::memory_order_seq_cst);
+    const guard_word guard = guard_word::from_bits(seen);
+    if (guard.gen() != gen ||
+        !atomic(w.asleep_on)
+             .compare_exchange_strong(seen, 0, std::memory_order_seq_cst, std::memory_order_relaxed))
+        return nullptr;
+    if (guard.value() >= t.sleeper_counts.size() || t.sleeper_counts[guard.value()] == 0)
+        return nullptr;
+    return reinterpret_cast<std::uint32_t *>(t.base + t.sleeper_counts[guard.value()]);
 }
 
-// Does nothing; free_dead_slot calls it after each store so a test can run other steps in between.
-struct no_pause {
-    void operator()() const noexcept {}
-};
-
-// Frees slot w of the exited process pid, seen with owner_start start. Only the process whose compare-and-swap
-// sets owner_start to start_freeing goes on, and scanners skip the slot while it holds that value, which it
-// keeps until owner_pid is 0; a new claimer's stamp may replace it after that. A start of 0 is a claimer that
-// died before stamping: it may or may not have counted itself in the count, so the slot is freed without a
-// decrement and the count can only be too high, which costs a spurious wake-up.
-//
-// Known limits: a freer killed before its owner_pid store leaves the slot unusable until the segment is created
-// again, and counted once too many if it was stamped and the freer was killed before its fetch_sub; a freer killed
-// after it won the slot and before its subtraction of the sleeper count leaves that count one too high and the
-// slot stuck with the freeing marker; an owner killed between its exit exchange of asleep_on and its fetch_sub
-// leaves the count one too high. The
-// check that owner_pid is still pid cannot tell an unstamped claimer from another one with the same pid, which
-// needs the pid to be reused within a few instructions.
-template <class Pause = no_pause>
-inline void free_dead_slot(const waiter_table &t, waiter_slot &w, std::uint32_t pid, std::uint64_t start,
-                           Pause pause = {}) noexcept {
-    if (!atomic(w.owner_start)
-             .compare_exchange_strong(start, start_freeing, std::memory_order_acq_rel, std::memory_order_relaxed))
-        return;
-    // The slot changed hands after the caller read pid. Mainly a stale read, start being the new owner's,
-    // which free_dead_waiters's second read of owner_pid narrows; otherwise a new owner with the same start
-    // time or none stamped yet. The slot is that owner's.
-    if (atomic(w.owner_pid).load(std::memory_order_acquire) != pid) {
-        std::uint64_t freeing = start_freeing;
-        atomic(w.owner_start)
-            .compare_exchange_strong(freeing, start, std::memory_order_release, std::memory_order_relaxed);
-        return;
-    }
-    if (start != 0) {
-        atomic(*t.claimed).fetch_sub(1, std::memory_order_seq_cst);
-        pause();
-    }
-    // The owner died inside a wait: take back the 1 it added. An offset the kind never names is left alone,
-    // so a corrupt slot cannot make this write anywhere else.
-    if (const std::uint32_t off = atomic(w.asleep_on).exchange(0, std::memory_order_seq_cst);
-        off != 0 && (off == t.sleeper_counts[0] || off == t.sleeper_counts[1]))
-        atomic(*reinterpret_cast<std::uint32_t *>(t.base + off)).fetch_sub(1, std::memory_order_seq_cst);
-    atomic(w.owner_pidns).store(0, std::memory_order_relaxed);
-    pause();
-    atomic(w.owner_pid).store(0, std::memory_order_release);
-    pause();
-    // Fails, harmlessly, once a new claimer has stamped its own start.
-    std::uint64_t freeing = start_freeing;
-    atomic(w.owner_start)
-        .compare_exchange_strong(freeing, 0, std::memory_order_release, std::memory_order_relaxed);
-    pause();
+// Runs the steps of the free of slot i, which is in freeing.
+template <class Hook = no_stop>
+void finish_slot_free(const waiter_table &t, std::uint16_t i, owner_word freeing, Hook hook = {}) noexcept {
+    finish_free(
+        slot_record(t, i), freeing,
+        [&](std::uint32_t gen) noexcept { return take_back_sleeper(t, t.slots[i], gen); }, owner_state::free,
+        hook);
 }
 
-// Frees every slot whose owner has exited.
+// Frees slot i, whose owner word was seen as w, unless the word changed since.
+inline void free_slot(const waiter_table &t, std::uint16_t i, owner_word w) noexcept {
+    if (begin_free(slot_record(t, i), w))
+        finish_slot_free(t, i, owner_word::pack(w.pid(), w.gen(), owner_state::freeing));
+}
+
+// Finishes every free that stalled and frees every slot whose owner has exited.
 inline void free_dead_waiters(const waiter_table &t) noexcept {
     for (std::uint16_t i = 0; i < t.count; ++i) {
-        waiter_slot &w = t.slots[i];
-        const std::uint32_t pid = atomic(w.owner_pid).load(std::memory_order_acquire);
-        if (pid == 0)
+        std::uint64_t start = 0;
+        std::uint64_t pidns = 0;
+        const std::optional<owner_word> w = read_owner(slot_record(t, i), start, pidns);
+        if (!w)
             continue;
-        const std::uint64_t start = atomic(w.owner_start).load(std::memory_order_acquire);
-        const std::uint64_t pidns = atomic(w.owner_pidns).load(std::memory_order_acquire);
-        // The slot changed hands between the reads: start and pidns may be the new owner's, not pid's.
-        if (atomic(w.owner_pid).load(std::memory_order_acquire) != pid)
-            continue;
-        if (start == start_freeing || !owner_exited(pid, start, pidns))
-            continue;
-        free_dead_slot(t, w, pid, start);
+        if (w->state() == owner_state::freeing)
+            finish_slot_free(t, i, *w);
+        else if (owner_dead(*w, start, pidns))
+            free_slot(t, i, *w);
     }
+}
+
+// The owner word of slot i while it is owned by this process, stamps and namespace included; nullopt
+// otherwise. A slot freed by mistake and claimed by another process is left to its new owner, and a child
+// created by fork owns none of its parent's slots.
+inline std::optional<owner_word> slot_is_mine(const waiter_table &t, std::uint16_t i) noexcept {
+    std::uint64_t start = 0;
+    std::uint64_t pidns = 0;
+    const std::optional<owner_word> w = read_owner(slot_record(t, i), start, pidns);
+    if (!w || w->state() != owner_state::owned || w->pid() != current_pid() || start != current_start() ||
+        pidns != current_pidns())
+        return std::nullopt;
+    return w;
+}
+
+// Frees slot i if this process owns it.
+inline void free_own_slot(const waiter_table &t, std::uint16_t i) noexcept {
+    if (const std::optional<owner_word> w = slot_is_mine(t, i))
+        free_slot(t, i, *w);
 }
 
 // Frees the slots this process claimed through t and still holds; a child created by fork inherits its
 // parent's bits, and those slots stay the parent's.
 inline void release_owned_slots(waiter_table &t) noexcept {
     for (std::uint16_t i = 0; i < t.count; ++i)
-        if (owned_clear(t, i) && slot_is_mine(t, i))
-            free_slot(t, i);
+        if (owned_clear(t, i))
+            free_own_slot(t, i);
 }
 
 // Claims a free slot for this process, first freeing the slots of processes that have exited.
 inline result<std::uint16_t> claim_slot(waiter_table &t) {
-    const std::uint32_t pid = current_pid();
-    const std::uint64_t start = current_start();
-    const std::uint64_t pidns = current_pidns();
     free_dead_waiters(t);
     for (std::uint16_t i = 0; i < t.count; ++i) {
-        waiter_slot &w = t.slots[i];
-        std::uint32_t none = 0;
-        if (!atomic(w.owner_pid)
-                 .compare_exchange_strong(none, pid, std::memory_order_acq_rel, std::memory_order_relaxed))
+        std::optional<owner_word> claiming;
+        // A claimer judged dead and freed between its claim and its seal claims again.
+        do {
+            claiming = claim_free(slot_record(t, i));
+            if (claiming)
+                atomic(t.slots[i].interrupt).store(0, std::memory_order_relaxed);
+        } while (claiming && !seal(slot_record(t, i), *claiming));
+        if (!claiming)
             continue;
-        // Counted before owner_start is stamped: a freer decrements only for a stamped slot, so a claimer
-        // killed in between leaves the count too high, never too low.
-        atomic(*t.claimed).fetch_add(1, std::memory_order_seq_cst);
-        atomic(w.interrupt).store(0, std::memory_order_relaxed);
-        atomic(w.owner_pidns).store(pidns, std::memory_order_relaxed);
-        atomic(w.owner_start).store(start, std::memory_order_release);
         owned_set(t, i);
 #ifdef _WIN32
         HANDLE e = event(t, i);
         if (e == nullptr) {
             const unexpected failed = os_failure();
             owned_clear(t, i);
-            free_slot(t, i);
+            free_own_slot(t, i);
             return failed;
         }
         // Drops a wake-up meant for an earlier owner of the slot.
@@ -2344,13 +2454,34 @@ inline result<std::uint16_t> claim_slot(waiter_table &t) {
 }
 
 inline void release_slot(waiter_table &t, std::uint16_t slot) noexcept {
-    if (slot < t.count && owned_clear(t, slot) && slot_is_mine(t, slot))
-        free_slot(t, slot);
+    if (slot < t.count && owned_clear(t, slot))
+        free_own_slot(t, slot);
+}
+
+// The owner word of slot when this table claimed it and it still records this process.
+inline std::optional<owner_word> held_word(const waiter_table &t, std::uint16_t slot) noexcept {
+    return slot < t.count && owned_test(t, slot) ? slot_is_mine(t, slot) : std::nullopt;
 }
 
 inline bool slot_held(const waiter_table &t, std::uint16_t slot) noexcept {
-    return slot < t.count && owned_test(t, slot) && slot_is_mine(t, slot);
+    return held_word(t, slot).has_value();
 }
+
+// The slots in claiming or owned, by scanning.
+inline std::uint32_t claimed_slots(const waiter_table &t) noexcept {
+    std::uint32_t n = 0;
+    for (std::uint16_t i = 0; i < t.count; ++i) {
+        const owner_state state =
+            owner_word::from_bits(atomic(t.slots[i].owner).load(std::memory_order_acquire)).state();
+        if (state == owner_state::claiming || state == owner_state::owned)
+            ++n;
+    }
+    return n;
+}
+
+// The start stamp of a stream's reader entry or sender while another process frees it; no real start time
+// has this value.
+inline constexpr std::uint64_t start_freeing = UINT64_MAX - 1;
 
 // Wakes every process waiting on word. The caller changes word first and decides whether anyone waits.
 SHAREDBOX_HOT void wake_all(const waiter_table &t, std::uint32_t &word) noexcept {
@@ -2391,27 +2522,33 @@ template <class Changed>
     requires std::predicate<Changed &>
 result<wake> wait_on(const waiter_table &t, std::uint16_t slot, std::uint32_t &word, Changed changed,
                      seconds timeout, std::uint32_t &sleepers) {
-    if (!slot_held(t, slot) || !timeout_ok(timeout, true))
+    const std::optional<owner_word> mine = held_word(t, slot);
+    const auto offset = static_cast<std::uint32_t>(reinterpret_cast<std::byte *>(&sleepers) - t.base);
+    const auto index = static_cast<std::size_t>(
+        std::find(t.sleeper_counts.begin(), t.sleeper_counts.end(), offset) - t.sleeper_counts.begin());
+    if (!mine || index == t.sleeper_counts.size() || !timeout_ok(timeout, true))
         return unexpected(status::range);
-    // The slot names the count only after the increment, and the exit subtracts only if it takes the name
+    // The guard word is stored only after the increment, and the exit subtracts only if it takes its guard
     // back, so a freer of a dead owner's slot subtracts at most what was added: a kill between the two
     // steps leaves the count one too high, which costs wake calls and never loses a wake.
     struct counted {
         std::uint32_t &n;
         std::uint32_t &mark;
-        counted(std::uint32_t &count, std::uint32_t &asleep_on, std::uint32_t offset) noexcept
-            : n(count), mark(asleep_on) {
+        std::uint32_t guard;
+        counted(std::uint32_t &count, std::uint32_t &asleep_on, guard_word g) noexcept
+            : n(count), mark(asleep_on), guard(g.bits()) {
             atomic(n).fetch_add(1, std::memory_order_seq_cst);
-            atomic(mark).store(offset, std::memory_order_seq_cst);
+            atomic(mark).store(guard, std::memory_order_seq_cst);
         }
         ~counted() {
-            if (atomic(mark).exchange(0, std::memory_order_seq_cst) != 0)
+            std::uint32_t expected = guard;
+            if (atomic(mark).compare_exchange_strong(expected, 0, std::memory_order_seq_cst,
+                                                     std::memory_order_relaxed))
                 atomic(n).fetch_sub(1, std::memory_order_seq_cst);
         }
         counted(const counted &) = delete;
         counted &operator=(const counted &) = delete;
-    } asleep(sleepers, t.slots[slot].asleep_on,
-             static_cast<std::uint32_t>(reinterpret_cast<std::byte *>(&sleepers) - t.base));
+    } asleep(sleepers, t.slots[slot].asleep_on, guard_word::pack(mine->gen(), static_cast<std::uint8_t>(index)));
     const clock::time_point deadline = clock::now() + std::chrono::duration_cast<clock::duration>(timeout);
     for (;;) {
         const std::uint32_t seen = atomic(word).load(std::memory_order_seq_cst);

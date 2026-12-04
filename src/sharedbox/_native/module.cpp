@@ -1319,7 +1319,7 @@ NB_MODULE(_native, m) {
         .def("close", &Segment::close, nb::call_guard<nb::gil_scoped_release>())
         .def_static("unlink", &Segment::unlink, "name"_a)
         .def_prop_ro("_size", &Segment::size)
-        .def_prop_ro("_waiters", &Segment::waiters)
+        .def_prop_ro("_claimed_slots", &Segment::claimed_slots)
         .def_prop_ro("create_id", &Segment::create_id)
         .def_prop_ro("closed", &Segment::closed)
         .def_prop_ro("published", &Segment::published)

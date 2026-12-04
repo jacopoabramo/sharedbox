@@ -170,9 +170,17 @@ namespace {
 std::uint32_t waiters_at_release = 0;
 int releases = 0;
 
+// The claimed slots of a box made by make, whose mapping starts at base.
+std::uint32_t claimed(void *base) {
+    sharedbox::detail::waiter_table view;
+    // The header, one field table entry and one write count line.
+    view.slots = reinterpret_cast<sharedbox::waiter_slot *>(static_cast<std::byte *>(base) + 128 + 64);
+    view.count = static_cast<sharedbox::header *>(base)->common.waiter_slots;
+    return sharedbox::detail::claimed_slots(view);
+}
+
 void count_release(sbx_handle *capsule) {
-    waiters_at_release =
-        sharedbox::detail::atomic(static_cast<sharedbox::header *>(capsule->base)->waiters).load();
+    waiters_at_release = claimed(capsule->base);
     ++releases;
     capsule->release = nullptr;
 }
@@ -199,7 +207,7 @@ TEST_CASE("a handle taken from a capsule frees only its own slots and events, th
         CHECK(foreign->duplicate().error().code == status::range);
         const auto theirs = foreign->register_waiter();
         REQUIRE(theirs.has_value());
-        CHECK(h.waiters() == 2);
+        CHECK(claimed(h.base()) == 2);
         REQUIRE(foreign->interrupt(*mine).has_value());
         const auto woken = h.wait(*mine, h.generation(), 1.0s);
         CHECK((woken && *woken == wake::interrupted));

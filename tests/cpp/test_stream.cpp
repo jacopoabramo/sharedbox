@@ -562,19 +562,20 @@ TEST_CASE("freeing the waiter slot of a reader killed inside a wait for data tak
     auto *base = static_cast<std::byte *>(st.base());
     waiter_slot &s = *reinterpret_cast<waiter_slot *>(base + shape_of(h).waiters);
     // Above INT_MAX on Linux and not a multiple of 4 on Windows: no process has this pid.
-    s.owner_start = 12345;
-    s.owner_pidns = detail::current_pidns();
-    s.owner_pid = 0xFFFFFFF1u;
-    detail::atomic(h.waiters).fetch_add(1);
+    s.start = 12345;
+    s.pidns = detail::current_pidns();
+    s.owner = detail::owner_word::pack(0xFFFFFFF1u, 1, detail::owner_state::owned).bits();
     detail::atomic(h.data_waiting).fetch_add(1);
-    s.asleep_on = offsetof(stream_header, data_waiting);
+    // Index 0 of the stream's sleeper counts.
+    s.asleep_on = detail::guard_word::pack(1, 0).bits();
 
     auto reader = st.reader(read_mode::lossless, start_at::newest);
     REQUIRE(reader);
     CHECK(detail::atomic(h.data_waiting).load() == 0);
     CHECK(detail::atomic(h.space_waiting).load() == 0);
     CHECK(s.asleep_on == 0);
-    CHECK(detail::atomic(h.waiters).load() == 1);
+    // The reader claimed the freed slot.
+    CHECK(detail::owner_word::from_bits(s.owner).pid() == detail::current_pid());
     static_cast<void>(unlink(name));
 }
 
@@ -585,19 +586,20 @@ TEST_CASE("freeing the waiter slot of a sender killed inside a wait for space ta
     auto *base = static_cast<std::byte *>(st.base());
     waiter_slot &s = *reinterpret_cast<waiter_slot *>(base + shape_of(h).waiters);
     // Above INT_MAX on Linux and not a multiple of 4 on Windows: no process has this pid.
-    s.owner_start = 12345;
-    s.owner_pidns = detail::current_pidns();
-    s.owner_pid = 0xFFFFFFF1u;
-    detail::atomic(h.waiters).fetch_add(1);
+    s.start = 12345;
+    s.pidns = detail::current_pidns();
+    s.owner = detail::owner_word::pack(0xFFFFFFF1u, 1, detail::owner_state::owned).bits();
     detail::atomic(h.space_waiting).fetch_add(1);
-    s.asleep_on = offsetof(stream_header, space_waiting);
+    // Index 1 of the stream's sleeper counts.
+    s.asleep_on = detail::guard_word::pack(1, 1).bits();
 
     auto reader = st.reader(read_mode::lossless, start_at::newest);
     REQUIRE(reader);
     CHECK(detail::atomic(h.space_waiting).load() == 0);
     CHECK(detail::atomic(h.data_waiting).load() == 0);
     CHECK(s.asleep_on == 0);
-    CHECK(detail::atomic(h.waiters).load() == 1);
+    // The reader claimed the freed slot.
+    CHECK(detail::owner_word::from_bits(s.owner).pid() == detail::current_pid());
     static_cast<void>(unlink(name));
 }
 

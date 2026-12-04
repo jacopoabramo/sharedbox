@@ -566,8 +566,8 @@ class Segment:
         """Bytes of the segment's mapping."""
 
     @property
-    def _waiters(self) -> int:
-        """Occupied waiter slots; for tests."""
+    def _claimed_slots(self) -> int:
+        """Waiter slots claimed or being claimed, counted by scanning the slots; for tests."""
 
     @property
     def create_id(self) -> int:
