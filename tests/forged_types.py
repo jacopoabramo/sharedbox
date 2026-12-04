@@ -56,7 +56,8 @@ def regions(view: memoryview) -> list[tuple[int, int]]:
     field_count = struct.unpack_from("<H", view, 88)[0]
     record_size, record = struct.unpack_from("<II", view, 92)
     (types_size,) = struct.unpack_from("<I", view, 104)
-    table = 128 + field_count * 24 + slots * 32
+    counts = (128 + field_count * 16 + 63) // 64 * 64
+    table = counts + field_count * 64 + slots * 32
     return [(table, types_size), (record, record_size)]
 
 
