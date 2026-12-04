@@ -96,7 +96,8 @@ reader_entry &lossless_entry(const stream &st) {
     const stream_header &h = header_of(st);
     auto *entries = reinterpret_cast<reader_entry *>(static_cast<std::byte *>(st.base()) + shape_of(h).readers);
     for (std::uint32_t i = 0; i < h.max_readers; ++i)
-        if (entries[i].mode == static_cast<std::uint32_t>(read_mode::lossless))
+        if (detail::guard_word::from_bits(entries[i].mode).value() ==
+            static_cast<std::uint8_t>(read_mode::lossless))
             return entries[i];
     FAIL("no lossless reader is open");
     return entries[0];
@@ -712,6 +713,107 @@ TEST_CASE("a reader inherited across fork is refused in the child, which leaves 
 }
 
 #endif
+
+namespace {
+
+// Above INT_MAX on Linux and not a multiple of 4 on Windows: no process has this pid.
+constexpr std::uint32_t no_process = 0xFFFFFFF1u;
+
+std::span<reader_entry> entries_of(const stream &st) {
+    stream_header &h = header_of(st);
+    return {reinterpret_cast<reader_entry *>(static_cast<std::byte *>(st.base()) + shape_of(h).readers),
+            h.max_readers};
+}
+
+detail::owner_word word_of(reader_entry &e) {
+    return detail::owner_word::from_bits(detail::atomic(e.owner).load());
+}
+
+// Makes entry 0 of st look like the entry of an open lossless reader whose process has exited.
+void forge_dead_lossless_reader(const stream &st) {
+    reader_entry &e = entries_of(st)[0];
+    const std::uint32_t gen = detail::next_gen(word_of(e).gen());
+    e.start = 12345;
+    e.pidns = detail::current_pidns();
+    e.owner = detail::owner_word::pack(no_process, gen, detail::owner_state::owned).bits();
+    detail::atomic(header_of(st).lossless_readers).fetch_add(1);
+    e.mode = detail::guard_word::pack(gen, static_cast<std::uint8_t>(read_mode::lossless)).bits();
+}
+
+} // namespace
+
+TEST_CASE("a reader entry's free abandoned after any step is finished by the next scan") {
+    for (int k = 0; k <= 3; ++k) {
+        CAPTURE(k);
+        const std::string name = unique("stream-entry-abandoned");
+        stream st = make(name, 4);
+        forge_dead_lossless_reader(st);
+        stream_header &h = header_of(st);
+        reader_entry &e = entries_of(st)[0];
+        const detail::owner_word dead = word_of(e);
+        REQUIRE(detail::begin_free(detail::entry_record(e), dead));
+        const auto freeing = detail::owner_word::pack(no_process, dead.gen(), detail::owner_state::freeing);
+        if (k > 0)
+            detail::finish_entry_free(h, e, freeing, [k](int step) noexcept { return step != k; });
+        const std::uint32_t epoch = h.readers_epoch;
+        detail::free_dead_entries(h, entries_of(st));
+
+        CHECK(word_of(e).state() == detail::owner_state::free);
+        CHECK(word_of(e).gen() == dead.gen());
+        CHECK(e.start == 0);
+        CHECK(e.pidns == detail::current_pidns());
+        CHECK(e.mode == 0);
+        CHECK(h.lossless_readers == (k == 1 ? 1u : 0u));
+        CHECK(h.readers_epoch == epoch + 1);
+        static_cast<void>(unlink(name));
+    }
+}
+
+TEST_CASE("a late freer leaves a reclaimed entry alone") {
+    for (int stop = 1; stop <= 3; ++stop) {
+        CAPTURE(stop);
+        const std::string name = unique("stream-entry-late");
+        stream st = make(name, 4);
+        forge_dead_lossless_reader(st);
+        stream_header &h = header_of(st);
+        reader_entry &e = entries_of(st)[0];
+        const detail::owner_word dead = word_of(e);
+        REQUIRE(detail::begin_free(detail::entry_record(e), dead));
+
+        // The first freer stalls after step stop; meanwhile a second freer finishes the free, and this
+        // process opens a lossless reader, which claims the entry.
+        stream_reader reader;
+        std::uint64_t owner = 0, start = 0, pidns = 0;
+        std::uint32_t mode = 0;
+        detail::finish_entry_free(
+            h, e, detail::owner_word::pack(no_process, dead.gen(), detail::owner_state::freeing), [&](int step) {
+                if (step != stop)
+                    return true;
+                detail::free_dead_entries(h, entries_of(st));
+                auto opened = st.reader(read_mode::lossless, start_at::newest);
+                CHECK(opened.has_value());
+                if (opened)
+                    reader = std::move(*opened);
+                owner = e.owner;
+                start = e.start;
+                pidns = e.pidns;
+                mode = e.mode;
+                return true;
+            });
+        CHECK(word_of(e).state() == detail::owner_state::owned);
+        CHECK(word_of(e).pid() == detail::current_pid());
+        CHECK(word_of(e).gen() == dead.gen() + 1);
+        CHECK(e.owner == owner);
+        CHECK(e.start == start);
+        CHECK(e.pidns == pidns);
+        CHECK(e.mode == mode);
+        CHECK(h.lossless_readers == 1);
+        reader.close();
+        CHECK(word_of(e).state() == detail::owner_state::free);
+        CHECK(h.lossless_readers == 0);
+        static_cast<void>(unlink(name));
+    }
+}
 
 namespace {
 
