@@ -14,8 +14,8 @@ write different numbers and each refuses the other's, so a process of 0.12
 cannot open a box or stream that a process of 0.13 made, nor the reverse.
 
 Python code written for 0.12 runs unchanged on 0.13. What changes is which
-processes may share a name and, for C and C++ code, the names of the version
-constants.
+processes may share a name and, for C and C++ code, the version constants,
+the argument of `stream::create` and the removal of `handle::waiters()`.
 
 ## Run one release in every process
 
