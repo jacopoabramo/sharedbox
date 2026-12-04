@@ -1,14 +1,12 @@
-// box.hpp: layout 3.3 of a box segment and the protocols that use it.
+// box.hpp: the box segment and the protocols that use it.
 #ifndef SHAREDBOX_BOX_HPP
 #define SHAREDBOX_BOX_HPP
 
 #include <sharedbox/core.hpp>
 
 namespace sharedbox {
-inline namespace v3 {
+inline namespace v4 {
 
-inline constexpr std::uint16_t layout_major = 3;
-inline constexpr std::uint16_t layout_minor = 3;
 inline constexpr std::uint32_t header_size = 128;
 inline constexpr std::uint32_t record_alignment = 64;
 inline constexpr double default_lock_timeout = 5.0;
@@ -151,8 +149,6 @@ inline status place_fields(field_spec *fields, std::uint16_t count, const type_t
 }
 struct box_layout {
     static constexpr std::uint64_t magic = box_magic;
-    static constexpr std::uint16_t oldest_major = layout_major;
-    static constexpr std::uint16_t newest_major = layout_major;
     using header_type = header;
     // The header at base without seq, writer_pid, wake_word, waiters, sleepers and metadata_head, which
     // other processes change while they are open: line 0 and the bytes of line 1 written once. Only the
@@ -261,7 +257,7 @@ public:
     std::uint16_t waiter_slots() const noexcept;
     // The segment's minor version, or this header's if that is lower.
     std::uint16_t minor_version() const noexcept;
-    // The segment's major version, which is 3: open refuses any other.
+    // The segment's major version, which is 2: open refuses any other.
     std::uint16_t major_version() const noexcept;
     void *base() const noexcept;
     std::uint64_t size() const noexcept;
@@ -730,10 +726,8 @@ inline result<handle> create_impl(std::string_view name, std::span<const field_s
     s->map = std::move(*map);
     auto *base = s->map.base();
     header &h = *static_cast<header *>(base);
-    h.common.core_major = core_major;
-    h.common.core_minor = core_minor;
-    h.common.kind_major = layout_major;
-    h.common.kind_minor = layout_minor;
+    h.common.layout_major = layout_major;
+    h.common.layout_minor = layout_minor;
     h.common.waiter_slots = waiter_slots;
     h.common.schema_hash = schema_hash;
     h.common.size = size;
@@ -842,7 +836,7 @@ inline result<handle> handle::open(std::string_view name, seconds timeout) {
     s->schema_hash = h.common.schema_hash;
     s->create_id = h.common.create_id;
     s->map = std::move(*map);
-    detail::bind(*s, s->map.base(), s->map.size(), h.common.kind_major, h.common.kind_minor);
+    detail::bind(*s, s->map.base(), s->map.size(), h.common.layout_major, h.common.layout_minor);
     detail::free_dead_waiters(s->waiters);
     return handle(s.release());
 }
@@ -1924,7 +1918,7 @@ inline result<handle> handle::from_capsule(sbx_handle *capsule) {
     s->create_id = h.common.create_id;
     s->foreign = *capsule;
     capsule->release = nullptr;
-    detail::bind(*s, s->foreign.base, s->foreign.size, h.common.kind_major, h.common.kind_minor);
+    detail::bind(*s, s->foreign.base, s->foreign.size, h.common.layout_major, h.common.layout_minor);
     return handle(s.release());
 }
 
@@ -1965,7 +1959,7 @@ inline sbx_handle *handle::to_capsule() && {
     return out.release();
 }
 
-} // namespace v3
+} // namespace v4
 } // namespace sharedbox
 
 #endif

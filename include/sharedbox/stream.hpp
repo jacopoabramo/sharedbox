@@ -1,14 +1,12 @@
-// stream.hpp: layout 1.5 of a stream segment, a ring that one sender writes and readers copy out of.
+// stream.hpp: the stream segment, a ring that one sender writes and readers copy out of.
 #ifndef SHAREDBOX_STREAM_HPP
 #define SHAREDBOX_STREAM_HPP
 
 #include <sharedbox/core.hpp>
 
 namespace sharedbox {
-inline namespace v3 {
+inline namespace v4 {
 
-inline constexpr std::uint16_t stream_layout_major = 1;
-inline constexpr std::uint16_t stream_layout_minor = 5;
 inline constexpr std::uint32_t stream_header_size = 256;
 inline constexpr std::uint64_t min_stream_capacity = 2;
 // Each reader and the sender hold one waiter slot.
@@ -152,8 +150,6 @@ inline bool stream_shape_of(std::uint64_t capacity, std::uint64_t slot_size, std
 
 struct stream_layout {
     static constexpr std::uint64_t magic = stream_magic;
-    static constexpr std::uint16_t oldest_major = stream_layout_major;
-    static constexpr std::uint16_t newest_major = stream_layout_major;
     using header_type = stream_header;
     // Lines 0 and 1. Lines 2 and 3 change while the stream is open, so the copy leaves them zero.
     static stream_header copy_header(const void *base) noexcept {
@@ -200,7 +196,7 @@ struct stream_state {
     std::uint64_t schema_hash = 0;
     std::uint64_t create_id = 0;
     std::uint32_t max_readers = 0;
-    // The segment's checked stream layout, the minor no higher than this header's.
+    // The segment's checked format version, the minor no higher than this header's.
     std::uint16_t layout_major = 0;
     std::uint16_t layout_minor = 0;
     // Whether the item is, or holds, a timed value.
@@ -276,8 +272,8 @@ inline status bind_stream(stream_state &s, void *segment, const stream_header &h
     s.schema_hash = h.common.schema_hash;
     s.create_id = h.common.create_id;
     s.max_readers = h.max_readers;
-    s.layout_major = h.common.kind_major;
-    s.layout_minor = h.common.kind_minor < stream_layout_minor ? h.common.kind_minor : stream_layout_minor;
+    s.layout_major = h.common.layout_major;
+    s.layout_minor = h.common.layout_minor < layout_minor ? h.common.layout_minor : layout_minor;
     s.waiters.slots =
         reinterpret_cast<waiter_slot *>(base + h.readers + std::uint64_t{h.max_readers} * sizeof(reader_entry));
     s.waiters.claimed = &s.hdr->waiters;
@@ -629,7 +625,7 @@ public:
     std::uint64_t create_id() const noexcept { return s_->create_id; }
     std::uint64_t capacity() const noexcept { return s_->capacity; }
     std::uint32_t max_readers() const noexcept { return s_->max_readers; }
-    // The segment's major version, which is 1: open refuses any other.
+    // The segment's major version, which is 2: open refuses any other.
     std::uint16_t major_version() const noexcept { return s_->layout_major; }
     // The segment's minor version, or this header's if that is lower.
     std::uint16_t minor_version() const noexcept { return s_->layout_minor; }
@@ -715,10 +711,8 @@ inline result<stream> stream::create(std::string_view name, std::span<const std:
         return unexpected(map.error());
     auto *base = static_cast<std::byte *>(map->base());
     stream_header &h = *reinterpret_cast<stream_header *>(base);
-    h.common.core_major = core_major;
-    h.common.core_minor = core_minor;
-    h.common.kind_major = stream_layout_major;
-    h.common.kind_minor = stream_layout_minor;
+    h.common.layout_major = layout_major;
+    h.common.layout_minor = layout_minor;
     h.common.schema_hash = schema_hash;
     h.common.create_id = *id;
     h.common.creator_start = detail::current_start();
@@ -1428,7 +1422,7 @@ inline void stream_reader::close() noexcept {
     s_ = nullptr;
 }
 
-} // namespace v3
+} // namespace v4
 } // namespace sharedbox
 
 #endif

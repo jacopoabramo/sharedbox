@@ -50,15 +50,14 @@ status open_status(const std::string &name) {
 
 } // namespace
 
-TEST_CASE("a new stream is core 1.0, stream layout 1.5, and opens with the same shape") {
+TEST_CASE("a new stream is format 2.0, and opens with the same shape") {
     const std::string name = unique("stream-new");
     auto made = stream::create(name, {}, entry_of(kind_int, 8), 4, 2, 0x5EED);
     REQUIRE(made);
     const stream_header &h = header_of(*made);
     CHECK(h.common.magic == stream_magic);
-    CHECK(h.common.core_major == core_major);
-    CHECK(h.common.kind_major == stream_layout_major);
-    CHECK(h.common.kind_minor == 5);
+    CHECK(h.common.layout_major == layout_major);
+    CHECK(h.common.layout_minor == 0);
     CHECK(h.common.waiter_slots == 3);
     CHECK(h.readers == stream_header_size);
     CHECK(h.slots % 64 == 0);
@@ -152,7 +151,7 @@ TEST_CASE("a stream header that does not match its mapping is refused") {
     CHECK(with(h.types, h.types + 8) == status::corrupt);
     CHECK(with(h.types_size, std::uint32_t{4}) == status::corrupt);
     CHECK(with(h.item_entry, entry_of(13, 8)) == status::corrupt);
-    CHECK(with(h.common.kind_major, std::uint16_t{2}) == status::layout);
+    CHECK(with(h.common.layout_major, std::uint16_t{3}) == status::layout);
     static_cast<void>(unlink(name));
 }
 
@@ -213,7 +212,7 @@ TEST_CASE("a stream of a max_array item is created at the current layout and ope
     auto made = stream::create(name, t.span(), entry_of(kind_max_array, 0), 4, 2, 0x5EED);
     REQUIRE(made);
     const stream_header &h = header_of(*made);
-    CHECK(h.common.kind_minor == stream_layout_minor);
+    CHECK(h.common.layout_minor == layout_minor);
     CHECK(h.slot_size == detail::round_up(detail::item_start(64) + 64 + 24, 64));
     auto opened = stream::open(name, seconds(1.0));
     REQUIRE(opened);

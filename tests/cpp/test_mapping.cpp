@@ -35,7 +35,7 @@ TEST_CASE("create open and unlink") {
     const std::string name = unique("basic");
     auto owner = create(name);
     REQUIRE(owner.has_value());
-    CHECK((owner->size() == 4096 && owner->minor_version() == 3));
+    CHECK((owner->size() == 4096 && owner->minor_version() == sharedbox::layout_minor));
     CHECK(header_of(*owner).record == 2240);
     CHECK(create(name).error().code == status::exists);
     auto other = handle::open(name, seconds(1.0));
@@ -110,13 +110,13 @@ TEST_CASE("checks on open") {
     CHECK(forged(table[1].capacity_and_kind, 16u | 5u << 24) == status::corrupt);
     CHECK(forged(table[1].capacity_and_kind, 0u | 4u << 24) == status::corrupt);
     CHECK(open_status(name) == status::ok);
-    h.common.kind_minor = 7;
+    h.common.layout_minor = 7;
     auto newer = handle::open(name, seconds(1.0));
-    CHECK((newer && newer->minor_version() == 3));
-    CHECK(forged(h.common.kind_major, std::uint16_t{4}) == status::layout);
+    CHECK((newer && newer->minor_version() == sharedbox::layout_minor));
+    CHECK(forged(h.common.layout_major, std::uint16_t{3}) == status::layout);
     const auto seen = sharedbox::inspect(name);
-    CHECK((seen && seen->kind_minor == 7));
-    h.common.kind_minor = 3;
+    CHECK((seen && seen->layout_minor == 7));
+    h.common.layout_minor = sharedbox::layout_minor;
     static_cast<void>(sharedbox::unlink(name));
 }
 
@@ -129,8 +129,7 @@ TEST_CASE("geometry limits") {
     h.tail = sharedbox::header_size;
     h.common.size = mapped;
     h.common.magic = sharedbox::box_magic;
-    h.common.core_major = sharedbox::core_major;
-    h.common.kind_major = sharedbox::layout_major;
+    h.common.layout_major = sharedbox::layout_major;
     h.record = std::uint32_t{1} << 20;
     h.record_size = 64;
     const auto with = [&](auto &field, auto bad) {

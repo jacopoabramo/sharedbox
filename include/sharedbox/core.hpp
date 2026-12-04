@@ -82,7 +82,7 @@ namespace sharedbox {
 // Renamed when this header's C++ interface changes incompatibly, so code built against headers with
 // different inline namespaces can be linked into one program without their names colliding. Names in
 // detail may change without a rename, so a shared library should build with hidden visibility.
-inline namespace v3 {
+inline namespace v4 {
 
 inline constexpr std::size_t name_max = 240;
 inline constexpr std::uint32_t max_fields = 256;
@@ -297,7 +297,7 @@ static_assert(SBX_E_METADATA_FULL == int(status::metadata_full) && SBX_E_UNSUPPO
 
 // Why a call failed: the status, the OS error (errno or GetLastError()) read where the OS call failed,
 // and what the call found when that is the reason: the magic for kind_mismatch and foreign, for layout
-// core_major << 48 | core_minor << 32 | kind_major << 16 | kind_minor of the segment's first line, for
+// layout_major << 16 | layout_minor of the segment's first line, for
 // unsupported the kind this header does not know.
 struct error {
     status code = status::ok;
@@ -488,8 +488,8 @@ template <class T> SHAREDBOX_HOT std::atomic_ref<T> atomic(T &word) noexcept { r
 
 } // namespace detail
 
-inline constexpr std::uint16_t core_major = 1;
-inline constexpr std::uint16_t core_minor = 0;
+inline constexpr std::uint16_t layout_major = 2;
+inline constexpr std::uint16_t layout_minor = 0;
 // One magic per kind of segment, "SBX_BOX_" and "SBX_STRM" read as little-endian u64. The magic is
 // stored last when a segment is created, so a nonzero magic also means it is published.
 inline constexpr std::uint64_t box_magic = 0x5F584F425F584253;
@@ -498,28 +498,26 @@ inline constexpr std::uint64_t stream_magic = 0x4D5254535F584253;
 // Line 0 of every segment, whatever its kind, written once by the creator.
 struct common_header {
     std::uint64_t magic;
-    std::uint16_t core_major;
-    std::uint16_t core_minor;
-    std::uint16_t kind_major;
-    std::uint16_t kind_minor;
+    std::uint16_t layout_major;
+    std::uint16_t layout_minor;
+    std::uint32_t reserved0;
     std::uint64_t schema_hash;
     std::uint64_t create_id;
     std::uint64_t creator_start;
     std::uint64_t creator_pidns;
     std::uint32_t creator_pid;
     std::uint16_t waiter_slots;
-    std::uint16_t reserved0;
+    std::uint16_t reserved1;
     std::uint64_t size;
 };
 static_assert(std::is_standard_layout_v<common_header> && std::is_trivially_copyable_v<common_header>);
 static_assert(sizeof(common_header) == 64 && alignof(common_header) == 8);
-static_assert(offsetof(common_header, magic) == 0 && offsetof(common_header, core_major) == 8 &&
-              offsetof(common_header, core_minor) == 10 && offsetof(common_header, kind_major) == 12 &&
-              offsetof(common_header, kind_minor) == 14 && offsetof(common_header, schema_hash) == 16 &&
-              offsetof(common_header, create_id) == 24 && offsetof(common_header, creator_start) == 32 &&
-              offsetof(common_header, creator_pidns) == 40 && offsetof(common_header, creator_pid) == 48 &&
-              offsetof(common_header, waiter_slots) == 52 && offsetof(common_header, reserved0) == 54 &&
-              offsetof(common_header, size) == 56);
+static_assert(offsetof(common_header, magic) == 0 && offsetof(common_header, layout_major) == 8 &&
+              offsetof(common_header, layout_minor) == 10 && offsetof(common_header, reserved0) == 12 &&
+              offsetof(common_header, schema_hash) == 16 && offsetof(common_header, create_id) == 24 &&
+              offsetof(common_header, creator_start) == 32 && offsetof(common_header, creator_pidns) == 40 &&
+              offsetof(common_header, creator_pid) == 48 && offsetof(common_header, waiter_slots) == 52 &&
+              offsetof(common_header, reserved1) == 54 && offsetof(common_header, size) == 56);
 static_assert(offsetof(common_header, magic) % detail::align64 == 0);
 
 namespace detail {
@@ -539,13 +537,11 @@ inline std::string_view kind_name(std::uint64_t magic) noexcept {
 } // namespace detail
 
 // What a segment layout gives the core's open step: its header type, which starts with the common line,
-// its magic, the kind major versions it reads, a copy of the header that leaves out the words other
+// its magic, a copy of the header that leaves out the words other
 // processes change, and a check of the kind's own geometry once the common line passed.
 template <class L>
 concept segment_layout = requires(const typename L::header_type &h, const void *base, std::uint64_t mapped) {
     { L::magic } -> std::convertible_to<std::uint64_t>;
-    { L::oldest_major } -> std::convertible_to<std::uint16_t>;
-    { L::newest_major } -> std::convertible_to<std::uint16_t>;
     { h.common } -> std::convertible_to<const common_header &>;
     { L::copy_header(base) } -> std::same_as<typename L::header_type>;
     { L::check_geometry(h, mapped) } -> std::same_as<status>;
@@ -561,21 +557,18 @@ inline common_header copy_common(const void *base) noexcept {
 }
 
 inline std::uint64_t layout_found(const common_header &line0) noexcept {
-    return std::uint64_t{line0.core_major} << 48 | std::uint64_t{line0.core_minor} << 32 |
-           std::uint64_t{line0.kind_major} << 16 | line0.kind_minor;
+    return std::uint64_t{line0.layout_major} << 16 | line0.layout_minor;
 }
 
 // Checks the copy h of the header of a published segment of mapped bytes as a segment of kind L: the
-// kind, the core version, the kind's version, then the kind's geometry. Fills found with what refused it.
+// kind, the format version, then the kind's geometry. Fills found with what refused it.
 template <segment_layout L>
 result<void> open_check(const typename L::header_type &h, std::uint64_t mapped) noexcept {
     const common_header &line0 = h.common;
     if (line0.magic != L::magic)
         return unexpected(
             error{kind_name(line0.magic).empty() ? status::foreign : status::kind_mismatch, 0, line0.magic});
-    if (line0.core_major != core_major)
-        return unexpected(error{status::layout, 0, layout_found(line0)});
-    if (line0.kind_major < L::oldest_major || line0.kind_major > L::newest_major)
+    if (line0.layout_major != layout_major)
         return unexpected(error{status::layout, 0, layout_found(line0)});
     if (line0.size != mapped || line0.waiter_slots == 0 || line0.waiter_slots > max_waiter_slots)
         return unexpected(status::corrupt);
@@ -2917,7 +2910,7 @@ enum class segment_state { missing, running, creator_exited };
     if (!detail::wait_published(map->base(), waited))
         return segment_state::missing;
     const common_header line0 = detail::copy_common(map->base());
-    if (line0.core_major != core_major)
+    if (line0.layout_major != layout_major)
         return unexpected(error{status::layout, 0, detail::layout_found(line0)});
     return detail::owner_exited(line0.creator_pid, line0.creator_start, line0.creator_pidns)
                ? segment_state::creator_exited
@@ -3350,7 +3343,7 @@ inline bool wall_ok(std::int64_t micros, std::int16_t offset, bool naive) noexce
     return length;
 }
 
-} // namespace v3
+} // namespace v4
 } // namespace sharedbox
 
 #endif

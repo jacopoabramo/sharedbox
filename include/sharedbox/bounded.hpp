@@ -18,7 +18,7 @@
 #include <vector>
 
 namespace sharedbox {
-inline namespace v3 {
+inline namespace v4 {
 namespace detail {
 
 // The guard of a key check that applies whatever the other bytes hold.
@@ -517,7 +517,7 @@ inline result<bool> dict_erase(std::span<std::byte> field, const type_view &dict
     return true;
 }
 
-} // namespace v3
+} // namespace v4
 } // namespace sharedbox
 
 #endif
