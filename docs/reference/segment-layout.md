@@ -149,14 +149,15 @@ which each added metadata version changes. Attach copies the common line
 and bytes 88 to 119, never the changing words, and uses only the copy.
 
 The metadata fields use the last spare bytes of line 1, so only `reserved0`
-(four bytes), `reserved1` (two) and `reserved2` (four) are left. A reader accepts a mapping
-larger than its geometry needs (see Attach), which lets a later minor
-version add after the metadata area. There is one header per box, and
-readers and writers touch only line 1. The waiter slots, not the header, are
-the large part of the tail, and `max_waiters` sizes them. Worked example, a
-box with an `int`, a `float` and a `bool` and the default 64 waiter slots:
-header 128, field table 48, padding 16, write counts 192 (three lines, as
-Write counts below says), waiter slots 2048, record 24 (the Python side
+(four bytes), `reserved1` (two) and `reserved2` (four) are left. A reader
+accepts a mapping larger than its geometry needs (see Attach), which lets
+a later minor version add after the metadata area. There is one header per
+box, and readers and writers touch only line 1. The waiter slots, not the
+header, are the large part of the tail, and `max_waiters` sizes them.
+Worked example, a box with an `int`, a `float` and a `bool` and the
+default 64 waiter slots: header 128, field table 48, padding 16, write
+counts 192 (three lines, as Write counts below says), waiter slots 2048,
+record 24 (the Python side
 rounds a record up to a multiple of 8): 2456 bytes used, one 4 KiB page. A box
 with three fields and 64 slots stays in one page up to about 1.7 KB of record
 (4096 - 2432 = 1664).
@@ -709,7 +710,8 @@ struct reader_entry {               // sharedbox::reader_entry, 64 bytes
 };
 ```
 
-- The waiter slots are the core's; see Waiter slots. A waiter slot's index is not tied to a reader entry's index.
+- The waiter slots are the core's; see Waiter slots. A waiter slot's index
+  is not tied to a reader entry's index.
 - A reader entry's `owner`, `start` and `pidns` follow the rules of a
   waiter slot's, with the same owner word, states, generations and
   stamps. Its `mode` is its guard word, `gen << 8 | mode`, where `gen` is
@@ -875,16 +877,18 @@ whatever its kind: `layout_major` at offset 8 and `layout_minor` at offset
   a member of that size and alignment.
 - A reader opens and reads a field or a stream's item of a kind it does
   not know, or one holding such a member, and `type_view::holds_unknown`
-  reports both. It never writes one: `write`, `write_held`, the steps of
-  an `attr` and the set and dict helpers of `bounded.hpp` return
-  `status::range` for such a field, `sbx_write` returns `SBX_E_RANGE`, and
-  `stream::sender` returns `status::range` for such an item. Nor does a
-  creator make one: `handle::create`, `handle::create_unpublished` and
-  `stream::create` refuse a description table that holds such a kind at
-  any depth with `status::range`. No call
-  gives `status::unsupported`, because such a value opens as opaque bytes.
-  The Python extension, which converts every value, refuses such a box or
-  stream with `SchemaMismatchError`, naming the kind.
+  reports both. `write`, `write_held`, the steps of an `attr` and the set
+  and dict helpers of `bounded.hpp` return `status::range` for such a
+  field, `sbx_write` returns `SBX_E_RANGE`, and `stream::sender` returns
+  `status::range` for such an item, so none of them converts a value of an
+  unknown kind. `handle::held_bytes` gives raw access to the bytes of any
+  field while a record write is held, an opaque one included, and leaves
+  what goes into them to the caller. `handle::create`,
+  `handle::create_unpublished` and `stream::create` refuse a description
+  table that holds such a kind at any depth, also with `status::range`. No
+  call gives `status::unsupported`, because such a value opens as opaque
+  bytes. The Python extension, which converts every value, refuses such a
+  box or stream with `SchemaMismatchError`, naming the kind.
 - A change to how existing bytes are read or written raises the major.
 - The package takes a semver major step whenever the major changes; before
   1.0, a minor version step does.
@@ -1271,10 +1275,10 @@ Receive, for a reader whose next position is `r`:
    Otherwise it loads `write_pos` with acquire. If that is at most `r`
    there is nothing to read. The reader gives `status::ended` if the
    sender's word is ended (read before `write_pos`, since the word becomes
-   ended after the last `write_pos`). Otherwise, with a timeout of 0 it gives `status::timeout` at once. With a
-   longer timeout it checks `write_pos` up to 1000 times, then sleeps on
-   `data_word` in steps of at most 0.1 s, counting itself in `data_waiting`
-   while it sleeps.
+   ended after the last `write_pos`). Otherwise, with a timeout of 0 it
+   gives `status::timeout` at once. With a longer timeout it checks
+   `write_pos` up to 1000 times, then sleeps on `data_word` in steps of at
+   most 0.1 s, counting itself in `data_waiting` while it sleeps.
 2. A lossy reader with `write_pos - r > capacity` moves to
    `write_pos - (capacity - capacity / 2)`, with integer division: the
    middle of the ring, not its oldest item, whose slot the sender writes
@@ -1438,10 +1442,16 @@ Known limits:
   entry and for the sender too (Waiter slots): a claimer killed before it
   stamps, a live claimer judged dead, a generation that wraps while a
   freer is stalled, and a late freer that clears the `start` of a new owner
-  who started in the same clock tick. A live reader judged dead can also
-  overwrite the `position` of the entry's next reader with its own late
-  stores, until that reader's next receive stores its position again. A
-  sender claim killed before it stamps is not kept for good, since the
+  who started in the same clock tick. When a late freer clears a new
+  owner's `start`, a reader or sender still frees its own record when it
+  closes, because it checks only the owner word, which keeps its pid and
+  generation. A live reader judged dead can also overwrite the `position`
+  of the entry's next reader with its own late stores, until that reader's
+  next receive stores its position again. Such late stores are reachable
+  only through a chain: a claimer is judged dead while it claims, its late
+  stamp stores land on the entry's next owner, and that owner then seals
+  with the wrong stamps and is later judged dead while it lives.
+- A sender claim killed before it stamps is not kept for good, since the
   grace above ends or replaces it, but a claimer that a debugger or
   `SIGSTOP` stops before its stamps for longer than the grace is judged
   dead while alive. A replacement sender is also judged, until it stamps,
@@ -1449,9 +1459,15 @@ Known limits:
   namespace looks the replacement's pid up in its own namespace, and when
   the replacement runs in another one, the reader can find no such process
   and end the stream under it; the replacement's seal then fails and
-  `sender()` gives `status::ended`. When a late freer clears a new owner's `start`, a
-  reader or sender still frees its own record when it closes, because it
-  checks only the owner word, which keeps its pid and generation.
+  `sender()` gives `status::ended`.
+- A replacement sender in another pid namespace, killed after it changed
+  the word to `claiming(own pid, g + 1)` and before its seal stores its
+  stamps, leaves a claim with `sender_start` 0 and the dead sender's
+  `sender_pidns`. On Linux a reader or sender in any other namespace than
+  the one `sender_pidns` records counts that claim as alive, and the grace
+  does not apply because `sender_pidns` is not 0. Nobody can then end or
+  replace the stream until the segment is created again, as for a waiter
+  slot whose claimer was killed before it stamps (see Waiter slots).
 - A replacement sender killed after it cleared the dead sender's
   `sender_start` and before it changed the word leaves `owned(pid, g)` with
   `sender_start` 0. The dead sender is then judged by its pid alone, since
@@ -2006,8 +2022,8 @@ Stream layout). Every function returning a `result` is `[[nodiscard]]`.
   checked instead. `status::range` for a name that breaks the rules, an
   item offset other than 0, a `capacity` below 2, a `max_readers` outside
   1 to 4095, a table that does not parse, an item of an unknown kind or
-  holding one, a size that differs from its kind's, or a shape whose slots would pass
-  2^46 bytes; `status::exists` if the name is taken.
+  holding one, a size that differs from its kind's, or a shape whose slots
+  would pass 2^46 bytes; `status::exists` if the name is taken.
 - `stream::open` compares nothing: the caller compares `schema_hash()` with
   its own. Its errors are those of Attach, and `status::corrupt` for an
   item type or slot size that does not fit.
