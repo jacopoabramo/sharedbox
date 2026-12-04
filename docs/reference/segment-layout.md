@@ -702,15 +702,19 @@ struct stream_header {              // sharedbox::stream_header, 256 bytes
 
 struct reader_entry {               // sharedbox::reader_entry, 64 bytes
     uint64_t position;              //  0  the next position this reader reads
-    uint64_t owner_start;           //  8  process start time, see Liveness
-    uint64_t owner_pidns;           // 16  pid namespace; 0 on Windows
-    uint32_t owner_pid;             // 24  0 = free
-    uint32_t mode;                  // 28  0 until the entry has a position, 1 lossless, 2 lossy, 3 latest
-    uint8_t  reserved[32];          // 32  zero
+    uint64_t owner;                 //  8  pid << 32 | gen << 8 | state, see Waiter slots
+    uint64_t start;                 // 16  the owner's start time, see Liveness
+    uint64_t pidns;                 // 24  the owner's pid namespace; 0 on Windows
+    uint32_t mode;                  // 32  gen << 8 | mode (1 lossless, 2 lossy, 3 latest); 0 before a position
+    uint8_t  reserved[28];          // 36  zero
 };
 ```
 
 - The waiter slots are the core's; see Waiter slots. A waiter slot's index is not tied to a reader entry's index.
+- A reader entry's `owner`, `start` and `pidns` follow the rules of a
+  waiter slot's, with the same owner word, states, generations and
+  stamps. Its `mode` is its guard word, `gen << 8 | mode`, where `gen` is
+  the generation of the reader's claim and the low 8 bits hold the mode.
 - `release_floor` is a position, 0 until a sender first releases a reader.
   Only the sender stores it, and it only grows. A lossless reader whose
   `position` is below it does not hold the sender back; see Send and receive.
@@ -1295,24 +1299,30 @@ A reader joins in this order:
 
 1. Free the entries and waiter slots of dead processes (see Dead stream
    ends), then claim a waiter slot. No slot free gives `status::no_slot`.
-2. Claim a free entry with a compare-and-swap of `owner_pid` from 0 to this
-   process's pid, then store `owner_pidns` and `owner_start`. No entry free
-   gives the waiter slot back and `status::no_slot`.
+2. Claim a free entry in the three steps that claim a waiter slot: change
+   `owner` from `free(g)` to `claiming(pid, g + 1)`, store `pidns`, then
+   `start` (release), and change `owner` to `owned(pid, g + 1)`, each
+   change a compare-and-swap. If the last one fails, the entry was freed
+   in between, and the reader claims it again. No entry free gives the
+   waiter slot back and `status::no_slot`.
 3. Store the starting `position` with release: for `start_at::newest`
    `write_pos - 1`, or 0 before the first send, and for `start_at::oldest`
    `write_pos - capacity`, or 0. A lossless reader starts no lower than
    `release_floor`, loaded with acquire, since a reader below the floor would
    be released at its first receive.
 4. If the reader is lossless, add 1 to `lossless_readers`. Then store its
-   `mode` with release, add 1 to `readers_epoch`, and issue a sequentially
-   consistent fence. The count comes first so that a process killed in
-   between leaves it too high, never too low.
+   `mode`, `gen << 8 | mode` with the generation of its claim, with
+   release, add 1 to `readers_epoch`, and issue a sequentially consistent
+   fence. The count comes first so that a process killed in between leaves
+   it too high, never too low.
 
-A reader leaves only if its entry still records this process: store
-`mode = 0`, subtract 1 from `lossless_readers` if it was lossless, add 1 to
-`readers_epoch`, then clear `owner_start`, `owner_pidns` and `owner_pid`. A
-lossless reader then adds 1 to `space_word` and wakes it, since it may have
-been the one holding the sender back. Last it gives back its waiter slot.
+A reader leaves only if its entry still holds `owned(pid, g)` with the
+pid and generation of its own claim, so a child created by `fork` and a
+reader whose entry was freed and claimed again leave the entry alone. It
+frees the entry as Dead stream ends describes, starting from that word,
+then adds 1 to `readers_epoch`. A lossless reader then adds 1 to
+`space_word` and wakes it, since it may have been the one holding the
+sender back. Last it gives back its waiter slot.
 
 The sender claims `sender_pid` with a compare-and-swap from 0 to its pid,
 after claiming a waiter slot, and stores `sender_pidns` and `sender_start`.
@@ -1335,15 +1345,24 @@ each step that ends without a change, it checks the processes it waits for
 with the rules of Liveness:
 
 - A sender waiting for space frees the entries of readers whose process has
-  exited. Only the process that changes the entry's `owner_start` from the
-  value it read to `UINT64_MAX - 1` (the `start_freeing` marker, never a
-  start time) with a compare-and-swap goes on. For each it sets `mode` to 0, subtracts 1 from
-  `lossless_readers` if the mode was lossless, clears the owner, and adds 1
-  to `readers_epoch` once for the scan. It then frees the waiter slots of
-  dead processes. `reader()` does the same before it claims anything.
+  exited, and `reader()` does the same before it claims anything. The scan
+  reads each entry as a waiter slot is read and judges its owner by the
+  same rules. A free begins with a compare-and-swap of `owner` from
+  `owned(pid, g)`, or from a dead `claiming(pid, g)`, to `freeing(pid, g)`,
+  and runs the three steps of a waiter slot's free, step 1 being the
+  entry's own: change `mode` from a guard word of generation `g` to 0, and
+  only if that succeeds and the mode was lossless subtract 1 from
+  `lossless_readers`. Step 2 clears `start` and leaves `pidns`, and step 3
+  changes `owner` to `free(g)`. A scan that finds an entry in freeing
+  runs the same steps, so a free whose freer was killed part way still
+  finishes. A freer that runs late changes nothing in an entry claimed
+  again, because `mode` and `owner` carry the new generation. If the scan
+  freed or finished any entry it adds 1 to `readers_epoch`, once. It then frees the
+  waiter slots of dead processes.
 - A reader waiting for data ends the stream when the sender's process has
   exited. It first claims the dead sender by changing `sender_start` from the
-  value it read to `start_freeing` with a compare-and-swap. If that
+  value it read to `UINT64_MAX - 1` (the `start_freeing` marker, never a
+  start time) with a compare-and-swap. If that
   succeeds, it completes the dead sender's last publish (see below), then
   changes `state` from 0 to 1, clears `sender_pidns`,
   `sender_pid` and `sender_start`, adds 1 to `data_word` and wakes it.
@@ -1374,8 +1393,18 @@ Known limits:
   `start_freeing` and its next store leaves `sender_start` at
   `start_freeing`. Every later `sender()` then gives `status::busy`, and
   readers wait until their timeout instead of getting `status::ended`.
-- A process killed while it frees a reader entry leaves the entry unusable
-  until the stream is created again.
+- A reader killed between adding 1 to `lossless_readers` and storing its
+  `mode`, or a reader or freer killed between taking `mode` back and the
+  subtraction, leaves `lossless_readers` one too high. The sender then
+  runs the gate instead of skipping it and scans the reader table once
+  every `capacity` sends, but no entry holds it back.
+- The other limits of a waiter slot's claim and free hold for a reader
+  entry too (Waiter slots): a claimer killed before it stamps, a live
+  claimer judged dead, a generation that wraps while a freer is stalled,
+  and a late freer that clears the `start` of a new owner who started in
+  the same clock tick. In the last case the reader still frees its entry
+  when it closes, because it checks only the owner word, which keeps its
+  pid and generation.
 - A waiting end spins for up to 1000 checks before it sleeps, which uses a
   CPU for that time whenever the timeout is above 0.
 

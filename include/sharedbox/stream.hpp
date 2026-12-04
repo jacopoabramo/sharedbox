@@ -65,15 +65,16 @@ struct stream_header {
     std::uint8_t reserved4[52];
 };
 
-// One line of the reader table. owner_pid is 0 when the entry is free, mode 0 until its reader has a
-// position.
+// One line of the reader table. owner holds a detail::owner_word, and start and pidns are its owner's
+// stamps, as in a waiter slot. mode holds a detail::guard_word of the owner's generation and its read_mode,
+// 0 until the entry has a position.
 struct reader_entry {
     std::uint64_t position;
-    std::uint64_t owner_start;
-    std::uint64_t owner_pidns;
-    std::uint32_t owner_pid;
+    std::uint64_t owner;
+    std::uint64_t start;
+    std::uint64_t pidns;
     std::uint32_t mode;
-    std::uint8_t reserved[32];
+    std::uint8_t reserved[28];
 };
 
 static_assert(std::is_standard_layout_v<stream_header> && std::is_trivially_copyable_v<stream_header>);
@@ -92,9 +93,9 @@ static_assert(offsetof(stream_header, write_pos) == 128 && offsetof(stream_heade
 static_assert(offsetof(stream_header, space_word) == 192 && offsetof(stream_header, lossless_readers) == 196 &&
               offsetof(stream_header, data_waiting) == 200 && offsetof(stream_header, reserved4) == 204);
 static_assert(sizeof(reader_entry) == 64 && alignof(reader_entry) == 8);
-static_assert(offsetof(reader_entry, position) == 0 && offsetof(reader_entry, owner_start) == 8 &&
-              offsetof(reader_entry, owner_pidns) == 16 && offsetof(reader_entry, owner_pid) == 24 &&
-              offsetof(reader_entry, mode) == 28 && offsetof(reader_entry, reserved) == 32);
+static_assert(offsetof(reader_entry, position) == 0 && offsetof(reader_entry, owner) == 8 &&
+              offsetof(reader_entry, start) == 16 && offsetof(reader_entry, pidns) == 24 &&
+              offsetof(reader_entry, mode) == 32 && offsetof(reader_entry, reserved) == 36);
 static_assert(offsetof(stream_header, write_pos) % detail::align64 == 0 &&
               offsetof(stream_header, sender_start) % detail::align64 == 0 &&
               offsetof(stream_header, sender_pidns) % detail::align64 == 0 &&
@@ -109,7 +110,10 @@ static_assert(offsetof(stream_header, sender_pid) % detail::align32 == 0 &&
               offsetof(stream_header, space_word) % detail::align32 == 0 &&
               offsetof(stream_header, lossless_readers) % detail::align32 == 0 &&
               offsetof(stream_header, data_waiting) % detail::align32 == 0);
-static_assert(offsetof(reader_entry, owner_pid) % detail::align32 == 0 &&
+static_assert(offsetof(reader_entry, position) % detail::align64 == 0 &&
+              offsetof(reader_entry, owner) % detail::align64 == 0 &&
+              offsetof(reader_entry, start) % detail::align64 == 0 &&
+              offsetof(reader_entry, pidns) % detail::align64 == 0 &&
               offsetof(reader_entry, mode) % detail::align32 == 0);
 
 namespace detail {
@@ -277,44 +281,59 @@ inline status bind_stream(stream_state &s, void *segment, const stream_header &h
     return status::ok;
 }
 
-// Frees the entries of readers whose process has exited: only the process whose compare-and-swap sets owner_start
-// to start_freeing goes on. Then frees their waiter slots. Known limit: a freer killed in the middle leaves the
-// entry unusable until the stream is created again.
-inline void free_dead_readers(stream_state &s) noexcept {
-    stream_header &h = *s.hdr;
+inline owned_record entry_record(reader_entry &e) noexcept { return {e.owner, e.start, e.pidns}; }
+
+// Step 1 of the free of entry e: changes mode from a guard word of generation gen to 0 and returns
+// lossless_readers when that mode was lossless; nullptr otherwise, as when mode holds no guard of gen.
+inline std::uint32_t *take_back_mode(stream_header &h, reader_entry &e, std::uint32_t gen) noexcept {
+    std::uint32_t seen = atomic(e.mode).load(std::memory_order_seq_cst);
+    const guard_word guard = guard_word::from_bits(seen);
+    if (guard.gen() != gen ||
+        !atomic(e.mode).compare_exchange_strong(seen, 0, std::memory_order_seq_cst, std::memory_order_relaxed))
+        return nullptr;
+    return guard.value() == static_cast<std::uint8_t>(read_mode::lossless) ? &h.lossless_readers : nullptr;
+}
+
+// Runs the steps of the free of entry e, which is in freeing.
+template <class Hook = no_stop>
+void finish_entry_free(stream_header &h, reader_entry &e, owner_word freeing, Hook hook = {}) noexcept {
+    finish_free(
+        entry_record(e), freeing, [&](std::uint32_t gen) noexcept { return take_back_mode(h, e, gen); },
+        owner_state::free, hook);
+}
+
+// Frees entry e, whose owner word was seen as w, unless the word changed since; whether the free began.
+inline bool free_entry(stream_header &h, reader_entry &e, owner_word w) noexcept {
+    if (!begin_free(entry_record(e), w))
+        return false;
+    finish_entry_free(h, e, owner_word::pack(w.pid(), w.gen(), owner_state::freeing));
+    return true;
+}
+
+// Finishes every entry free that stalled and frees every entry whose owner has exited, then adds 1 to
+// readers_epoch if it freed or finished any.
+inline void free_dead_entries(stream_header &h, std::span<reader_entry> entries) noexcept {
     bool freed = false;
-    for (std::uint32_t i = 0; i < s.max_readers; ++i) {
-        reader_entry &e = s.readers[i];
-        const std::uint32_t pid = atomic(e.owner_pid).load(std::memory_order_acquire);
-        if (pid == 0)
+    for (reader_entry &e : entries) {
+        std::uint64_t start = 0;
+        std::uint64_t pidns = 0;
+        const std::optional<owner_word> w = read_owner(entry_record(e), start, pidns);
+        if (!w)
             continue;
-        std::uint64_t start = atomic(e.owner_start).load(std::memory_order_acquire);
-        const std::uint64_t pidns = atomic(e.owner_pidns).load(std::memory_order_acquire);
-        if (atomic(e.owner_pid).load(std::memory_order_acquire) != pid || start == start_freeing ||
-            !owner_exited(pid, start, pidns))
-            continue;
-        if (!atomic(e.owner_start)
-                 .compare_exchange_strong(start, start_freeing, std::memory_order_acq_rel,
-                                          std::memory_order_relaxed))
-            continue;
-        if (atomic(e.owner_pid).load(std::memory_order_acquire) != pid) {
-            std::uint64_t freeing = start_freeing;
-            atomic(e.owner_start)
-                .compare_exchange_strong(freeing, start, std::memory_order_release, std::memory_order_relaxed);
-            continue;
+        if (w->state() == owner_state::freeing) {
+            finish_entry_free(h, e, *w);
+            freed = true;
+        } else if (owner_dead(*w, start, pidns) && free_entry(h, e, *w)) {
+            freed = true;
         }
-        if (atomic(e.mode).exchange(0, std::memory_order_seq_cst) ==
-            static_cast<std::uint32_t>(read_mode::lossless))
-            atomic(h.lossless_readers).fetch_sub(1, std::memory_order_seq_cst);
-        atomic(e.owner_pidns).store(0, std::memory_order_relaxed);
-        atomic(e.owner_pid).store(0, std::memory_order_release);
-        std::uint64_t freeing = start_freeing;
-        atomic(e.owner_start)
-            .compare_exchange_strong(freeing, 0, std::memory_order_release, std::memory_order_relaxed);
-        freed = true;
     }
     if (freed)
         atomic(h.readers_epoch).fetch_add(1, std::memory_order_seq_cst);
+}
+
+// Frees the entries and then the waiter slots of processes that have exited.
+inline void free_dead_readers(stream_state &s) noexcept {
+    free_dead_entries(*s.hdr, {s.readers, s.max_readers});
     free_dead_waiters(s.waiters);
 }
 
@@ -506,13 +525,14 @@ class stream_reader {
 public:
     stream_reader() noexcept = default;
     stream_reader(stream_reader &&other) noexcept
-        : s_(std::exchange(other.s_, nullptr)), pid_(other.pid_), entry_(other.entry_), slot_(other.slot_),
-          mode_(other.mode_), r_(other.r_), missed_(other.missed_), started_(other.started_) {}
+        : s_(std::exchange(other.s_, nullptr)), pid_(other.pid_), gen_(other.gen_), entry_(other.entry_),
+          slot_(other.slot_), mode_(other.mode_), r_(other.r_), missed_(other.missed_), started_(other.started_) {}
     stream_reader &operator=(stream_reader &&other) noexcept {
         if (this != &other) {
             close();
             s_ = std::exchange(other.s_, nullptr);
             pid_ = other.pid_;
+            gen_ = other.gen_;
             entry_ = other.entry_;
             slot_ = other.slot_;
             mode_ = other.mode_;
@@ -571,6 +591,8 @@ private:
 
     detail::stream_state *s_ = nullptr;
     std::uint32_t pid_ = 0;
+    // The generation of this reader's claim of its entry.
+    std::uint32_t gen_ = 0;
     std::uint32_t entry_ = 0;
     std::uint16_t slot_ = 0;
     read_mode mode_ = read_mode::lossless;
@@ -907,15 +929,15 @@ inline result<stream_reader> stream::reader(read_mode mode, start_at start) {
     const result<std::uint16_t> slot = detail::claim_slot(s.waiters);
     if (!slot)
         return unexpected(slot.error());
-    const std::uint32_t pid = detail::current_pid();
     for (std::uint32_t i = 0; i < s.max_readers; ++i) {
         reader_entry &e = s.readers[i];
-        std::uint32_t none = 0;
-        if (!detail::atomic(e.owner_pid)
-                 .compare_exchange_strong(none, pid, std::memory_order_acq_rel, std::memory_order_relaxed))
+        std::optional<detail::owner_word> claiming;
+        // A claimer judged dead and freed between its claim and its seal claims again.
+        do
+            claiming = detail::claim_free(detail::entry_record(e));
+        while (claiming && !detail::seal(detail::entry_record(e), *claiming));
+        if (!claiming)
             continue;
-        detail::atomic(e.owner_pidns).store(detail::current_pidns(), std::memory_order_relaxed);
-        detail::atomic(e.owner_start).store(detail::current_start(), std::memory_order_release);
         const std::uint64_t w = detail::atomic(h.write_pos).load(std::memory_order_acquire);
         std::uint64_t r = start == start_at::newest ? (w == 0 ? 0 : w - 1) : (w > s.capacity ? w - s.capacity : 0);
         // A reader below the floor would be released at its first receive.
@@ -926,14 +948,17 @@ inline result<stream_reader> stream::reader(read_mode mode, start_at start) {
         // The count first: a claimer killed in between leaves it too high, never too low.
         if (mode == read_mode::lossless)
             detail::atomic(h.lossless_readers).fetch_add(1, std::memory_order_seq_cst);
-        detail::atomic(e.mode).store(static_cast<std::uint32_t>(mode), std::memory_order_release);
+        detail::atomic(e.mode).store(
+            detail::guard_word::pack(claiming->gen(), static_cast<std::uint8_t>(mode)).bits(),
+            std::memory_order_release);
         detail::atomic(h.readers_epoch).fetch_add(1, std::memory_order_seq_cst);
         // With the fence the sender issues after each send, the sender's next gate sees this reader
         // before it can overwrite a slot this reader has read; see send_with.
         std::atomic_thread_fence(std::memory_order_seq_cst);
         stream_reader out;
         out.s_ = s_;
-        out.pid_ = pid;
+        out.pid_ = claiming->pid();
+        out.gen_ = claiming->gen();
         out.entry_ = i;
         out.slot_ = *slot;
         out.mode_ = mode;
@@ -948,12 +973,14 @@ inline std::size_t stream::readers(std::span<reader_info> out) const noexcept {
     std::size_t open = 0;
     for (std::uint32_t i = 0; i < s_->max_readers; ++i) {
         reader_entry &e = s_->readers[i];
-        const std::uint32_t mode = detail::atomic(e.mode).load(std::memory_order_acquire);
-        if (mode == 0)
+        const detail::guard_word mode =
+            detail::guard_word::from_bits(detail::atomic(e.mode).load(std::memory_order_acquire));
+        if (mode.bits() == 0)
             continue;
         if (open < out.size())
-            out[open] = {detail::atomic(e.position).load(std::memory_order_acquire), static_cast<read_mode>(mode),
-                         detail::atomic(e.owner_pid).load(std::memory_order_acquire)};
+            out[open] = {
+                detail::atomic(e.position).load(std::memory_order_acquire), static_cast<read_mode>(mode.value()),
+                detail::owner_word::from_bits(detail::atomic(e.owner).load(std::memory_order_acquire)).pid()};
         ++open;
     }
     return open;
@@ -1018,8 +1045,8 @@ inline std::uint64_t stream_sender::lossless_min(std::uint64_t p, std::uint64_t 
     std::uint64_t least = p;
     for (std::uint32_t i = 0; i < s_->max_readers; ++i) {
         reader_entry &e = s_->readers[i];
-        if (detail::atomic(e.mode).load(std::memory_order_seq_cst) !=
-            static_cast<std::uint32_t>(read_mode::lossless))
+        if (detail::guard_word::from_bits(detail::atomic(e.mode).load(std::memory_order_seq_cst)).value() !=
+            static_cast<std::uint8_t>(read_mode::lossless))
             continue;
         const std::uint64_t position = detail::atomic(e.position).load(std::memory_order_seq_cst);
         if (position < floor)
@@ -1389,17 +1416,11 @@ inline void stream_reader::close() noexcept {
         return;
     detail::stream_state &s = *s_;
     stream_header &h = *s.hdr;
-    reader_entry &e = s.readers[entry_];
     // A child of fork, or an entry freed under this reader and claimed again, is left to its owner.
-    if (detail::current_pid() == pid_ && detail::atomic(e.owner_pid).load(std::memory_order_acquire) == pid_ &&
-        detail::atomic(e.owner_start).load(std::memory_order_acquire) == detail::current_start()) {
-        detail::atomic(e.mode).store(0, std::memory_order_seq_cst);
-        if (mode_ == read_mode::lossless)
-            detail::atomic(h.lossless_readers).fetch_sub(1, std::memory_order_seq_cst);
+    if (detail::current_pid() == pid_ &&
+        detail::free_entry(h, s.readers[entry_],
+                           detail::owner_word::pack(pid_, gen_, detail::owner_state::owned))) {
         detail::atomic(h.readers_epoch).fetch_add(1, std::memory_order_seq_cst);
-        detail::atomic(e.owner_start).store(0, std::memory_order_release);
-        detail::atomic(e.owner_pidns).store(0, std::memory_order_relaxed);
-        detail::atomic(e.owner_pid).store(0, std::memory_order_release);
         // Only a lossless reader leaving can unblock a sender waiting for space.
         if (mode_ == read_mode::lossless)
             detail::notify_all(s.waiters, h.space_word);
