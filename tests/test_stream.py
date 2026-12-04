@@ -771,13 +771,17 @@ def test_a_max_shape_array_crosses_a_stream_in_its_own_shape(unique_name: str) -
             assert item.counts.dtype == np.uint32
             assert item.counts.shape == shape
             assert np.array_equal(item.counts, counts(*shape))
-    with SharedStream.create(Counts, f"{unique_name}-bare", capacity=2) as stream:
-        bare = stream.reader()
-        with stream.sender() as sender:
-            sender.send(counts(3, 2))
-        got = bare.receive(timeout=5)
-        assert got.shape == (3, 2)
-        assert np.array_equal(got, counts(3, 2))
+    bare_name = f"{unique_name}-bare"
+    try:
+        with SharedStream.create(Counts, bare_name, capacity=2) as stream:
+            bare = stream.reader()
+            with stream.sender() as sender:
+                sender.send(counts(3, 2))
+            got = bare.receive(timeout=5)
+            assert got.shape == (3, 2)
+            assert np.array_equal(got, counts(3, 2))
+    finally:
+        SharedStream.unlink(bare_name)
 
 
 def test_send_gathers_a_strided_max_shape_array(unique_name: str) -> None:
