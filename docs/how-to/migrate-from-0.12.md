@@ -15,7 +15,8 @@ cannot open a box or stream that a process of 0.13 made, nor the reverse.
 
 Python code written for 0.12 runs unchanged on 0.13. What changes is which
 processes may share a name and, for C and C++ code, the version constants,
-the argument of `stream::create` and the removal of `handle::waiters()`.
+the argument of `stream::create`, the removal of `handle::waiters()` and
+the header word that records a stream's sender.
 
 ## Run one release in every process
 
@@ -130,3 +131,33 @@ header word it read is gone from both a box and a stream: the
 [box header](../reference/segment-layout.md#layout) has `reserved0` in its
 place and the [stream header](../reference/segment-layout.md#stream-layout)
 `reserved4`.
+
+## Read the end of a stream through `stream::ended()`
+
+In 0.12 a stream's header recorded its sender in two words: `sender_pid`
+at offset 152, and `state` at offset 156, which held
+`sharedbox::stream_ended` once the stream had ended. In 0.13 one 64-bit
+word at offset 152, `sender`, holds both. Its upper 32 bits are the pid of
+the sender's process, the next 24 count the claims of the sender, and the
+low 8 bits are a state, which is 4 once the stream has ended. The members
+`sender_pid` and `state` of `sharedbox::stream_header` are gone, and so are
+the constants `sharedbox::stream_open` and `sharedbox::stream_ended`.
+
+Code that read those members calls the methods of `sharedbox::stream`
+instead, which read the word for it:
+
+```cpp
+// 0.12
+auto *header = static_cast<sharedbox::stream_header *>(st.base());
+const bool ended = header->state == sharedbox::stream_ended;
+const std::uint32_t pid = header->sender_pid;
+
+// 0.13
+const bool ended = st.ended();
+const std::uint32_t pid = st.sender_pid();
+```
+
+A program that reads the mapping without the headers loads the
+little-endian `uint64_t` at offset 152 with acquire ordering: the stream
+has ended when its low 8 bits are 4, and the sender's pid is the word
+shifted right by 32.
