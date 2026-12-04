@@ -1127,3 +1127,19 @@ def test_item_of_exactly_the_capacity_is_sent_and_one_more_byte_is_refused(
         assert reader.receive(timeout=1) == b"x" * 4096
         with pytest.raises(ValueError):
             sender.send(b"x" * 4097)
+
+
+def test_item_of_capacity_one_is_sent_and_two_bytes_are_refused(
+    unique_name: str,
+) -> None:
+    """Send a 1-byte item whose size is rounded to 8 and refuse a 2-byte item with ValueError."""
+    item = Annotated[bytes, Capacity(1)]
+    with (
+        SharedStream.create(item, unique_name, capacity=2) as stream,
+        stream.reader() as reader,
+        stream.sender() as sender,
+    ):
+        sender.send(b"x")
+        assert reader.receive(timeout=1) == b"x"
+        with pytest.raises(ValueError):
+            sender.send(b"xy")
