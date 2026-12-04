@@ -772,9 +772,14 @@ bool Segment::waiter_held(std::uint16_t slot) const {
     return impl_->box.waiter_held(slot);
 }
 
-std::uint32_t Segment::waiters() const {
+std::uint32_t Segment::claimed_slots() const {
     auto guard = impl_->enter();
-    return impl_->box.waiters();
+    const handle &box = impl_->box;
+    detail::waiter_table view;
+    view.slots = reinterpret_cast<waiter_slot *>(static_cast<std::byte *>(box.base()) +
+                                                 detail::slots_offset(box.field_count()));
+    view.count = box.waiter_slots();
+    return detail::claimed_slots(view);
 }
 
 std::uint64_t Segment::create_id() const {

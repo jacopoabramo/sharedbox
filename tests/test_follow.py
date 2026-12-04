@@ -67,8 +67,8 @@ def threads(*boxes: SharedBox) -> list[int]:
 
 
 def waiters(*boxes: SharedBox) -> list[int]:
-    # The waiter count is not public; it is how the tests see the slots forwarding holds.
-    return [box._segment._waiters for box in boxes]
+    # The count of claimed slots is not public; it is how the tests see the slots forwarding holds.
+    return [box._segment._claimed_slots for box in boxes]
 
 
 def write_then_reassign(
