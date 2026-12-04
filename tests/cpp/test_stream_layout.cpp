@@ -181,16 +181,58 @@ TEST_CASE("a stream header that does not match its mapping is refused") {
     static_cast<void>(unlink(name));
 }
 
-TEST_CASE("a stream item of a kind this header does not know is refused with that kind") {
-    const std::string name = unique("stream-unsupported");
-    auto made = stream::create(name, {}, entry_of(kind_int, 8), 4, 2, 1);
+// Creates a stream of item and sends 7, then lets forge change the segment as a newer writer would have
+// made it; open and from_capsule take the stream, a reader receives the 7, and a sender is refused.
+template <class Forge>
+void check_opaque_item(const std::string &name, std::span<const std::byte> types, const stored_field &item,
+                       Forge forge) {
+    auto made = stream::create(name, types, item, 4, 2, 1);
     REQUIRE(made);
-    header_of(*made).item = entry_of(30, 8);
-    const auto opened = stream::open(name, seconds(0.2));
-    REQUIRE_FALSE(opened);
-    CHECK(opened.error().code == status::unsupported);
-    CHECK(opened.error().found == 30);
+    auto sender = made->sender();
+    REQUIRE(sender);
+    const std::int64_t value = 7;
+    REQUIRE(sender->send(std::as_bytes(std::span{&value, 1}), seconds(1.0)));
+    forge(*made);
+    auto opened = stream::open(name, seconds(1.0));
+    REQUIRE(opened);
+    auto reader = opened->reader(read_mode::lossless, start_at::oldest);
+    REQUIRE(reader);
+    std::int64_t got = 0;
+    REQUIRE(reader->receive(std::as_writable_bytes(std::span{&got, 1}), seconds(1.0)));
+    CHECK(got == value);
+    const auto refused = opened->sender();
+    REQUIRE_FALSE(refused);
+    CHECK(refused.error().code == status::range);
+    auto copy = opened->duplicate();
+    REQUIRE(copy);
+    sbx_handle *capsule = std::move(*copy).to_capsule();
+    REQUIRE(capsule != nullptr);
+    {
+        auto taken = stream::from_capsule(capsule);
+        CHECK(taken.has_value());
+        if (!taken)
+            capsule->release(capsule);
+    }
+    delete capsule;
     static_cast<void>(unlink(name));
+}
+
+TEST_CASE("a stream whose item is or holds a kind this header does not know opens and refuses a sender") {
+    SUBCASE("the item") {
+        check_opaque_item(unique("stream-opaque"), {}, entry_of(kind_int, 8),
+                          [](stream &s) { header_of(s).item.kind = 30; });
+    }
+    SUBCASE("a member of the item") {
+        table_builder record;
+        record.head(kind_record, 1, 8);
+        record.entry(0, kind_int, 8);
+        record.name("a");
+        record.pad();
+        // The member's kind byte: 8 bytes of head, then the entry, whose kind is at 8.
+        check_opaque_item(unique("stream-opaque-member"), record.span(), entry_of(kind_record, 0), [](stream &s) {
+            static_cast<std::byte *>(s.base())[shape_of(header_of(s)).types + 16] = std::byte{30};
+        });
+    }
 }
 
 TEST_CASE("create refuses a stream it cannot lay out") {
@@ -205,6 +247,12 @@ TEST_CASE("create refuses a stream it cannot lay out") {
     CHECK(refused(entry_of(kind_int, 8), 4, max_stream_readers + 1) == status::range);
     CHECK(refused(entry_of(13, 8), 4, 2) == status::range);
     CHECK(refused(entry_of(kind_int, 8, 8), 4, 2) == status::range);
+    table_builder unknown_member;
+    unknown_member.head(kind_record, 1, 8);
+    unknown_member.entry(0, 30, 8);
+    unknown_member.name("a");
+    unknown_member.pad();
+    CHECK(refused(entry_of(kind_record, 0), 4, 2, unknown_member.span()) == status::range);
     const table_builder big = bytes_array(std::uint64_t{1} << 20);
     CHECK(refused(entry_of(kind_array, 0), std::uint64_t{1} << 30, 2, big.span()) == status::range);
     const auto bad_name = stream::create("bad.name", {}, entry_of(kind_int, 8), 4, 2, 1);

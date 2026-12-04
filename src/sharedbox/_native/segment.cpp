@@ -148,20 +148,6 @@ std::string exists_message(const std::string &name, const std::vector<std::strin
 #endif
 }
 
-// The kind of a member of t, at any depth, that this header does not know; 0 for none.
-std::uint8_t unknown_member(const type_view &t) {
-    if (!t.holds_unknown())
-        return 0;
-    for (std::uint16_t i = 0; i < t.count(); ++i) {
-        const type_view m = t.member(i);
-        if (!detail::kind_known(m.kind()))
-            return m.kind();
-        if (const std::uint8_t kind = unknown_member(m); kind != 0)
-            return kind;
-    }
-    return 0;
-}
-
 // kind names what the caller opened: "box", or "segment" where it may be either kind.
 [[noreturn]] void throw_status(const error &e, const std::string &name, const std::string &kind = "box") {
 #ifdef _WIN32
@@ -192,6 +178,20 @@ std::uint8_t unknown_member(const type_view &t) {
 }
 
 } // namespace
+
+// The kind of a member of t, at any depth, that this header does not know; 0 for none.
+std::uint8_t unknown_member(const type_view &t) {
+    if (!t.holds_unknown())
+        return 0;
+    for (std::uint16_t i = 0; i < t.count(); ++i) {
+        const type_view m = t.member(i);
+        if (!detail::kind_known(m.kind()))
+            return m.kind();
+        if (const std::uint8_t kind = unknown_member(m); kind != 0)
+            return kind;
+    }
+    return 0;
+}
 
 std::string layout_message(const std::string &what, std::uint64_t found) {
     if (found >> 16 == 1)

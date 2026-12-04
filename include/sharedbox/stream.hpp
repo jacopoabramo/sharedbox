@@ -196,6 +196,9 @@ struct stream_state {
     std::uint16_t layout_minor = 0;
     // Whether the item is, or holds, a timed value.
     bool stamps = false;
+    // Whether the item is, or holds, a kind this header does not know: readers receive its bytes, and
+    // sender() refuses it.
+    bool opaque = false;
     // The metadata area, nullptr for none, and the copy of its first line that open checked.
     std::byte *metadata = nullptr;
     metadata_line metadata_first{};
@@ -234,8 +237,7 @@ inline std::unique_ptr<stream_state> make_stream_state(std::string_view name,
 }
 
 // Checks the item type of h, which passed the geometry check, and points s into the segment at segment,
-// which s.map or s.foreign keeps mapped. status::unsupported for an item of a kind this header does not
-// know, or holding one, and status::corrupt for a slot size that does not fit the item.
+// which s.map or s.foreign keeps mapped. status::corrupt for a slot size that does not fit the item.
 inline status bind_stream(stream_state &s, void *segment, const stream_header &h) noexcept {
     auto *base = static_cast<std::byte *>(segment);
     const std::byte *bytes = base;
@@ -245,8 +247,6 @@ inline status bind_stream(stream_state &s, void *segment, const stream_header &h
     if (const status rc = s.types.parse({bytes + shape.types, h.types_size}, {&h.item, 1}); rc != status::ok)
         return rc;
     const type_ref &item = s.types.field(0);
-    if (!kind_known(item.kind) || (item.node != no_node && s.types.node(item.node).holds_unknown))
-        return status::unsupported;
     if (item.kind == kind_attr || round_up(item_start(item.alignment) + item.size, 64) != h.slot_size)
         return status::corrupt;
     metadata_line line{};
@@ -265,6 +265,7 @@ inline status bind_stream(stream_state &s, void *segment, const stream_header &h
     s.item_offset = item_start(item.alignment);
     s.item_size = item.size;
     s.stamps = item.node != no_node && s.types.node(item.node).timed;
+    s.opaque = !kind_known(item.kind) || (item.node != no_node && s.types.node(item.node).holds_unknown);
     s.size = h.common.size;
     s.schema_hash = h.common.schema_hash;
     s.create_id = h.common.create_id;
@@ -632,7 +633,8 @@ public:
     void *base() const noexcept { return s_->hdr; }
     std::uint64_t size() const noexcept { return s_->size; }
     // Claims the sender for this process: status::busy while another sender is held, status::ended once a
-    // sender has closed the stream, status::no_slot when no waiter slot is free.
+    // sender has closed the stream, status::no_slot when no waiter slot is free, status::range for an item
+    // that is, or holds, a kind this header does not know.
     [[nodiscard]] result<stream_sender> sender();
     // Opens a reader starting at the newest item or the oldest the ring still holds: status::no_slot when
     // max_readers are open.
@@ -679,7 +681,8 @@ inline result<stream> stream::create(std::string_view name, std::span<const std:
     if (const status rc = parsed.parse_filling(types, {&entry, 1}); rc != status::ok)
         return unexpected(rc == status::os ? status::os : status::range);
     const detail::type_ref &type = parsed.field(0);
-    if (!detail::kind_known(type.kind) || type.kind == kind_attr)
+    if (!detail::kind_known(type.kind) || type.kind == kind_attr ||
+        (type.node != detail::no_node && parsed.node(type.node).holds_unknown))
         return unexpected(status::range);
     const std::uint64_t slot_size = detail::round_up(detail::item_start(type.alignment) + type.size, 64);
     const auto types_size = static_cast<std::uint32_t>(types.size());
@@ -854,6 +857,8 @@ inline sbx_handle *stream::to_capsule() && {
 inline result<stream_sender> stream::sender() {
     detail::stream_state &s = *s_;
     stream_header &h = *s.hdr;
+    if (s.opaque)
+        return unexpected(status::range);
     if (ended())
         return unexpected(status::ended);
     const result<std::uint16_t> slot = detail::claim_slot(s.waiters);

@@ -5,6 +5,7 @@ from typing import Annotated
 
 import numpy as np
 import pytest
+from forged_open import raw_bytes
 
 from sharedbox import (
     Capacity,
@@ -131,6 +132,18 @@ def test_attach_checks_the_item_type(unique_name: str) -> None:
     other, entry, schema = item(float)
     with pytest.raises(SchemaMismatchError, match="another item type"):
         Stream.attach(unique_name, other, entry, schema)
+    stream.close()
+
+
+def test_attach_refuses_an_item_of_an_unknown_kind(unique_name: str) -> None:
+    """Raise SchemaMismatchError naming the kind for an item of a kind this sharedbox does not know."""
+    stream = create(unique_name, int)
+    # The item entry is at 80 of the header, its kind byte at 88.
+    with raw_bytes(unique_name) as view:
+        view[88] = 30
+    types, entry, schema = item(int)
+    with pytest.raises(SchemaMismatchError, match="holds a value of kind 30, which"):
+        Stream.attach(unique_name, types, entry, schema)
     stream.close()
 
 
