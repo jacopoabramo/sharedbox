@@ -379,8 +379,8 @@ def test_raw_bytes_follow_the_layout(unique_name: str) -> None:
     assert struct.unpack_from("<HHQ", raw, 52) == (64, 0, 4096)
     # seq, writer_pid, wake_word, waiters and sleepers after one write, with no one waiting.
     assert struct.unpack_from("<QIIII", raw, 64) == (2, 0, 0, 0, 0)
-    # field_count and its reserved word, then record_size, record, tail and types_size.
-    assert struct.unpack_from("<HHIIII", raw, 88) == (3, 0, 24, 2240, 128, 0)
+    # field_count and its reserved word, then record_size, record, a reserved word and types_size.
+    assert struct.unpack_from("<HHIIII", raw, 88) == (3, 0, 24, 2240, 0, 0)
     assert raw[108:128] == bytes(20)
     assert struct.unpack_from("<6I", raw, 128) == (
         0,
@@ -407,7 +407,6 @@ def test_raw_bytes_follow_the_layout(unique_name: str) -> None:
         pytest.param(96, "<I", 0xFFFF_FFC0, id="record-outside"),
         pytest.param(96, "<I", 128, id="record-over-the-table"),
         pytest.param(96, "<I", 2248, id="record-unaligned"),
-        pytest.param(100, "<I", 136, id="tail-moved"),
         pytest.param(56, "<I", 8192, id="size-differs"),
         pytest.param(128, "<I", 32, id="field-past-the-record"),
     ],
