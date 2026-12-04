@@ -33,7 +33,9 @@ std::uint32_t dead_pid() {
 
 sharedbox::waiter_slot &slot_0(const handle &h) {
     auto *base = static_cast<std::byte *>(h.base());
-    return *reinterpret_cast<sharedbox::waiter_slot *>(base + sharedbox::detail::tail_end(h.field_count(), 0));
+    const std::size_t fields = h.field_count();
+    const std::size_t counts = (128 + 16 * fields + 63) / 64 * 64;
+    return *reinterpret_cast<sharedbox::waiter_slot *>(base + counts + 64 * fields);
 }
 
 std::uint32_t &waiters(const handle &h) { return static_cast<sharedbox::header *>(h.base())->waiters; }
