@@ -8,6 +8,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <optional>
 #include <thread>
 
 #ifndef _WIN32
@@ -156,7 +157,7 @@ TEST_CASE("a free abandoned after any step is finished by the next scan") {
         CHECK(word_of(s).state() == owner_state::free);
         CHECK(word_of(s).gen() == dead.gen());
         CHECK(s.start == 0);
-        CHECK(s.pidns == 0);
+        CHECK(s.pidns == sharedbox::detail::current_pidns());
         CHECK(s.asleep_on == 0);
         CHECK(h->sleepers() == (k == 1 ? 1u : 0u));
         REQUIRE(h->interrupt(0).has_value());
@@ -214,6 +215,91 @@ TEST_CASE("a late freer changes nothing once the slot is claimed again") {
         h->release_waiter(0);
         static_cast<void>(sharedbox::unlink(name));
     }
+}
+
+#ifndef _WIN32
+TEST_CASE("a late freer leaves the namespace a new claimer stored before its start time") {
+    constexpr sharedbox::field_spec fields[1] = {{0, 8, sharedbox::kind_int}};
+    const std::string name = unique("slots-late-pidns");
+    auto h = handle::create(name, fields, 8, 1, 4, {});
+    REQUIRE(h.has_value());
+    const std::uint64_t own = sharedbox::detail::current_pidns();
+    REQUIRE(own != 0);
+    // A dead claimer that stamped its namespace but not its start time, its free begun.
+    sharedbox::waiter_slot &s = slot_0(*h);
+    s.start = 0;
+    s.pidns = own;
+    const owner_word freeing = owner_word::pack(no_process, 1, owner_state::freeing);
+    s.owner = freeing.bits();
+
+    // The first freer stalls before its stamp step; meanwhile a second freer finishes the free and a
+    // claimer stores its namespace and stalls before its start time.
+    std::optional<owner_word> claiming;
+    view first(*h);
+    view second(*h);
+    sharedbox::detail::finish_slot_free(first.table, 0, freeing, [&](int step) {
+        if (step == 2) {
+            sharedbox::detail::free_dead_waiters(second.table);
+            claiming = sharedbox::detail::claim_free(record_of(s));
+            atomic(s.pidns).store(own);
+        }
+        return true;
+    });
+    REQUIRE(claiming.has_value());
+    // The rest of seal, after its namespace store.
+    atomic(s.start).store(sharedbox::detail::current_start());
+    std::uint64_t expected = claiming->bits();
+    REQUIRE(atomic(s.owner).compare_exchange_strong(
+        expected, owner_word::pack(claiming->pid(), claiming->gen(), owner_state::owned).bits()));
+    CHECK(s.pidns == own);
+    CHECK(sharedbox::detail::slot_is_mine(first.table, 0).has_value());
+    static_cast<void>(sharedbox::unlink(name));
+}
+#endif
+
+TEST_CASE("a free clears the start stamp and leaves pidns to the next claimer") {
+    constexpr sharedbox::field_spec fields[1] = {{0, 8, sharedbox::kind_int}};
+    const std::string name = unique("slots-free-stamps");
+    auto h = handle::create(name, fields, 8, 1, 4, {});
+    REQUIRE(h.has_value());
+    sharedbox::waiter_slot &s = slot_0(*h);
+    s.start = 12345;
+    s.pidns = 777;
+    s.owner = owner_word::pack(no_process, 1, owner_state::freeing).bits();
+
+    view other(*h);
+    sharedbox::detail::free_dead_waiters(other.table);
+    CHECK(word_of(s).state() == owner_state::free);
+    CHECK(s.start == 0);
+    CHECK(s.pidns == 777);
+
+    const auto slot = h->register_waiter();
+    REQUIRE((slot && *slot == 0));
+    CHECK(s.pidns == sharedbox::detail::current_pidns());
+    CHECK(h->waiter_held(0));
+    h->release_waiter(0);
+    static_cast<void>(sharedbox::unlink(name));
+}
+
+TEST_CASE("a guard word of another generation is not taken back") {
+    constexpr sharedbox::field_spec fields[1] = {{0, 8, sharedbox::kind_int}};
+    const std::string name = unique("slots-guard-gen");
+    auto h = handle::create(name, fields, 8, 1, 4, {});
+    REQUIRE(h.has_value());
+    const auto slot = h->register_waiter();
+    REQUIRE((slot && *slot == 0));
+    std::thread waiting = wait_in_slot_0(*h);
+    sharedbox::waiter_slot &s = slot_0(*h);
+    const std::uint32_t guard = atomic(s.asleep_on).load();
+    view other(*h);
+    CHECK(sharedbox::detail::take_back_sleeper(other.table, s, word_of(s).gen() - 1) == nullptr);
+    CHECK(atomic(s.asleep_on).load() == guard);
+    CHECK(h->sleepers() == 1);
+    REQUIRE(h->interrupt(0).has_value());
+    waiting.join();
+    CHECK(h->sleepers() == 0);
+    h->release_waiter(0);
+    static_cast<void>(sharedbox::unlink(name));
 }
 
 TEST_CASE("a claimer freed between its claim and its seal claims again") {
