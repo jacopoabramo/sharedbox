@@ -164,7 +164,7 @@ std::span<const std::byte> value_bytes(const detail::type_ref &t, std::span<cons
         return item;
     std::uint32_t length = 0;
     std::memcpy(&length, item.data(), sizeof length);
-    if (length > item.size() - sizeof length)
+    if (length > t.capacity)
         throw SchemaMismatch("stream '" + name + "' holds an item with a corrupt length");
     return item.subspan(sizeof length, length);
 }
