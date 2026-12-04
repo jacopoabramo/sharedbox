@@ -252,7 +252,9 @@ specification is in `docs/reference/segment-layout.md`.
 
 Fields and record members are placed in declared order, each starting at
 the next multiple of its own alignment, as a C compiler places a struct's
-members. The native module converts
+members. A `str`, `bytes` or `decimal` takes `round_up(4 + capacity, 4)`
+bytes and a `max_array` `round_up(64 + data, 64)`; the capacity stays the
+write limit and the entry's `extra` holds it. The native module converts
 values to and from these bytes; nothing is pickled. Everything is
 little-endian. `docs/reference/segment-layout.md` gives every kind and its
 bytes.

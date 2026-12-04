@@ -475,7 +475,7 @@ TEST_CASE("a forged max_array description is refused") {
 
 TEST_CASE("max_array_bytes refuses a dimension above its maximum") {
     table_builder t;
-    t.head(kind_max_array, 0, 64 + 4 * 3 * 4);
+    t.head(kind_max_array, 0, 128);
     t.put(dl_dtype{1, 32, 1});
     t.put(std::uint8_t{2});
     t.put(std::uint8_t{0});

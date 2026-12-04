@@ -171,7 +171,7 @@ with three fields and 64 slots stays in one page up to about 1.7 KB of record
   ```cpp
   struct stored_field {             // sharedbox::stored_field
       uint32_t offset;              //  0  from the start of the record or of the value holding it
-      uint32_t size;                //  4  bytes the value takes, a length prefix included
+      uint32_t size;                //  4  bytes the value takes, padding included
       uint8_t  kind;                //  8  the kind code
       uint8_t  align_log2;          //  9  the value's alignment is 1 << align_log2, at most 64
       uint16_t reserved;            // 10  zero
@@ -236,8 +236,8 @@ with three fields and 64 slots stays in one page up to about 1.7 KB of record
 | 0 | bool | 0 | 1, 1 |
 | 1 | int | 0 | 8, 8 |
 | 2 | float | 0 | 8, 8 |
-| 3 | str | capacity | 4 + capacity, 4 |
-| 4 | bytes | capacity | 4 + capacity, 4 |
+| 3 | str | capacity | `round_up(4 + capacity, 4)`, 4 |
+| 4 | bytes | capacity | `round_up(4 + capacity, 4)`, 4 |
 | 5 | ref | 0 | 256, 8 |
 | 6 | complex | 0 | 16, 8 |
 | 7 | date | 0 | 4, 4 |
@@ -245,7 +245,7 @@ with three fields and 64 slots stays in one page up to about 1.7 KB of record
 | 9 | datetime | 0 | 16, 8 |
 | 10 | timedelta | 0 | 12, 4 |
 | 11 | uuid | 0 | 16, 1 |
-| 12 | decimal | capacity | 4 + capacity, 4 |
+| 12 | decimal | capacity | `round_up(4 + capacity, 4)`, 4 |
 | 13 | int8 | 0 | 1, 1 |
 | 14 | int16 | 0 | 2, 2 |
 | 15 | int32 | 0 | 4, 4 |
@@ -268,7 +268,7 @@ with three fields and 64 slots stays in one page up to about 1.7 KB of record
 | 72 | set | description offset | from the description |
 | 73 | dict | description offset | from the description |
 | 74 | array | description offset | data size, 64 |
-| 75 | max_array | description offset | 64 + data size of the maximum shape, 64 |
+| 75 | max_array | description offset | `round_up(64 + data size of the maximum shape, 64)`, 64 |
 | 76 | attr | description offset | from the description |
 | 77 | timed | description offset | from the description |
 
@@ -276,12 +276,14 @@ A value of a kind the reader does not know, a field or a member at any
 depth, is opened as opaque bytes of its entry's span, and its description,
 if it has one, is never read.
 
-A described size is a multiple of its alignment, except an array's and a
-`max_array`'s: their size is their data, after the 64-byte
-shape line for a `max_array`, and their alignment 64. A `str`, `bytes` or
-`decimal` takes 4 bytes plus its capacity at alignment 4, so its size need
-not be a multiple of 4 either. A field or member that follows one of these
-starts at the next multiple of its own alignment, which may leave no gap.
+Every size is a multiple of its alignment except an array's, which is its
+data at alignment 64. A `str`, `bytes` or `decimal` takes its 4-byte length
+and its capacity, rounded up to a multiple of 4, and a `max_array` takes its
+64-byte shape line and the data of its maximum shape, rounded up to a
+multiple of 64. The bytes after the capacity of a `str`, `bytes` or
+`decimal`, and after the data of a `max_array`, are padding that no write
+sets. The capacity stays the limit a write checks, and the entry's `extra`
+carries it.
 
 ### Encodings
 
@@ -291,7 +293,7 @@ Little-endian.
 - `int`: 8 bytes, signed.
 - `float`: 8 bytes, IEEE 754 double.
 - `str`, `bytes`: `u32` length, then up to `capacity` bytes (UTF-8 for
-  `str`).
+  `str`), then padding up to the size.
 - `ref`: 256 bytes, as `box_ref` above.
 - `complex`: two `f64`, real then imaginary.
 - `date`: `i32` `date.toordinal()`, 1 to 3652059.
@@ -302,7 +304,8 @@ Little-endian.
   reserved zero bytes.
 - `timedelta`: `i32` days, `i32` seconds, `i32` microseconds.
 - `uuid`: `UUID.bytes`, in network byte order.
-- `decimal`: `u32` length, then the text of `str(value)`.
+- `decimal`: `u32` length, then the text of `str(value)`, then padding up
+  to the size.
 - `int8` to `int32`: signed, two's complement, at their width; `uint8` to
   `uint64`: unsigned, at their width.
 - `float16`: IEEE 754 binary16; `float32`: IEEE 754 binary32.
@@ -324,7 +327,8 @@ Little-endian.
 - `max_array`: a 64-byte line holding the `ndim` `u64` dimensions of the
   stored value, each from 0 to its maximum, then zero bytes; the elements
   follow at offset 64, packed in C order for the stored dimensions. The
-  bytes after them, up to the room for the maximum shape, keep what an older
+  bytes after them, up to the room for the maximum shape and the padding to
+  a multiple of 64, keep what an older
   item or write left there. A reader checks each dimension against its
   maximum before it copies any element. A dimension above it in a torn
   copy is retried like any torn copy; in a stable copy it makes the value
@@ -1603,9 +1607,9 @@ The header also declares these names:
 
 - `type_view` and `handle::field_type(index)`: a field's type, read from
   its description. `holds_unknown()` is true for a type of a kind the
-  header does not know, or with a member of such a kind at any depth. `handle::types_table()`
-  returns the table's bytes. For
-  an `attr`, `attr_flags()` gives its flags byte, and `value_offset()`,
+  header does not know, or with a member of such a kind at any depth.
+  `handle::types_table()` returns the table's bytes. For an `attr`,
+  `attr_flags()` gives its flags byte, and `value_offset()`,
   `timestamp_offset()` and `setpoint_offset()` give where each part starts
   in the field, 0 for a part the `attr` lacks.
 - `time_value`, `datetime_value` and `timedelta_value`, with an

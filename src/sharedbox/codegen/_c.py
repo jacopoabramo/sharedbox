@@ -486,7 +486,9 @@ class Context:
             self.asserts.append(
                 f"SHAREDBOX_LAYOUT_ASSERT(offsetof(struct {cname}, {member_of(declared[0])}) == {m.offset});"
             )
-            at = m.offset + m.type.size
+            at = m.offset + (
+                4 + m.type.capacity if m.type.kind in PREFIXED else m.type.size
+            )
         if size > at:
             lines.append(
                 f"    {self.pad(size - at)} /* offset {at} to the size, {size} */"

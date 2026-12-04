@@ -309,7 +309,7 @@ TEST_CASE("a set refuses an element Python's encoder cannot write") {
         t.entry(4, kind_str, 3);
         t.pad();
         collection_box c("bounded-str", kind_set, t, 20);
-        std::byte element[7] = {std::byte{4}, {}, {}, {}, std::byte{'a'}, std::byte{'b'}, std::byte{'c'}};
+        std::byte element[8] = {std::byte{4}, {}, {}, {}, std::byte{'a'}, std::byte{'b'}, std::byte{'c'}, {}};
         refused(set_add(c.field, c.type, element));
         element[0] = std::byte{3};
         CHECK(value_of(set_add(c.field, c.type, element)));
