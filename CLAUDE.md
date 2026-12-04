@@ -201,9 +201,10 @@ version 2.0, from offset 0:
   `u16 reserved`, `u32 extra`; size and alignment are the span, `extra`
   the capacity of a `str`, `bytes` or `decimal`, the description's offset
   for kinds 64 and up, else 0; entries inside descriptions have the same
-  shape), one `u64` write count per field, then `waiter_slots` slots
-  of 32 bytes (`owner_start`, `owner_pidns`, `owner_pid`, `interrupt`,
-  `asleep_on`: the offset of the count the slot's current wait added 1 to,
+  shape), then the write counts, each a `u64` at the start of its own
+  64-byte line, the first line at the first multiple of 64 after the table,
+  then `waiter_slots` slots of 32 bytes (`owner_start`, `owner_pidns`,
+  `owner_pid`, `interrupt`, `asleep_on`: the offset of the count the slot's current wait added 1 to,
   which freeing a dead owner's slot takes back), then the description
   table of `types_size` bytes. Kinds are 0 to 5, 6 to 12 (fixed-size
   scalars), 13 to 23 (fixed-width numbers and `datetime64`), and 64 to 77
