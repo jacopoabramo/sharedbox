@@ -435,6 +435,19 @@ def test_write_refuses_a_str_longer_than_its_capacity(
         assert plain(box.snapshot()) == plain(INITIAL[Encoded])
 
 
+def test_validate_accepts_a_str_of_its_capacity_and_refuses_one_byte_more(
+    program: Path, unique_name: str
+) -> None:
+    """Accept a str of Capacity(5) with length 5 and refuse length 6, which falls in its padding."""
+    with Encoded.create(unique_name, **INITIAL[Encoded]) as box:
+        full = run(program, "corrupt", "encoded", unique_name, "label_len_full")
+        assert (full.returncode, full.stdout.strip()) == (0, "0")
+        assert box.label == "abcde"
+        longer = run(program, "corrupt", "encoded", unique_name, "label_len")
+        assert (longer.returncode, longer.stdout.strip()) == (2, "1")
+        assert box.label == "abcde"
+
+
 def test_validate_names_a_str_with_invalid_utf8(
     program: Path, unique_name: str
 ) -> None:
