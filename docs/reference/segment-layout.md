@@ -1012,8 +1012,10 @@ is refused with `status::range` (see
   for a stream's sender only. `gen` counts the slot's claims in 24 bits,
   from 1, and goes from 16,777,215 back to 1, skipping 0. A free slot keeps
   the generation of its last owner, and a new segment's slots are all
-  zero: free, generation 0. `start` and `pidns`, the stamps, are 0 until
-  an owner stamps them.
+  zero: free, generation 0. `start` and `pidns` are the owner's stamps.
+  `start` is 0 until an owner stamps it and again after a free. A free
+  never writes `pidns`, so it keeps the previous owner's value until the
+  next claimer stores its own, and is 0 only on a slot never claimed.
 - Guard word: while a wait runs in the slot, `asleep_on` holds
   `gen << 8 | index`, the generation of the owner's claim and the index of
   the sleeper count the wait added 1 to. A box has one, `sleepers`, at
@@ -1034,9 +1036,11 @@ is refused with `status::range` (see
 - A scan reads `owner`, then the stamps, then `owner` again, and skips the
   slot if the word changed. The generation makes this exact: two claims by
   the same pid differ in it. An owned slot's owner is judged by its pid
-  and stamps, a claiming slot's by the stamps written so far. A free
-  clears the stamps, so they never belong to a previous owner, and on
-  Linux a claim whose `pidns` is still 0 counts as alive.
+  and stamps, a claiming slot's by the stamps written so far. A claiming
+  slot's `start` never belongs to a previous owner, but until the claimer
+  stores its own `pidns` the slot holds the previous owner's. A claim
+  whose `pidns` is the judging process's namespace is judged by its pid; on
+  Linux one whose `pidns` is another namespace, or 0, counts as alive.
 - Free: a compare-and-swap changes `owner` from `owned(pid, g)`, or from a
   dead `claiming(pid, g)`, to `freeing(pid, g)`. The freer then reads the
   stamps, checks that `owner` still holds `freeing(pid, g)`, and runs
@@ -1047,15 +1051,18 @@ is refused with `status::range` (see
      if that succeeds subtract 1 from the count its index names. An index
      that names no count this kind keeps is cleared without a
      subtraction, so a corrupt slot cannot make the freer write elsewhere;
-  2. change `start` from the value read to 0, and only if that succeeds
-     change `pidns` from the value read to 0;
+  2. if the `start` read is not 0, change `start` from that value to 0.
+     A free never writes `pidns`: every process of one namespace stores
+     the same value, so no compare-and-swap of it can tell a late freer
+     from a new claimer's store. The next claimer overwrites it before it
+     stores `start`;
   3. change `owner` from `freeing(pid, g)` to `free(g)`.
 - Any process that finds a slot in freeing runs the same steps, whether the
   freer before it died, stalled or still runs, so a free that stopped part
   way always finishes. A freer that runs late, after the slot went free and
   was claimed again, changes nothing: the owner word and the guard word
-  carry the new generation, and the new owner's stamps differ from the
-  values the freer read.
+  carry the new generation, and the new owner's `start` differs from the
+  value the freer read.
 - Release: the owner's own release takes the same path from its own
   `owned` word. A handle frees only a slot it claimed that is owned under
   its own `(pid, start, pidns)`; a child created by `fork` inherits its
@@ -1076,18 +1083,22 @@ Known limits:
   free finds the guard word already 0 and skips the subtraction, so the
   count is never too low.
 - On Linux, a claimer killed before it stores `pidns` leaves the slot
-  claimed for good, since an unstamped claim counts as alive.
-- A live claimer judged dead, as by a process that sits in another pid
-  namespace, has its slot freed and claimed again, and its late stamp
-  stores can overwrite the new owner's stamps.
+  claimed for good when the slot's `pidns` is 0 or another namespace's,
+  since such a claim counts as alive.
+- A live claimer judged dead, as when it sits in another pid namespace
+  than the `pidns` its slot kept from the previous owner, has its slot
+  freed and claimed again, and its late stamp stores can overwrite the new
+  owner's stamps.
 - A stalled freer acts on a new owner only if the slot's generation wraps,
   16,777,215 claims, while it is stalled.
-- A late freer clears a new owner's stamps only if that owner started in
-  the same clock tick and pid namespace as the dead one, so that the values
-  the freer compares against match. The owner then no longer finds the
-  slot its own and cannot release it. On Linux the slot then counts as
-  alive and stays claimed until the segment is created again; on Windows
-  it is freed once the owner exits.
+- A free clears only the `start` stamp, and only when the freed owner had
+  stamped it. A late freer therefore clears a new owner's `start` only if
+  that owner started in the same clock tick as the dead one, so that the
+  value the freer compares against matches. The owner then no longer finds
+  the slot its own: its waits in the slot give `status::range`, and in
+  Python a one-off `wait()` raises and the watcher moves to another slot.
+  It cannot release the slot either. Other processes judge it by its pid
+  alone from then on, so the slot is freed once no process has that pid.
 
 A count that is too high costs a system call on each write; it never loses
 a wake-up.
