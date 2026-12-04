@@ -1301,20 +1301,26 @@ A reader joins in this order:
    ends), then claim a waiter slot. No slot free gives `status::no_slot`.
 2. Claim a free entry in the three steps that claim a waiter slot: change
    `owner` from `free(g)` to `claiming(pid, g + 1)`, store `pidns`, then
-   `start` (release), and change `owner` to `owned(pid, g + 1)`, each
-   change a compare-and-swap. If the last one fails, the entry was freed
-   in between, and the reader claims it again. No entry free gives the
-   waiter slot back and `status::no_slot`.
+   `start` (release), and change `owner` to `owned(pid, g + 1)`. Both
+   changes of `owner` are compare-and-swaps. If the second one fails, the
+   entry was freed in between, and the reader claims it again. No entry
+   free gives the waiter slot back and `status::no_slot`.
 3. Store the starting `position` with release: for `start_at::newest`
    `write_pos - 1`, or 0 before the first send, and for `start_at::oldest`
    `write_pos - capacity`, or 0. A lossless reader starts no lower than
    `release_floor`, loaded with acquire, since a reader below the floor would
    be released at its first receive.
 4. If the reader is lossless, add 1 to `lossless_readers`. Then store its
-   `mode`, `gen << 8 | mode` with the generation of its claim, with
-   release, add 1 to `readers_epoch`, and issue a sequentially consistent
-   fence. The count comes first so that a process killed in between leaves
-   it too high, never too low.
+   `mode`, `gen << 8 | mode` with the generation of its claim: while
+   `owner` still holds `owned(pid, g + 1)`, change `mode` from the value
+   read to that guard word with a compare-and-swap, and read `owner`
+   again. If the entry left the claim before the store, the reader
+   subtracts the 1 it added. If it left after, the reader takes the guard
+   word back as step 1 of a free does and subtracts only if that
+   succeeds. In both cases it claims again from step 2. Otherwise it adds
+   1 to `readers_epoch` and issues a sequentially consistent fence. The
+   count comes first so that a process killed in between leaves it too
+   high, never too low.
 
 A reader leaves only if its entry still holds `owned(pid, g)` with the
 pid and generation of its own claim, so a child created by `fork` and a
@@ -1357,8 +1363,8 @@ with the rules of Liveness:
   runs the same steps, so a free whose freer was killed part way still
   finishes. A freer that runs late changes nothing in an entry claimed
   again, because `mode` and `owner` carry the new generation. If the scan
-  freed or finished any entry it adds 1 to `readers_epoch`, once. It then frees the
-  waiter slots of dead processes.
+  freed or finished any entry it adds 1 to `readers_epoch`, once. It then
+  frees the waiter slots of dead processes.
 - A reader waiting for data ends the stream when the sender's process has
   exited. It first claims the dead sender by changing `sender_start` from the
   value it read to `UINT64_MAX - 1` (the `start_freeing` marker, never a
