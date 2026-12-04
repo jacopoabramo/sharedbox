@@ -141,9 +141,8 @@ inline constexpr std::uint8_t kind_max_array = 75;
 // An attribute: up to a request part (a request line, a server's identity and a ring of answers), a value part
 // and a setpoint, as the flags say. A box field only.
 inline constexpr std::uint8_t kind_attr = 76;
-// The bits of an attr description's flags: the value carries a timestamp, the attribute has a setpoint, and it
-// takes requests.
-inline constexpr std::uint8_t attr_timed = 1;
+// The bits of an attr description's flags: the attribute has a setpoint, and it takes requests. Bit 0 is
+// unused and a description that sets it is corrupt.
 inline constexpr std::uint8_t attr_settable = 2;
 inline constexpr std::uint8_t attr_request = 4;
 // The bits of the parts attr_publish writes.
@@ -1395,13 +1394,12 @@ inline status type_parser::describe(std::uint8_t kind, std::uint32_t at, std::ui
         node.capacity = c.take<std::uint16_t>();
         node.flags = head.flags;
         const std::string_view padding = c.text(6);
-        const bool timed = (head.flags & attr_timed) != 0, settable = (head.flags & attr_settable) != 0,
-                   request = (head.flags & attr_request) != 0;
+        const bool settable = (head.flags & attr_settable) != 0, request = (head.flags & attr_request) != 0;
         const bool value = head.count > node.capacity;
-        ok = top && c.ok && (head.flags & ~(attr_timed | attr_settable | attr_request)) == 0 &&
-             head.count <= max_fields && head.count - node.capacity <= 1 && head.count >= node.capacity &&
+        ok = top && c.ok && (head.flags & ~(attr_settable | attr_request)) == 0 && head.count <= max_fields &&
+             head.count - node.capacity <= 1 && head.count >= node.capacity &&
              std::all_of(padding.begin(), padding.end(), [](char x) { return x == '\0'; }) && (value || request) &&
-             (value || (!timed && !settable)) && (request || node.capacity == 0) &&
+             (value || !settable) && (request || node.capacity == 0) &&
              (!settable || (request && node.capacity == 1));
         entries = c.at;
         entry_count = head.count;
@@ -1600,10 +1598,7 @@ inline status type_parser::place(std::uint8_t kind, const type_head &head, type_
         node.value_at = node.setpoint_at = attr_absent;
         if (value != nullptr) {
             const std::uint64_t value_at = round_up(request_end, result_alignment);
-            const std::uint64_t value_end = round_up(value_at + 8, value->alignment) + value->size;
-            const std::uint64_t timestamp_end =
-                round_up(value_at + 8, value->alignment) + round_up(value->size, 8) + 8;
-            last_end = (node.flags & attr_timed) != 0 ? timestamp_end : value_end;
+            last_end = round_up(value_at + 8, value->alignment) + round_up(value->size, 8) + 8;
             if (m[0].offset != round_up(value_at + 8, value->alignment))
                 return status::corrupt;
             node.value_at = static_cast<std::uint32_t>(value_at);
@@ -2958,15 +2953,13 @@ public:
     std::uint32_t member_offset(std::uint16_t i) const noexcept {
         return has_member(i) ? table_->member(node().members + i).offset : 0;
     }
-    // attr: the flags (attr_timed, attr_settable, attr_request); another kind gives 0.
+    // attr: the flags (attr_settable, attr_request); another kind gives 0.
     std::uint8_t attr_flags() const noexcept { return is_attr() ? node().flags : 0; }
-    // attr: where the value starts, the timestamp of a timed attr and the setpoint of a settable one, each from
-    // the field's start; 0 for another kind or a part the attr lacks.
+    // attr: where the value starts, its timestamp and the setpoint of a settable one, each from the field's start;
+    // 0 for another kind or a part the attr lacks.
     std::uint32_t value_offset() const noexcept { return has_value() ? member_offset(0) : 0; }
     std::uint32_t timestamp_offset() const noexcept {
-        return has_value() && (node().flags & attr_timed) != 0
-                   ? detail::attr_timestamp_at(table_->member(node().members))
-                   : 0;
+        return has_value() ? detail::attr_timestamp_at(table_->member(node().members)) : 0;
     }
     std::uint32_t setpoint_offset() const noexcept {
         return is_attr() && node().setpoint_at != detail::attr_absent ? node().setpoint_at : 0;

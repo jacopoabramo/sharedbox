@@ -171,7 +171,7 @@ class TypeSpec:
     after: bytes = b""
     """Description bytes after the entries."""
     flags: int = 0
-    """The head's flags byte: for an `attr`, `ATTR_TIMED`, `ATTR_SETTABLE` and `ATTR_REQUEST` or-ed."""
+    """The head's flags byte: for an `attr`, `ATTR_SETTABLE` and `ATTR_REQUEST` or-ed."""
     info: tuple[Any, ...] = ()
     """What the native module needs to convert values of a described type."""
     match: tuple[type, ...] = ()
@@ -1160,7 +1160,6 @@ def timed_spec(hint: Any, where: str, depth: int, path: frozenset[int]) -> TypeS
     )
 
 
-ATTR_TIMED: Final[int] = 1
 ATTR_SETTABLE: Final[int] = 2
 ATTR_REQUEST: Final[int] = 4
 REQUEST_ARGUMENTS_AT: Final[int] = 48
@@ -1175,7 +1174,6 @@ def attr_spec(
     where: str,
     path: frozenset[int],
     *,
-    timed: bool,
     settable: bool,
     request: bool,
 ) -> TypeSpec:
@@ -1184,7 +1182,7 @@ def attr_spec(
     The members are the value type `T` when `value` is not `None`, then the
     arguments. The request part holds a request line, a server's identity,
     the arguments and a ring of answers; the value part a count of
-    publishes, `T` and a timestamp if `timed`; the setpoint a `T`.
+    publishes, `T` and its timestamp; the setpoint a `T`.
 
     Raises
     ------
@@ -1237,7 +1235,7 @@ def attr_spec(
         value_at = round_up(request_end, value_alignment)
         at = round_up(value_at + 8, value_spec.alignment)
         members.append(Member(at, value_spec))
-        last_end = at + (round_up(value_spec.size, 8) + 8 if timed else value_spec.size)
+        last_end = at + round_up(value_spec.size, 8) + 8
         if settable:
             last_end = round_up(last_end, value_spec.alignment) + value_spec.size
     members += argument_members
@@ -1246,10 +1244,14 @@ def attr_spec(
         raise TypeError(
             f"{where}: the attribute takes {size} bytes; a record holds less than 4 GiB"
         )
-    flags = ATTR_TIMED * timed | ATTR_SETTABLE * settable | ATTR_REQUEST * request
+    flags = ATTR_SETTABLE * settable | ATTR_REQUEST * request
     names = [
         name
-        for name, on in (("timed", timed), ("settable", settable), ("request", request))
+        for name, on in (
+            ("timed", value_spec is not None),
+            ("settable", settable),
+            ("request", request),
+        )
         if on
     ]
     return TypeSpec(

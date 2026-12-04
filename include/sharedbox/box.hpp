@@ -419,7 +419,7 @@ public:
     // publish_timestamp and publish_setpoint each) under the write lock, adds one to its published count,
     // counts one write of the field and wakes waiters. bytes holds the whole value part, [value_at, size) of
     // the field, with each part at its own offset; the parts it does not name, and the published count in it,
-    // are ignored. A value named without a timestamp on a timed attr, or with the timestamp timed_mark, is
+    // are ignored. A value named without a timestamp, or with the timestamp timed_mark, is
     // stamped with the time after the lock is taken. status::range, writing nothing, for a field that is not an
     // attr, a part the attr lacks, a timestamp named without the value, no part at all or a span of the wrong
     // size.
@@ -1710,12 +1710,11 @@ inline result<void> handle::attr_publish(std::uint16_t field, std::uint8_t parts
     if (field >= s.field_count || s.fields[field].kind != kind_attr)
         return unexpected(status::range);
     const detail::type_node &node = s.types.node(s.types.field(field).node);
-    const bool timed = (node.flags & attr_timed) != 0;
     const bool names_value = (parts & publish_value) != 0;
     const bool names_timestamp = (parts & publish_timestamp) != 0;
     const bool names_setpoint = (parts & publish_setpoint) != 0;
     if (parts == 0 || (parts & ~(publish_value | publish_timestamp | publish_setpoint)) != 0 ||
-        node.value_at == detail::attr_absent || (names_timestamp && (!timed || !names_value)) ||
+        node.value_at == detail::attr_absent || (names_timestamp && !names_value) ||
         (names_setpoint && node.setpoint_at == detail::attr_absent) ||
         bytes.size() != s.fields[field].capacity - node.value_at)
         return unexpected(status::range);
@@ -1737,7 +1736,7 @@ inline result<void> handle::attr_publish(std::uint16_t field, std::uint8_t parts
             copy(value.offset, value.type.size);
         if (names_timestamp)
             copy(timestamp_at, sizeof(std::int64_t));
-        if (names_value && timed) {
+        if (names_value) {
             std::int64_t stamp = 0;
             std::memcpy(&stamp, room + timestamp_at, sizeof stamp);
             if (!names_timestamp || stamp == timed_mark) {

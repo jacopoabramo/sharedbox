@@ -649,7 +649,6 @@ def attr_field(
         arguments,
         where,
         frozenset(),
-        timed=has_value,
         settable=settable,
         request=request,
     )

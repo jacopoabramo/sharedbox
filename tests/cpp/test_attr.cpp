@@ -73,7 +73,7 @@ handle make(const std::string &name, const table_builder &t) {
 
 table_builder int_request() { return attr({{kind_int, 8}}, {{kind_int, 8}}, attr_request); }
 
-table_builder everything() { return attr({{kind_int, 8}}, {{kind_int, 8}}, 7); }
+table_builder everything() { return attr({{kind_int, 8}}, {{kind_int, 8}}, attr_settable | attr_request); }
 
 constexpr std::size_t everything_parts = 32;
 
@@ -118,13 +118,10 @@ TEST_CASE("an attr description parses with the size of its parts") {
         std::uint32_t size, value_at, value, setpoint_at;
     };
     const std::vector<shape> shapes = {
-        {attr({{kind_int, 8}}, {}, 0), 0, 16, 0, 8, none},
-        {attr({{kind_int, 8}}, {}, attr_timed), attr_timed, 24, 0, 8, none},
-        {int_request(), attr_request, 1192, 1176, 1184, none},
-        {attr({{kind_int, 8}}, {}, attr_request), attr_request, 1184, 1168, 1176, none},
-        {attr({{kind_int, 8}}, {{kind_int, 8}}, attr_settable | attr_request), attr_settable | attr_request, 1200,
-         1176, 1184, 1192},
-        {everything(), 7, 1208, 1176, 1184, 1200},
+        {attr({{kind_int, 8}}, {}, 0), 0, 24, 0, 8, none},
+        {int_request(), attr_request, 1200, 1176, 1184, none},
+        {attr({{kind_int, 8}}, {}, attr_request), attr_request, 1192, 1168, 1176, none},
+        {everything(), attr_settable | attr_request, 1208, 1176, 1184, 1200},
         {attr(std::nullopt, {}, attr_request), attr_request, 1136, none, none, none},
     };
     for (const shape &s : shapes) {
@@ -156,9 +153,7 @@ TEST_CASE("an attr description parses with the size of its parts") {
     SUBCASE("settable whose argument is not T") {
         CHECK(parse(attr({{kind_int, 8}}, {{kind_float, 8}}, attr_settable | attr_request)) == status::corrupt);
     }
-    SUBCASE("timed without a value") {
-        CHECK(parse(attr(std::nullopt, {}, attr_timed | attr_request)) == status::corrupt);
-    }
+    SUBCASE("flags 1") { CHECK(parse(attr({{kind_int, 8}}, {}, 1)) == status::corrupt); }
     SUBCASE("settable without a value") {
         CHECK(parse(attr(std::nullopt, {{kind_int, 8}}, attr_settable | attr_request)) == status::corrupt);
     }
@@ -202,7 +197,7 @@ TEST_CASE("an attr description parses with the size of its parts") {
     }
     SUBCASE("a head size that is not the layout size") {
         table_builder t = int_request();
-        t.patch(4, 1200);
+        t.patch(4, 1208);
         CHECK(parse(t) == status::corrupt);
     }
     SUBCASE("a nonzero byte after the argument count") {
@@ -281,11 +276,8 @@ TEST_CASE("attr_publish refuses a part the field lacks") {
     };
     SUBCASE("parts 0") { refuses(everything(), 0, 0, everything_parts); }
     SUBCASE("a timestamp alone") { refuses(everything(), 0, publish_timestamp, everything_parts); }
-    SUBCASE("a timestamp on an attr that is not timed") {
-        refuses(attr({{kind_int, 8}}, {}, 0), 0, publish_value | publish_timestamp, 16);
-    }
     SUBCASE("a setpoint on an attr that is not settable") {
-        refuses(attr({{kind_int, 8}}, {}, attr_timed), 0, publish_setpoint, 24);
+        refuses(attr({{kind_int, 8}}, {}, 0), 0, publish_setpoint, 24);
     }
     SUBCASE("a value on an attr without one") {
         refuses(attr(std::nullopt, {}, attr_request), 0, publish_value, 8);
@@ -621,7 +613,7 @@ TEST_CASE("an answer for a request not taken is refused") {
 TEST_CASE("large attr copies run the wait hooks once around themselves") {
     // bytes of 1 MiB: the value part is a little over the large copy size.
     const std::string name = unique("attr-large");
-    handle box = make(name, attr({{kind_bytes, max_capacity}}, {}, attr_timed));
+    handle box = make(name, attr({{kind_bytes, max_capacity}}, {}, 0));
     auto other = handle::open(name, patience);
     REQUIRE(other.has_value());
     count_hooks(box);
@@ -751,12 +743,9 @@ TEST_CASE("a type_view of an attr gives the flags and the offsets of its parts")
         std::uint32_t value, timestamp, setpoint;
     };
     const std::vector<shape> shapes = {
-        {attr({{kind_int, 8}}, {}, 0), 0, 8, 0, 0},
-        {attr({{kind_int, 8}}, {}, attr_timed), attr_timed, 8, 16, 0},
-        {int_request(), attr_request, 1184, 0, 0},
-        {attr({{kind_int, 8}}, {{kind_int, 8}}, attr_settable | attr_request), attr_settable | attr_request, 1184,
-         0, 1192},
-        {everything(), 7, 1184, 1192, 1200},
+        {attr({{kind_int, 8}}, {}, 0), 0, 8, 16, 0},
+        {int_request(), attr_request, 1184, 1192, 0},
+        {everything(), attr_settable | attr_request, 1184, 1192, 1200},
         {attr(std::nullopt, {}, attr_request), attr_request, 0, 0, 0},
     };
     for (const shape &s : shapes) {

@@ -339,15 +339,15 @@ Little-endian.
      the request part, A_t)`, which is 0 without a request part: a `u64
      published`, the number of `attr_publish` steps since creation, which
      starts at 0; then `T` at `round_up(value_at + 8, alignment of T)`;
-     then, with flag `timed` (1), an `i64` timestamp in nanoseconds since
-     1970-01-01T00:00 UTC at `round_up(size of T, 8)` after `T`.
+     then an `i64` timestamp in nanoseconds since 1970-01-01T00:00 UTC at
+     `round_up(size of T, 8)` after `T`.
   3. The setpoint, with flag `settable` (2), a `T` at `setpoint_at =
      round_up(end of the value part, alignment of T)`.
 
   The field's alignment `A` is the largest of 8, `A_t` and, with a request
   part, every argument's alignment, and its size is the end of the last
-  part rounded up to `A`. An `attr` with a value of `int` takes 16 bytes
-  with no other part, 24 when timed, 1192 with a request part taking one
+  part rounded up to `A`. An `attr` with a value of `int` takes 24 bytes
+  with no other part, 1200 with a request part taking one
   `int`, and 1208 with all three parts; one with a request part only takes
   1136 bytes. A step of the request protocol leaves the value part as it was;
   `attr_publish` leaves the request part as it was.
@@ -374,7 +374,7 @@ counted from the start of the value. A name is a `u16` length, then UTF-8.
 | array | 0 | `u8` DLPack code, `u8` bits, `u16` lanes (1), `u8` ndim (1 to 8), 3 zero bytes, then `ndim` `u64` dimensions |
 | max_array | 0 | as `array`, the dimensions being the maximum ones |
 | timed | 1 | one entry, at offset 0 |
-| attr | value + arguments, 1 to 256 | `u16` argument count, 6 zero bytes, then the entry of `T` if there is one, then the arguments' entries, all with offsets from the field's start. The flags byte holds 1 for timed, 2 for settable and 4 for a request part; the Python side sets the timed flag on every attribute with a value. |
+| attr | value + arguments, 1 to 256 | `u16` argument count, 6 zero bytes, then the entry of `T` if there is one, then the arguments' entries, all with offsets from the field's start. The flags byte holds 2 for settable and 4 for a request part. |
 
 Attach copies the table and checks it before using it: every description
 is 8-aligned, inside the table, read once, after its parent and apart from
@@ -394,10 +394,10 @@ reference. A reader recomputes every offset and the size from the encoding
 above and refuses a description that differs, and refuses with
 `status::corrupt`:
 
-- a flag other than the three above;
+- a flag other than the two above, bit 0 included;
 - settable without a request part, or settable with anything but one
   argument whose type is `T`;
-- timed or settable when `T` is absent;
+- settable when `T` is absent;
 - arguments without a request part;
 - an `attr` with neither a `T` nor a request part, or whose head count is
   not the argument count plus 0 or 1;
@@ -560,10 +560,11 @@ attacher agree on it and on the class's meaning.
     - `array(dtype,d1xd2x...)`, as in `array(float32,2x3)`.
     - `max_array(dtype,d1xd2x...)` with the maximum dimensions, as in
       `max_array(uint16,2048x2048)`.
-    - `attr(F;T;A,...)` with `F` the flags that are set, among `timed`,
-      `settable` and `request` in that order, joined by `,`, `T` the
-      value's text or `none`, and `A,...` the argument texts in order, as
-      in `attr(timed,request;float:8;int:8)`.
+    - `attr(F;T;A,...)` with `F` the names `timed`, `settable` and
+      `request` in that order, joined by `,`: `timed` when `T` is a type,
+      `settable` and `request` as the flags say. `T` is the value's text or
+      `none`, and `A,...` the argument texts in order, as in
+      `attr(timed,request;float:8;int:8)`.
 
 - `schema_hash`: the first 8 bytes of SHA-256 over that text, read as a
   little-endian `u64`.
@@ -1442,7 +1443,7 @@ inline constexpr std::uint64_t stream_magic = 0x4D5254535F584253;    // "SBX_STR
 // unix_epoch_ordinal, micros_per_day, max_offset_minutes, literal_none through
 // literal_enum, and the kind codes kind_bool, kind_int, kind_float, kind_str,
 // kind_bytes, kind_ref, kind_complex through kind_decimal, kind_enum through
-// kind_max_array, kind_attr and kind_timed, attr_timed, attr_settable and
+// kind_max_array, kind_attr and kind_timed, attr_settable and
 // attr_request, publish_value, publish_timestamp and publish_setpoint,
 // timed_mark, the timestamp a write replaces, and request_answers, request_error_size and request_arguments_at
 // (see Encodings);
@@ -1728,7 +1729,7 @@ The header also declares these names:
   `publish_setpoint` (4) each, from `bytes`, which holds `[value_at, size)`
   of the field with each part at its own offset. Under the write lock it
   copies the named parts, stamps a value named without a timestamp, or with
-  `timed_mark` as its timestamp, on a timed `attr` with the system clock in
+  `timed_mark` as its timestamp, with the system clock in
   nanoseconds since the Unix epoch, adds 1 to `published`, counts one write
   of the field and wakes the waiters. It gives `status::range`, writing
   nothing, for a field that is not an `attr`, a part the `attr` lacks, a

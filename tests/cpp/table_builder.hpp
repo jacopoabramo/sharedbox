@@ -138,7 +138,6 @@ inline table_builder attr(std::optional<std::pair<std::uint8_t, std::uint32_t>> 
     const auto alignment_of = [](const member &m) -> std::uint64_t {
         return prefixed(m.first) ? 4u : kind_alignment(m.first);
     };
-    const bool with_timestamp = (flags & sharedbox::attr_timed) != 0;
     const bool settable = (flags & sharedbox::attr_settable) != 0;
     const bool request = (flags & sharedbox::attr_request) != 0;
     const std::uint64_t value_alignment = value ? (std::max<std::uint64_t>)(8, alignment_of(*value)) : 8;
@@ -158,7 +157,7 @@ inline table_builder attr(std::optional<std::pair<std::uint8_t, std::uint32_t>> 
     std::uint64_t value_offset = 0, last_end = request_end;
     if (value) {
         value_offset = round_up(round_up(request_end, value_alignment) + 8, alignment_of(*value));
-        last_end = value_offset + (with_timestamp ? round_up(size_of(*value), 8) + 8 : size_of(*value));
+        last_end = value_offset + round_up(size_of(*value), 8) + 8;
         if (settable)
             last_end = round_up(last_end, alignment_of(*value)) + size_of(*value);
     }

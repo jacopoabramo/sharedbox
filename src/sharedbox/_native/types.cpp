@@ -623,13 +623,11 @@ nb::object Types::decode_attr(std::uint32_t index, std::span<const std::byte> by
     out["value"] = decode_from(m.type, at(m.offset), t.node, 0, where);
     if ((node.flags & attr_settable) != 0)
         out["setpoint"] = decode_from(m.type, at(node.setpoint_at), t.node, 0, where);
-    if ((node.flags & attr_timed) != 0) {
-        const nb::object stamp = nb::steal(
-            PyLong_FromLongLong(load<long long>(at(m.offset + static_cast<std::uint32_t>(timestamp_at(m.type))))));
-        if (!stamp.is_valid())
-            throw nb::python_error();
-        out["timestamp_ns"] = stamp;
-    }
+    const nb::object stamp = nb::steal(
+        PyLong_FromLongLong(load<long long>(at(m.offset + static_cast<std::uint32_t>(timestamp_at(m.type))))));
+    if (!stamp.is_valid())
+        throw nb::python_error();
+    out["timestamp_ns"] = stamp;
     return out;
 }
 
