@@ -1116,8 +1116,9 @@ inline std::size_t used_head(const field_spec &f) noexcept {
 // max_array, all of any other field. Never less than the head nor more than the field, whatever at holds.
 inline std::size_t used_bytes(const state &s, std::uint16_t i, const std::byte *at) noexcept {
     const field_spec &f = s.fields[i];
-    const auto size = static_cast<std::size_t>(field_span(f));
     const std::size_t head = used_head(f);
+    // A str, bytes or decimal ends at its capacity, not at the padding after it.
+    const auto size = static_cast<std::size_t>(prefixed(f.kind) ? head + f.capacity : field_span(f));
     std::uint64_t used = size;
     if (f.kind == kind_max_array) {
         // A shape above its maximum, which only a torn copy or a forged segment shows, has no elements.
