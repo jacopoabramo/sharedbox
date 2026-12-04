@@ -1,14 +1,12 @@
-// stream.hpp: layout 1.5 of a stream segment, a ring that one sender writes and readers copy out of.
+// stream.hpp: the stream segment, a ring that one sender writes and readers copy out of.
 #ifndef SHAREDBOX_STREAM_HPP
 #define SHAREDBOX_STREAM_HPP
 
 #include <sharedbox/core.hpp>
 
 namespace sharedbox {
-inline namespace v3 {
+inline namespace v4 {
 
-inline constexpr std::uint16_t stream_layout_major = 1;
-inline constexpr std::uint16_t stream_layout_minor = 5;
 inline constexpr std::uint32_t stream_header_size = 256;
 inline constexpr std::uint64_t min_stream_capacity = 2;
 // Each reader and the sender hold one waiter slot.
@@ -32,15 +30,14 @@ enum class start_at { newest, oldest };
 enum class on_full { wait, release };
 
 // A stream's header: the common line 0; line 1, written once by the creator; line 2, which the sender
-// changes (and readers_epoch, which readers change); line 3, which readers change. Marked lossless readers
-// below release_floor no longer hold the sender back; only the sender stores it, and it only grows.
+// changes (and readers_epoch, which readers change); line 3, which readers change. Lossless readers
+// below release_floor no longer hold the sender back; only the sender stores it, and it only grows. The
+// offsets of the reader table, the slots and the types are not stored: stream_shape_of computes them.
 struct stream_header {
     common_header common;
     std::uint64_t capacity;
     std::uint64_t slot_size;
-    std::uint64_t readers;
-    std::uint64_t slots;
-    std::uint64_t types;
+    std::uint8_t reserved1[24];
     std::uint32_t types_size;
     std::uint32_t item_entry;
     std::uint32_t max_readers;
@@ -68,25 +65,21 @@ struct stream_header {
 };
 
 // One line of the reader table. owner_pid is 0 when the entry is free, mode 0 until its reader has a
-// position. The reader is marked, so the sender may release it, while release_mark equals owner_start and
-// release_pid equals owner_pid; readers of earlier layouts never store either.
+// position.
 struct reader_entry {
     std::uint64_t position;
     std::uint64_t owner_start;
     std::uint64_t owner_pidns;
     std::uint32_t owner_pid;
     std::uint32_t mode;
-    std::uint64_t release_mark;
-    std::uint32_t release_pid;
-    std::uint8_t reserved[20];
+    std::uint8_t reserved[32];
 };
 
 static_assert(std::is_standard_layout_v<stream_header> && std::is_trivially_copyable_v<stream_header>);
 static_assert(std::is_standard_layout_v<reader_entry> && std::is_trivially_copyable_v<reader_entry>);
 static_assert(sizeof(stream_header) == stream_header_size && alignof(stream_header) == 8);
 static_assert(offsetof(stream_header, common) == 0 && offsetof(stream_header, capacity) == 64 &&
-              offsetof(stream_header, slot_size) == 72 && offsetof(stream_header, readers) == 80 &&
-              offsetof(stream_header, slots) == 88 && offsetof(stream_header, types) == 96 &&
+              offsetof(stream_header, slot_size) == 72 && offsetof(stream_header, reserved1) == 80 &&
               offsetof(stream_header, types_size) == 104 && offsetof(stream_header, item_entry) == 108 &&
               offsetof(stream_header, max_readers) == 112 && offsetof(stream_header, metadata_size) == 116 &&
               offsetof(stream_header, metadata) == 120);
@@ -100,8 +93,7 @@ static_assert(offsetof(stream_header, space_word) == 192 && offsetof(stream_head
 static_assert(sizeof(reader_entry) == 64 && alignof(reader_entry) == 8);
 static_assert(offsetof(reader_entry, position) == 0 && offsetof(reader_entry, owner_start) == 8 &&
               offsetof(reader_entry, owner_pidns) == 16 && offsetof(reader_entry, owner_pid) == 24 &&
-              offsetof(reader_entry, mode) == 28 && offsetof(reader_entry, release_mark) == 32 &&
-              offsetof(reader_entry, release_pid) == 40);
+              offsetof(reader_entry, mode) == 28 && offsetof(reader_entry, reserved) == 32);
 static_assert(offsetof(stream_header, write_pos) % detail::align64 == 0 &&
               offsetof(stream_header, sender_start) % detail::align64 == 0 &&
               offsetof(stream_header, sender_pidns) % detail::align64 == 0 &&
@@ -127,7 +119,8 @@ inline std::uint64_t item_start(std::uint32_t alignment) noexcept {
     return round_up(sizeof(std::uint64_t), alignment);
 }
 
-// The offsets and mapping size of a stream of this shape. create writes them and open requires them.
+// The offsets and mapping size of a stream of this shape. The header stores none of them: create and open
+// both compute them here.
 struct stream_shape {
     std::uint64_t readers = 0;
     std::uint64_t waiters = 0;
@@ -152,8 +145,6 @@ inline bool stream_shape_of(std::uint64_t capacity, std::uint64_t slot_size, std
 
 struct stream_layout {
     static constexpr std::uint64_t magic = stream_magic;
-    static constexpr std::uint16_t oldest_major = stream_layout_major;
-    static constexpr std::uint16_t newest_major = stream_layout_major;
     using header_type = stream_header;
     // Lines 0 and 1. Lines 2 and 3 change while the stream is open, so the copy leaves them zero.
     static stream_header copy_header(const void *base) noexcept {
@@ -161,8 +152,8 @@ struct stream_layout {
         std::memcpy(&h, base, offsetof(stream_header, write_pos));
         return h;
     }
-    // Line 1 of the copied header, after its line 0 passed the core checks. The offsets of the fixed
-    // parts must be the ones create computes from the shape; the metadata area is checked on its own below.
+    // Line 1 of the copied header, after its line 0 passed the core checks. The metadata area is checked
+    // against the offsets stream_shape_of computes.
     static status check_geometry(const stream_header &h, std::uint64_t mapped) noexcept {
         if (h.capacity < min_stream_capacity || h.max_readers == 0 || h.max_readers > max_stream_readers ||
             h.common.waiter_slots != h.max_readers + 1 || h.slot_size < 64 || h.slot_size % 64 != 0 ||
@@ -170,8 +161,6 @@ struct stream_layout {
             return status::corrupt;
         stream_shape shape;
         if (!stream_shape_of(h.capacity, h.slot_size, h.max_readers, h.types_size, shape))
-            return status::corrupt;
-        if (h.readers != shape.readers || h.slots != shape.slots || h.types != shape.types)
             return status::corrupt;
         if (h.metadata == 0)
             return h.metadata_size == 0 && shape.size <= mapped ? status::ok : status::corrupt;
@@ -200,7 +189,7 @@ struct stream_state {
     std::uint64_t schema_hash = 0;
     std::uint64_t create_id = 0;
     std::uint32_t max_readers = 0;
-    // The segment's checked stream layout, the minor no higher than this header's.
+    // The segment's checked format version, the minor no higher than this header's.
     std::uint16_t layout_major = 0;
     std::uint16_t layout_minor = 0;
     // Whether the item is, or holds, a timed value.
@@ -249,7 +238,10 @@ inline status bind_stream(stream_state &s, void *segment, const stream_header &h
     auto *base = static_cast<std::byte *>(segment);
     const std::byte *bytes = base;
     const std::uint32_t entry = h.item_entry;
-    if (const status rc = s.types.parse({bytes + h.types, h.types_size}, {&entry, 1}, true); rc != status::ok)
+    stream_shape shape;
+    if (!stream_shape_of(h.capacity, h.slot_size, h.max_readers, h.types_size, shape))
+        return status::corrupt;
+    if (const status rc = s.types.parse({bytes + shape.types, h.types_size}, {&entry, 1}, true); rc != status::ok)
         return rc;
     const type_ref &item = s.types.field(0);
     if (!kind_known(item.kind))
@@ -265,8 +257,8 @@ inline status bind_stream(stream_state &s, void *segment, const stream_header &h
     s.metadata = h.metadata == 0 ? nullptr : base + h.metadata;
     s.metadata_first = line;
     s.hdr = reinterpret_cast<stream_header *>(base);
-    s.readers = reinterpret_cast<reader_entry *>(base + h.readers);
-    s.slots = base + h.slots;
+    s.readers = reinterpret_cast<reader_entry *>(base + shape.readers);
+    s.slots = base + shape.slots;
     s.capacity = h.capacity;
     s.slot_size = h.slot_size;
     s.item_offset = item_start(item.alignment);
@@ -276,10 +268,9 @@ inline status bind_stream(stream_state &s, void *segment, const stream_header &h
     s.schema_hash = h.common.schema_hash;
     s.create_id = h.common.create_id;
     s.max_readers = h.max_readers;
-    s.layout_major = h.common.kind_major;
-    s.layout_minor = h.common.kind_minor < stream_layout_minor ? h.common.kind_minor : stream_layout_minor;
-    s.waiters.slots =
-        reinterpret_cast<waiter_slot *>(base + h.readers + std::uint64_t{h.max_readers} * sizeof(reader_entry));
+    s.layout_major = h.common.layout_major;
+    s.layout_minor = h.common.layout_minor < layout_minor ? h.common.layout_minor : layout_minor;
+    s.waiters.slots = reinterpret_cast<waiter_slot *>(base + shape.waiters);
     s.waiters.claimed = &s.hdr->waiters;
     s.waiters.base = base;
     s.waiters.sleeper_counts = {offsetof(stream_header, data_waiting), offsetof(stream_header, space_waiting)};
@@ -463,8 +454,7 @@ public:
     std::uint64_t item_size() const noexcept { return s_ == nullptr ? 0 : s_->item_size; }
     // Copies item, item_size() bytes, into the next slot and publishes it; returns its position. Waits up
     // to timeout while a lossless reader is a full ring behind: status::timeout, at once for 0. Under
-    // on_full::release, a timeout instead releases the marked lossless readers that hold the send back and
-    // sends; it still gives status::timeout, releasing nobody, while an unmarked reader holds it back.
+    // on_full::release, a timeout instead releases the lossless readers that hold the send back and sends.
     [[nodiscard]] result<std::uint64_t> send(std::span<const std::byte> item, seconds timeout,
                                              on_full policy = on_full::wait);
     // As send, with fill writing the item_size() bytes of the item into the slot. fill must not fail and
@@ -629,7 +619,7 @@ public:
     std::uint64_t create_id() const noexcept { return s_->create_id; }
     std::uint64_t capacity() const noexcept { return s_->capacity; }
     std::uint32_t max_readers() const noexcept { return s_->max_readers; }
-    // The segment's major version, which is 1: open refuses any other.
+    // The segment's major version, which is 2: open refuses any other.
     std::uint16_t major_version() const noexcept { return s_->layout_major; }
     // The segment's minor version, or this header's if that is lower.
     std::uint16_t minor_version() const noexcept { return s_->layout_minor; }
@@ -715,10 +705,8 @@ inline result<stream> stream::create(std::string_view name, std::span<const std:
         return unexpected(map.error());
     auto *base = static_cast<std::byte *>(map->base());
     stream_header &h = *reinterpret_cast<stream_header *>(base);
-    h.common.core_major = core_major;
-    h.common.core_minor = core_minor;
-    h.common.kind_major = stream_layout_major;
-    h.common.kind_minor = stream_layout_minor;
+    h.common.layout_major = layout_major;
+    h.common.layout_minor = layout_minor;
     h.common.schema_hash = schema_hash;
     h.common.create_id = *id;
     h.common.creator_start = detail::current_start();
@@ -728,9 +716,6 @@ inline result<stream> stream::create(std::string_view name, std::span<const std:
     h.common.size = size;
     h.capacity = capacity;
     h.slot_size = slot_size;
-    h.readers = shape.readers;
-    h.slots = shape.slots;
-    h.types = shape.types;
     h.types_size = types_size;
     h.item_entry = item_entry;
     h.max_readers = max_readers;
@@ -927,9 +912,6 @@ inline result<stream_reader> stream::reader(read_mode mode, start_at start) {
             continue;
         detail::atomic(e.owner_pidns).store(detail::current_pidns(), std::memory_order_relaxed);
         detail::atomic(e.owner_start).store(detail::current_start(), std::memory_order_release);
-        // Before the mode: the sender counts an entry as marked only from the mode on.
-        detail::atomic(e.release_mark).store(detail::current_start(), std::memory_order_release);
-        detail::atomic(e.release_pid).store(pid, std::memory_order_release);
         const std::uint64_t w = detail::atomic(h.write_pos).load(std::memory_order_acquire);
         std::uint64_t r = start == start_at::newest ? (w == 0 ? 0 : w - 1) : (w > s.capacity ? w - s.capacity : 0);
         // A reader below the floor would be released at its first receive.
@@ -1026,8 +1008,8 @@ inline result<std::uint64_t> stream_reader::metadata_version_at(std::uint64_t po
                                        position);
 }
 
-// The smallest position a lossless reader still has to read, leaving out marked readers below floor; p
-// when there is none.
+// The smallest position a lossless reader still has to read, leaving out readers below floor; p when
+// there is none.
 inline std::uint64_t stream_sender::lossless_min(std::uint64_t p, std::uint64_t floor) const noexcept {
     std::uint64_t least = p;
     for (std::uint32_t i = 0; i < s_->max_readers; ++i) {
@@ -1036,11 +1018,7 @@ inline std::uint64_t stream_sender::lossless_min(std::uint64_t p, std::uint64_t 
             static_cast<std::uint32_t>(read_mode::lossless))
             continue;
         const std::uint64_t position = detail::atomic(e.position).load(std::memory_order_seq_cst);
-        if (position < floor &&
-            detail::atomic(e.release_mark).load(std::memory_order_acquire) ==
-                detail::atomic(e.owner_start).load(std::memory_order_acquire) &&
-            detail::atomic(e.release_pid).load(std::memory_order_acquire) ==
-                detail::atomic(e.owner_pid).load(std::memory_order_acquire))
+        if (position < floor)
             continue;
         least = (std::min)(least, position);
     }
@@ -1050,7 +1028,7 @@ inline std::uint64_t stream_sender::lossless_min(std::uint64_t p, std::uint64_t 
 // Returns once the slot of position p holds nothing a lossless reader still needs. The table is read
 // only when a lossless reader is open, and rescanned only when the cached minimum would stop p or a
 // reader joined or left. Under on_full::release a wait that times out raises the floor to release the
-// readers a full ring behind p, unless an unmarked reader still holds p back.
+// readers a full ring behind p.
 inline result<void> stream_sender::gate(std::uint64_t p, seconds timeout, on_full policy) {
     detail::stream_state &s = *s_;
     stream_header &h = *s.hdr;
@@ -1065,8 +1043,6 @@ inline result<void> stream_sender::gate(std::uint64_t p, seconds timeout, on_ful
         const std::uint64_t raised = p - s.capacity + 1;
         epoch_ = detail::atomic(h.readers_epoch).load(std::memory_order_seq_cst);
         const std::uint64_t m = lossless_min(p, raised);
-        if (p >= m + s.capacity)
-            return unexpected(status::timeout);
         // A floor left above raised stays, so the floor only grows.
         detail::atomic(h.release_floor).store((std::max)(raised, floor), std::memory_order_relaxed);
         // Orders the floor before the odd seq begin stores next, so a reader whose copy fails on that seq
@@ -1428,7 +1404,7 @@ inline void stream_reader::close() noexcept {
     s_ = nullptr;
 }
 
-} // namespace v3
+} // namespace v4
 } // namespace sharedbox
 
 #endif

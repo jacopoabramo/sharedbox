@@ -148,14 +148,6 @@ std::string exists_message(const std::string &name, const std::vector<std::strin
 #endif
 }
 
-// found is the version error::found gives for status::layout.
-std::string layout_message(const std::string &name, std::uint64_t found) {
-    return "segment '" + name + "' uses core version " + std::to_string(found >> 48) + "." +
-           std::to_string(found >> 32 & 0xFFFF) + " and box layout " + std::to_string(found >> 16 & 0xFFFF) + "." +
-           std::to_string(found & 0xFFFF) + "; this sharedbox reads core version " + std::to_string(core_major) +
-           " and box layout " + std::to_string(layout_major);
-}
-
 // kind names what the caller opened: "box", or "segment" where it may be either kind.
 [[noreturn]] void throw_status(const error &e, const std::string &name, const std::string &kind = "box") {
 #ifdef _WIN32
@@ -187,13 +179,18 @@ std::string layout_message(const std::string &name, std::uint64_t found) {
 
 } // namespace
 
+std::string layout_message(const std::string &what, std::uint64_t found) {
+    if (found >> 16 == 1)
+        return what + " was created by sharedbox 0.12 or earlier, which this release cannot open";
+    return what + " has format " + std::to_string(found >> 16) + "." + std::to_string(found & 0xFFFF) +
+           "; this sharedbox reads format " + std::to_string(layout_major);
+}
+
 std::string segment_status_of(const std::string &name) {
     const result<segment_state> state = segment_status(name);
     if (!state) {
-        if (const std::uint64_t found = state.error().found; state.error().code == status::layout)
-            throw SchemaMismatch("segment '" + name + "' uses core version " + std::to_string(found >> 48) + "." +
-                                 std::to_string(found >> 32 & 0xFFFF) + "; this sharedbox reads core version " +
-                                 std::to_string(core_major));
+        if (state.error().code == status::layout)
+            throw SchemaMismatch(layout_message("segment '" + name + "'", state.error().found));
         throw_status(state.error(), name, "segment");
     }
     switch (*state) {
@@ -500,7 +497,7 @@ std::unique_ptr<Segment> Segment::attach(const std::string &name, const std::vec
         throw SchemaMismatch("segment '" + name +
                              "' was made by another version of sharedbox or is not a sharedbox segment");
     if (!opened && opened.error().code == status::layout)
-        throw SchemaMismatch(layout_message(name, opened.error().found));
+        throw SchemaMismatch(layout_message("segment '" + name + "'", opened.error().found));
     impl->box = impl->check(std::move(opened));
     if (impl->box.schema_hash() != schema_hash)
         throw SchemaMismatch("segment '" + name + "' was created by a different class");

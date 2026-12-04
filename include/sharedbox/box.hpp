@@ -1,14 +1,12 @@
-// box.hpp: layout 3.3 of a box segment and the protocols that use it.
+// box.hpp: the box segment and the protocols that use it.
 #ifndef SHAREDBOX_BOX_HPP
 #define SHAREDBOX_BOX_HPP
 
 #include <sharedbox/core.hpp>
 
 namespace sharedbox {
-inline namespace v3 {
+inline namespace v4 {
 
-inline constexpr std::uint16_t layout_major = 3;
-inline constexpr std::uint16_t layout_minor = 3;
 inline constexpr std::uint32_t header_size = 128;
 inline constexpr std::uint32_t record_alignment = 64;
 inline constexpr double default_lock_timeout = 5.0;
@@ -61,7 +59,7 @@ struct header {
     std::uint16_t reserved1;
     std::uint32_t record_size;
     std::uint32_t record;
-    std::uint32_t tail;
+    std::uint32_t reserved2;
     // Bytes of the description table after the waiter slots.
     std::uint32_t types_size;
     // Bytes of the metadata area, 0 for none.
@@ -87,7 +85,7 @@ static_assert(offsetof(header, seq) == 64 && offsetof(header, writer_pid) == 72 
               offsetof(header, sleepers) == 84);
 static_assert(offsetof(header, field_count) == 88 && offsetof(header, reserved1) == 90 &&
               offsetof(header, record_size) == 92 && offsetof(header, record) == 96 &&
-              offsetof(header, tail) == 100 && offsetof(header, types_size) == 104 &&
+              offsetof(header, reserved2) == 100 && offsetof(header, types_size) == 104 &&
               offsetof(header, metadata_size) == 108 && offsetof(header, metadata) == 112 &&
               offsetof(header, metadata_head) == 120);
 static_assert(sizeof(stored_field) == 8 && alignof(stored_field) == 4);
@@ -151,8 +149,6 @@ inline status place_fields(field_spec *fields, std::uint16_t count, const type_t
 }
 struct box_layout {
     static constexpr std::uint64_t magic = box_magic;
-    static constexpr std::uint16_t oldest_major = layout_major;
-    static constexpr std::uint16_t newest_major = layout_major;
     using header_type = header;
     // The header at base without seq, writer_pid, wake_word, waiters, sleepers and metadata_head, which
     // other processes change while they are open: line 0 and the bytes of line 1 written once. Only the
@@ -171,7 +167,7 @@ struct box_layout {
             return status::corrupt;
         if (h.field_count == 0 || h.field_count > max_fields)
             return status::corrupt;
-        if (h.tail != header_size || h.record % record_alignment != 0)
+        if (h.record % record_alignment != 0)
             return status::corrupt;
         const std::uint64_t slots_end = tail_end(h.field_count, h.common.waiter_slots);
         const std::uint64_t record_end = std::uint64_t{h.record} + h.record_size;
@@ -261,7 +257,7 @@ public:
     std::uint16_t waiter_slots() const noexcept;
     // The segment's minor version, or this header's if that is lower.
     std::uint16_t minor_version() const noexcept;
-    // The segment's major version, which is 3: open refuses any other.
+    // The segment's major version, which is 2: open refuses any other.
     std::uint16_t major_version() const noexcept;
     void *base() const noexcept;
     std::uint64_t size() const noexcept;
@@ -423,7 +419,7 @@ public:
     // publish_timestamp and publish_setpoint each) under the write lock, adds one to its published count,
     // counts one write of the field and wakes waiters. bytes holds the whole value part, [value_at, size) of
     // the field, with each part at its own offset; the parts it does not name, and the published count in it,
-    // are ignored. A value named without a timestamp on a timed attr, or with the timestamp timed_mark, is
+    // are ignored. A value named without a timestamp, or with the timestamp timed_mark, is
     // stamped with the time after the lock is taken. status::range, writing nothing, for a field that is not an
     // attr, a part the attr lacks, a timestamp named without the value, no part at all or a span of the wrong
     // size.
@@ -730,10 +726,8 @@ inline result<handle> create_impl(std::string_view name, std::span<const field_s
     s->map = std::move(*map);
     auto *base = s->map.base();
     header &h = *static_cast<header *>(base);
-    h.common.core_major = core_major;
-    h.common.core_minor = core_minor;
-    h.common.kind_major = layout_major;
-    h.common.kind_minor = layout_minor;
+    h.common.layout_major = layout_major;
+    h.common.layout_minor = layout_minor;
     h.common.waiter_slots = waiter_slots;
     h.common.schema_hash = schema_hash;
     h.common.size = size;
@@ -744,7 +738,6 @@ inline result<handle> create_impl(std::string_view name, std::span<const field_s
     h.field_count = count;
     h.record_size = record_size;
     h.record = record;
-    h.tail = header_size;
     h.types_size = static_cast<std::uint32_t>(types.size());
     h.metadata_size = static_cast<std::uint32_t>(area_size);
     h.metadata = area_at;
@@ -842,7 +835,7 @@ inline result<handle> handle::open(std::string_view name, seconds timeout) {
     s->schema_hash = h.common.schema_hash;
     s->create_id = h.common.create_id;
     s->map = std::move(*map);
-    detail::bind(*s, s->map.base(), s->map.size(), h.common.kind_major, h.common.kind_minor);
+    detail::bind(*s, s->map.base(), s->map.size(), h.common.layout_major, h.common.layout_minor);
     detail::free_dead_waiters(s->waiters);
     return handle(s.release());
 }
@@ -1717,12 +1710,11 @@ inline result<void> handle::attr_publish(std::uint16_t field, std::uint8_t parts
     if (field >= s.field_count || s.fields[field].kind != kind_attr)
         return unexpected(status::range);
     const detail::type_node &node = s.types.node(s.types.field(field).node);
-    const bool timed = (node.flags & attr_timed) != 0;
     const bool names_value = (parts & publish_value) != 0;
     const bool names_timestamp = (parts & publish_timestamp) != 0;
     const bool names_setpoint = (parts & publish_setpoint) != 0;
     if (parts == 0 || (parts & ~(publish_value | publish_timestamp | publish_setpoint)) != 0 ||
-        node.value_at == detail::attr_absent || (names_timestamp && (!timed || !names_value)) ||
+        node.value_at == detail::attr_absent || (names_timestamp && !names_value) ||
         (names_setpoint && node.setpoint_at == detail::attr_absent) ||
         bytes.size() != s.fields[field].capacity - node.value_at)
         return unexpected(status::range);
@@ -1744,7 +1736,7 @@ inline result<void> handle::attr_publish(std::uint16_t field, std::uint8_t parts
             copy(value.offset, value.type.size);
         if (names_timestamp)
             copy(timestamp_at, sizeof(std::int64_t));
-        if (names_value && timed) {
+        if (names_value) {
             std::int64_t stamp = 0;
             std::memcpy(&stamp, room + timestamp_at, sizeof stamp);
             if (!names_timestamp || stamp == timed_mark) {
@@ -1924,7 +1916,7 @@ inline result<handle> handle::from_capsule(sbx_handle *capsule) {
     s->create_id = h.common.create_id;
     s->foreign = *capsule;
     capsule->release = nullptr;
-    detail::bind(*s, s->foreign.base, s->foreign.size, h.common.kind_major, h.common.kind_minor);
+    detail::bind(*s, s->foreign.base, s->foreign.size, h.common.layout_major, h.common.layout_minor);
     return handle(s.release());
 }
 
@@ -1965,7 +1957,7 @@ inline sbx_handle *handle::to_capsule() && {
     return out.release();
 }
 
-} // namespace v3
+} // namespace v4
 } // namespace sharedbox
 
 #endif

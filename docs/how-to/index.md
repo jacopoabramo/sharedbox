@@ -16,6 +16,8 @@ you're trying to do; if `sharedbox` is new to you, the
   for 0.7 needs
 - [How to migrate from 0.9](migrate-from-0.9.md): the changes code written
   for 0.9 needs
+- [How to migrate from 0.12](migrate-from-0.12.md): why 0.12 and the next
+  release cannot share boxes, and the C++ names that change
 
 ### Use a box or a stream
 

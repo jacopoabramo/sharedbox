@@ -27,6 +27,8 @@ void check_metadata_spec(const std::string &what, const metadata_spec &spec);
 inline constexpr std::size_t small_record = 4096;
 /// The stored bytes of field inside a copy of the record made by Segment::read_record.
 std::string_view payload_view(const field_spec &field, const std::byte *record);
+/// The message for status::layout, starting with what (such as "box 'name'"); found is error::found.
+std::string layout_message(const std::string &what, std::uint64_t found);
 /// "missing", "running" or "creator_exited": whether a segment is called name and its creator still runs.
 std::string segment_status_of(const std::string &name);
 

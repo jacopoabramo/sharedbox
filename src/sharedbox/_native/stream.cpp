@@ -102,11 +102,7 @@ void release_stream_capsule(PyObject *capsule) {
         throw SchemaMismatch("segment '" + name +
                              "' was made by another version of sharedbox or is not a sharedbox segment");
     case status::layout:
-        throw SchemaMismatch("stream '" + name + "' uses core version " + std::to_string(e.found >> 48) + "." +
-                             std::to_string(e.found >> 32 & 0xFFFF) + " and stream layout " +
-                             std::to_string(e.found >> 16 & 0xFFFF) + "." + std::to_string(e.found & 0xFFFF) +
-                             "; this sharedbox reads core version " + std::to_string(core_major) +
-                             " and stream layout " + std::to_string(stream_layout_major));
+        throw SchemaMismatch(layout_message("stream '" + name + "'", e.found));
     case status::corrupt:
         throw SchemaMismatch("stream '" + name + "' has a corrupt header");
     case status::unsupported:

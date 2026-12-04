@@ -34,44 +34,37 @@ status open_status(const std::string &name) {
 
 } // namespace
 
-TEST_CASE("a new box is core 1.0, box layout 3.3") {
+TEST_CASE("a new box is format 2.0") {
     const std::string name = unique("layout3");
     auto owner = handle::create(name, fields, 32, 0x5EED, 4, {});
     REQUIRE(owner);
     const header &h = header_of(*owner);
     CHECK(h.common.magic == box_magic);
-    CHECK(h.common.core_major == core_major);
-    CHECK(h.common.kind_major == 3);
-    CHECK(h.common.kind_minor == 3);
-    CHECK(h.tail == header_size);
-    CHECK(owner->major_version() == 3);
+    CHECK(h.common.layout_major == 2);
+    CHECK(h.common.layout_minor == 0);
+    CHECK(h.common.reserved0 == 0);
+    CHECK(h.reserved2 == 0);
+    CHECK(owner->major_version() == 2);
     auto other = handle::open(name, seconds(1.0));
     REQUIRE(other);
     CHECK(other->create_id() == owner->create_id());
     static_cast<void>(unlink(name));
 }
 
-TEST_CASE("a core major this build does not read is refused with the version found") {
-    const std::string name = unique("core2");
+TEST_CASE("a format major this build does not read is refused with the version found") {
+    const std::string name = unique("format3");
     auto owner = handle::create(name, fields, 32, 1, 4, {});
     REQUIRE(owner);
-    header_of(*owner).common.core_major = 2;
+    header_of(*owner).common.layout_major = 3;
     auto other = handle::open(name, seconds(0.2));
     REQUIRE_FALSE(other);
     CHECK(other.error().code == status::layout);
-    CHECK(other.error().found == (std::uint64_t{2} << 48 | std::uint64_t{layout_major} << 16 | layout_minor));
-    static_cast<void>(unlink(name));
-}
-
-TEST_CASE("a box layout major this build does not read is refused with the version found") {
-    const std::string name = unique("box4");
-    auto owner = handle::create(name, fields, 32, 1, 4, {});
-    REQUIRE(owner);
-    header_of(*owner).common.kind_major = 4;
-    auto other = handle::open(name, seconds(0.2));
+    CHECK(other.error().found == (3u << 16 | layout_minor));
+    header_of(*owner).common.layout_major = 1;
+    other = handle::open(name, seconds(0.2));
     REQUIRE_FALSE(other);
     CHECK(other.error().code == status::layout);
-    CHECK(other.error().found == (std::uint64_t{core_major} << 48 | std::uint64_t{4} << 16 | layout_minor));
+    CHECK(other.error().found == (1u << 16 | 0));
     static_cast<void>(unlink(name));
 }
 
@@ -118,9 +111,9 @@ TEST_CASE("from_capsule refuses what open refuses") {
     h.common.magic = stream_magic;
     CHECK(taken_status() == status::kind_mismatch);
     h.common.magic = box_magic;
-    h.common.kind_major = 4;
+    h.common.layout_major = 3;
     CHECK(taken_status() == status::layout);
-    h.common.kind_major = 3;
+    h.common.layout_major = 2;
     CHECK(taken_status() == status::ok);
     static_cast<void>(unlink(name));
 }
@@ -146,7 +139,6 @@ TEST_CASE("the record limit") {
     header h{};
     h.common.waiter_slots = 1;
     h.field_count = 1;
-    h.tail = header_size;
     h.record = 192;
     h.record_size = static_cast<std::uint32_t>(max_mapping_size - 192);
     CHECK(detail::box_layout::check_geometry(h, max_mapping_size) == status::ok);
@@ -196,12 +188,12 @@ TEST_CASE("a mapping smaller than a page is refused before its header is read") 
     CHECK(opened.error().code == status::corrupt);
 }
 
-TEST_CASE("a box without metadata keeps the 3.1 bytes") {
+TEST_CASE("a box without metadata keeps its metadata bytes zero") {
     const std::string name = unique("l3-no-meta");
     auto owner = handle::create(name, fields, 32, 0x5EED, 4, {}, {}, metadata_spec{});
     REQUIRE(owner);
     const header &h = header_of(*owner);
-    CHECK(h.common.kind_minor == 3);
+    CHECK(h.common.layout_minor == 0);
     CHECK(h.metadata_size == 0);
     CHECK(h.metadata == 0);
     CHECK(h.metadata_head == 0);
@@ -211,10 +203,9 @@ TEST_CASE("a box without metadata keeps the 3.1 bytes") {
     CHECK(owner->size() == detail::round_up(std::uint64_t{h.record} + h.record_size, page_size));
     header reference{};
     reference.common = {box_magic,
-                        core_major,
-                        core_minor,
                         layout_major,
-                        h.common.kind_minor,
+                        layout_minor,
+                        0,
                         0x5EED,
                         h.common.create_id,
                         h.common.creator_start,
@@ -226,7 +217,6 @@ TEST_CASE("a box without metadata keeps the 3.1 bytes") {
     reference.field_count = 2;
     reference.record_size = 32;
     reference.record = 320;
-    reference.tail = header_size;
     CHECK(std::memcmp(&reference, owner->base(), sizeof reference) == 0);
     std::vector<std::byte> tail(reference.record - header_size);
     const stored_field table[2] = {{0, 8u | std::uint32_t{kind_int} << 24},
@@ -244,18 +234,6 @@ TEST_CASE("a box without metadata keeps the 3.1 bytes") {
     CHECK(owner->metadata_length(1).error().code == status::not_found);
     auto other = handle::open(name, seconds(1.0));
     REQUIRE(other);
-    CHECK(other->metadata_head() == 0);
-    static_cast<void>(unlink(name));
-}
-
-TEST_CASE("a 3.1 box, whose last 20 header bytes are zero, opens with no metadata") {
-    const std::string name = unique("l3-old");
-    auto owner = handle::create(name, fields, 32, 0x5EED, 4, {});
-    REQUIRE(owner);
-    header_of(*owner).common.kind_minor = 1;
-    auto other = handle::open(name, seconds(1.0));
-    REQUIRE(other);
-    CHECK(other->minor_version() == 1);
     CHECK(other->metadata_head() == 0);
     static_cast<void>(unlink(name));
 }
@@ -282,17 +260,17 @@ TEST_CASE("segment_status counts an unpublished segment as missing once the wait
     static_cast<void>(unlink(name));
 }
 
-TEST_CASE("segment_status judges an unknown magic by its creator and refuses another core major") {
-    const std::string name = unique("status-core");
+TEST_CASE("segment_status judges an unknown magic by its creator and refuses another format major") {
+    const std::string name = unique("status-format");
     auto owner = handle::create(name, fields, 32, 1, 4, {});
     REQUIRE(owner);
     header_of(*owner).common.magic = 0x3158424445524853;
     CHECK(segment_status(name).value() == segment_state::running);
-    header_of(*owner).common.core_major = 2;
+    header_of(*owner).common.layout_major = 3;
     const auto refused = segment_status(name);
     REQUIRE_FALSE(refused);
     CHECK(refused.error().code == status::layout);
-    CHECK((refused.error().found >> 48) == 2);
+    CHECK((refused.error().found >> 16) == 3);
     static_cast<void>(unlink(name));
 }
 

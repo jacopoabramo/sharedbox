@@ -131,7 +131,7 @@ configure stops with a message saying so. On Linux both targets link `rt` and
     `windows.h` before `sharedbox.hpp`.
 
 You write `sharedbox::handle`, but the header actually declares its C++
-names in an inline namespace, `sharedbox::v3`. That namespace changes
+names in an inline namespace, `sharedbox::v4`. That namespace changes
 whenever the C++ interface changes incompatibly, so libraries built against
 different versions of the header can still be linked into one program. The
 C functions `sbx_*` keep their names across versions. Names in
