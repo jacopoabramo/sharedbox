@@ -2479,10 +2479,6 @@ inline std::uint32_t claimed_slots(const waiter_table &t) noexcept {
     return n;
 }
 
-// The start stamp of a stream's reader entry or sender while another process frees it; no real start time
-// has this value.
-inline constexpr std::uint64_t start_freeing = UINT64_MAX - 1;
-
 // Wakes every process waiting on word. The caller changes word first and decides whether anyone waits.
 SHAREDBOX_HOT void wake_all(const waiter_table &t, std::uint32_t &word) noexcept {
 #ifdef _WIN32
