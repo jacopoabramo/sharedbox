@@ -61,6 +61,8 @@ TEST_CASE("a new stream is format 2.0, and opens with the same shape") {
     CHECK(h.common.layout_minor == 0);
     CHECK(h.common.waiter_slots == 3);
     CHECK(h.slot_size == 64);
+    CHECK((h.item.offset == 0 && h.item.size == 8 && h.item.kind == kind_int && h.item.align_log2 == 3));
+    CHECK((h.item.reserved == 0 && h.item.extra == 0));
     auto opened = stream::open(name, seconds(1.0));
     REQUIRE(opened);
     CHECK(opened->create_id() == made->create_id());
@@ -85,7 +87,9 @@ TEST_CASE("open computes the reader table, slots and types offsets") {
     REQUIRE(reader->receive(std::as_writable_bytes(std::span{&got, 1}), seconds(1.0)));
     CHECK(got == value);
     const auto *bytes = static_cast<const std::byte *>(made->base());
-    for (std::size_t i = 80; i < 104; ++i)
+    for (std::size_t i = 96; i < 104; ++i)
+        CHECK(bytes[i] == std::byte{0});
+    for (std::size_t i = 108; i < 112; ++i)
         CHECK(bytes[i] == std::byte{0});
     std::uint64_t first_seq = 0;
     std::memcpy(&first_seq, bytes + 576, sizeof first_seq);
@@ -171,7 +175,8 @@ TEST_CASE("a stream header that does not match its mapping is refused") {
     CHECK(with(h.max_readers, std::uint32_t{0}) == status::corrupt);
     CHECK(with(h.common.waiter_slots, std::uint16_t{2}) == status::corrupt);
     CHECK(with(h.types_size, std::uint32_t{4}) == status::corrupt);
-    CHECK(with(h.item_entry, entry_of(13, 8)) == status::corrupt);
+    CHECK(with(h.item, entry_of(13, 8)) == status::corrupt);
+    CHECK(with(h.item.offset, 8u) == status::corrupt);
     CHECK(with(h.common.layout_major, std::uint16_t{3}) == status::layout);
     static_cast<void>(unlink(name));
 }
@@ -180,7 +185,7 @@ TEST_CASE("a stream item of a kind this header does not know is refused with tha
     const std::string name = unique("stream-unsupported");
     auto made = stream::create(name, {}, entry_of(kind_int, 8), 4, 2, 1);
     REQUIRE(made);
-    header_of(*made).item_entry = entry_of(30, 8);
+    header_of(*made).item = entry_of(30, 8);
     const auto opened = stream::open(name, seconds(0.2));
     REQUIRE_FALSE(opened);
     CHECK(opened.error().code == status::unsupported);
@@ -190,7 +195,7 @@ TEST_CASE("a stream item of a kind this header does not know is refused with tha
 
 TEST_CASE("create refuses a stream it cannot lay out") {
     const std::string name = unique("stream-refused");
-    const auto refused = [&](std::uint32_t entry, std::uint64_t capacity, std::uint32_t readers,
+    const auto refused = [&](const stored_field &entry, std::uint64_t capacity, std::uint32_t readers,
                              std::span<const std::byte> types = {}) {
         const auto made = stream::create(name, types, entry, capacity, readers, 1);
         return made ? status::ok : made.error().code;
@@ -199,6 +204,7 @@ TEST_CASE("create refuses a stream it cannot lay out") {
     CHECK(refused(entry_of(kind_int, 8), 4, 0) == status::range);
     CHECK(refused(entry_of(kind_int, 8), 4, max_stream_readers + 1) == status::range);
     CHECK(refused(entry_of(13, 8), 4, 2) == status::range);
+    CHECK(refused(entry_of(kind_int, 8, 8), 4, 2) == status::range);
     const table_builder big = bytes_array(std::uint64_t{1} << 20);
     CHECK(refused(entry_of(kind_array, 0), std::uint64_t{1} << 30, 2, big.span()) == status::range);
     const auto bad_name = stream::create("bad.name", {}, entry_of(kind_int, 8), 4, 2, 1);
@@ -232,6 +238,7 @@ TEST_CASE("a stream of a max_array item is created at the current layout and ope
     const stream_header &h = header_of(*made);
     CHECK(h.common.layout_minor == layout_minor);
     CHECK(h.slot_size == detail::round_up(detail::item_start(64) + 64 + 24, 64));
+    CHECK((h.item.size == 64 + 24 && h.item.align_log2 == 6 && h.item.extra == 0));
     auto opened = stream::open(name, seconds(1.0));
     REQUIRE(opened);
     CHECK(opened->item_type().kind() == kind_max_array);

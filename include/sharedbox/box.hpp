@@ -70,13 +70,7 @@ struct header {
     std::uint64_t metadata_head;
 };
 
-struct stored_field {
-    std::uint32_t offset;
-    std::uint32_t capacity_and_kind;
-};
-
 static_assert(std::is_standard_layout_v<header> && std::is_trivially_copyable_v<header>);
-static_assert(std::is_standard_layout_v<stored_field> && std::is_trivially_copyable_v<stored_field>);
 static_assert(std::is_standard_layout_v<sbx_handle> && std::is_trivially_copyable_v<sbx_handle>);
 static_assert(sizeof(header) == 128 && alignof(header) == 8);
 static_assert(offsetof(header, common) == 0);
@@ -88,9 +82,6 @@ static_assert(offsetof(header, field_count) == 88 && offsetof(header, reserved1)
               offsetof(header, reserved2) == 100 && offsetof(header, types_size) == 104 &&
               offsetof(header, metadata_size) == 108 && offsetof(header, metadata) == 112 &&
               offsetof(header, metadata_head) == 120);
-static_assert(sizeof(stored_field) == 8 && alignof(stored_field) == 4);
-static_assert(offsetof(stored_field, offset) == 0);
-static_assert(offsetof(stored_field, capacity_and_kind) == 4);
 static_assert(sizeof(sbx_handle) == 48 && alignof(sbx_handle) == 8);
 static_assert(offsetof(sbx_handle, layout_major) == 0);
 static_assert(offsetof(sbx_handle, layout_minor) == 2);
@@ -114,6 +105,14 @@ namespace detail {
 // Bytes the field occupies in the record, the length prefix of str, bytes and decimal included.
 inline std::uint64_t field_span(const field_spec &f) noexcept {
     return (prefixed(f.kind) ? 4u : 0u) + std::uint64_t{f.capacity};
+}
+
+// The field table entry of f before parse_filling sets its span: extra is the capacity of a str, bytes or
+// decimal and the description's offset of a described kind; a fixed kind's capacity is its size, which the
+// parse checks.
+inline stored_field stored_entry(const field_spec &f) noexcept {
+    const bool extra = prefixed(f.kind) || described(f.kind);
+    return {f.offset, extra ? 0u : f.capacity, f.kind, 0, 0, extra ? f.capacity : 0u};
 }
 
 // Whether any two fields share a byte of the record; at most max_fields, so pairs are compared.
@@ -305,9 +304,9 @@ public:
     // The stored bytes of field inside a copy made by read_record.
     std::span<const std::byte> payload(std::uint16_t field, std::span<const std::byte> record) const noexcept;
     // Writes every value under one lock, so readers see all of them or none, then wakes waiters.
-    // status::range for a field of a kind this header does not know. A max_array value is its 64-byte shape
-    // line and the elements that shape holds, no more. A timestamp equal to timed_mark in a value is stored as
-    // the time of the write, taken once after the lock.
+    // status::range for a field of a kind this header does not know, or holding one. A max_array value is its
+    // 64-byte shape line and the elements that shape holds, no more. A timestamp equal to timed_mark in a value is
+    // stored as the time of the write, taken once after the lock.
     [[nodiscard]] result<void> write(std::span<const value> values, seconds lock_timeout);
     // As write, and add doc as the next metadata version in the same write, as add_metadata does: one
     // generation, readers seeing the values and the version together. Returns the version.
@@ -584,17 +583,14 @@ inline status find_stamps(state &s) noexcept {
 // header, which passed open_check.
 inline status copy_fields(state &s, const void *base, const header &h) noexcept {
     const auto *bytes = static_cast<const std::byte *>(base);
-    std::unique_ptr<std::uint32_t[]> entries(new (std::nothrow) std::uint32_t[s.field_count]);
+    std::unique_ptr<stored_field[]> entries(new (std::nothrow) stored_field[s.field_count]);
     if (entries == nullptr)
         return status::os;
-    for (std::uint16_t i = 0; i < s.field_count; ++i) {
-        stored_field stored;
-        std::memcpy(&stored, bytes + header_size + std::size_t{i} * sizeof stored, sizeof stored);
-        s.fields[i].offset = stored.offset;
-        entries[i] = stored.capacity_and_kind;
-    }
+    std::memcpy(entries.get(), bytes + header_size, std::size_t{s.field_count} * sizeof(stored_field));
+    for (std::uint16_t i = 0; i < s.field_count; ++i)
+        s.fields[i].offset = entries[i].offset;
     const std::span<const std::byte> table(bytes + tail_end(s.field_count, s.waiter_slots), h.types_size);
-    if (const status rc = s.types.parse(table, {entries.get(), s.field_count}, true); rc != status::ok)
+    if (const status rc = s.types.parse(table, {entries.get(), s.field_count}); rc != status::ok)
         return rc;
     if (const status rc = place_fields(s.fields.get(), s.field_count, s.types, s.record_size, true);
         rc != status::ok)
@@ -626,7 +622,7 @@ SHAREDBOX_HOT bool values_ok(const state &s, std::span<const value> values) noex
         if (v.field >= s.field_count)
             return false;
         const field_spec &f = s.fields[v.field];
-        if (!kind_known(f.kind))
+        if (!kind_known(f.kind) || (described(f.kind) && s.types.node(s.types.field(v.field).node).holds_unknown))
             return false;
         if (prefixed(f.kind)) {
             if (v.bytes.size() > f.capacity)
@@ -681,20 +677,17 @@ inline result<handle> create_impl(std::string_view name, std::span<const field_s
     if (std::uint64_t{record_size} > max_mapping_size)
         return unexpected(status::range);
     const auto count = static_cast<std::uint16_t>(fields.size());
-    std::unique_ptr<std::uint32_t[]> entries(new (std::nothrow) std::uint32_t[fields.size()]);
+    std::unique_ptr<stored_field[]> entries(new (std::nothrow) stored_field[fields.size()]);
     if (entries == nullptr)
         return unexpected(status::os);
-    for (std::size_t i = 0; i < fields.size(); ++i) {
-        if (fields[i].capacity > capacity_mask)
-            return unexpected(status::range);
-        entries[i] = fields[i].capacity | std::uint32_t{fields[i].kind} << kind_shift;
-    }
+    for (std::size_t i = 0; i < fields.size(); ++i)
+        entries[i] = stored_entry(fields[i]);
     std::unique_ptr<state> s = make_state(name, count, waiter_slots);
     if (s == nullptr)
         return unexpected(status::os);
     std::copy(fields.begin(), fields.end(), s->fields.get());
     // A table the caller built wrong is its mistake, status::range; running out of memory is not.
-    if (const status rc = s->types.parse(types, {entries.get(), count}, true); rc != status::ok)
+    if (const status rc = s->types.parse_filling(types, {entries.get(), count}); rc != status::ok)
         return unexpected(rc == status::os ? status::os : status::range);
     if (place_fields(s->fields.get(), count, s->types, record_size, false) != status::ok ||
         !values_ok(*s, initial))
@@ -741,11 +734,8 @@ inline result<handle> create_impl(std::string_view name, std::span<const field_s
     h.types_size = static_cast<std::uint32_t>(types.size());
     h.metadata_size = static_cast<std::uint32_t>(area_size);
     h.metadata = area_at;
-    for (std::uint16_t i = 0; i < count; ++i) {
-        const stored_field stored{fields[i].offset, entries[i]};
-        std::memcpy(static_cast<std::byte *>(base) + header_size + std::size_t{i} * sizeof stored, &stored,
-                    sizeof stored);
-    }
+    std::memcpy(static_cast<std::byte *>(base) + header_size, entries.get(),
+                std::size_t{count} * sizeof(stored_field));
     if (!types.empty())
         std::memcpy(static_cast<std::byte *>(base) + tail_end(count, waiter_slots), types.data(), types.size());
     s->record_size = record_size;
@@ -1495,7 +1485,7 @@ inline bool request_field_of(const state &s, std::uint16_t field, request_field 
     if (field >= s.field_count || s.fields[field].kind != kind_attr)
         return false;
     const type_node &node = s.types.node(s.types.field(field).node);
-    if ((node.flags & attr_request) == 0)
+    if ((node.flags & attr_request) == 0 || node.holds_unknown)
         return false;
     const type_ref *result = node.count > node.capacity ? &s.types.member(node.members).type : nullptr;
     out = {s.record + s.fields[field].offset, node.slots, node.stride,
@@ -1710,6 +1700,8 @@ inline result<void> handle::attr_publish(std::uint16_t field, std::uint8_t parts
     if (field >= s.field_count || s.fields[field].kind != kind_attr)
         return unexpected(status::range);
     const detail::type_node &node = s.types.node(s.types.field(field).node);
+    if (node.holds_unknown)
+        return unexpected(status::range);
     const bool names_value = (parts & publish_value) != 0;
     const bool names_timestamp = (parts & publish_timestamp) != 0;
     const bool names_setpoint = (parts & publish_setpoint) != 0;

@@ -198,9 +198,9 @@ class TypeSpec:
         return self.code >= FIRST_DESCRIBED
 
     @property
-    def entry_low(self) -> int:
-        """The low 24 bits of a fixed kind's entry: its capacity if prefixed, else its size."""
-        return self.capacity if self.kind in PREFIXED else self.size
+    def entry_extra(self) -> int:
+        """The `extra` of a fixed kind's entry: its capacity if prefixed, else 0."""
+        return self.capacity if self.kind in PREFIXED else 0
 
 
 @dataclass(frozen=True)
@@ -1604,7 +1604,7 @@ def collection_spec(
         capacity=capacity,
         members=members,
         count=len(members),
-        before=struct.pack("<I", capacity),
+        before=struct.pack("<I4x", capacity),
         info=(read, element_text, annotation),
         match=(
             (abc.Mapping,)
@@ -1631,14 +1631,22 @@ class Table:
         ] = []
 
     def entry(self, spec: TypeSpec, offset: int) -> bytes:
-        """Return the 8-byte entry of a member at `offset`, writing its description first if it has one."""
-        low = self.describe(spec) if spec.described else spec.entry_low
-        return struct.pack("<II", offset, low | spec.code << 24)
+        """Return the 16-byte entry of a member at `offset`, writing its description first if it has one."""
+        extra = self.describe(spec) if spec.described else spec.entry_extra
+        return struct.pack(
+            "<IIBBHI",
+            offset,
+            spec.size,
+            spec.code,
+            spec.alignment.bit_length() - 1,
+            0,
+            extra,
+        )
 
     def describe(self, spec: TypeSpec) -> int:
         """Write the description of `spec`, then those of its members after it, and return its offset."""
         at = len(self.data)
-        length = 8 + len(spec.before) + 8 * len(spec.members) + len(spec.after)
+        length = 8 + len(spec.before) + 16 * len(spec.members) + len(spec.after)
         self.data += bytes(round_up(length, 8))
         entries = b"".join(self.entry(m.type, m.offset) for m in spec.members)
         body = b"".join(
