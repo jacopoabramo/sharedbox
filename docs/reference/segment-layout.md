@@ -15,11 +15,10 @@ to understand the ideas first, read
 `include/sharedbox/stream.hpp` implement this contract, and the Python
 extension runs on the first two.
 
-It describes core version 1.0, box layout 3.3 and stream layout 1.5. It
-also opens box layout 3.0 and stream layout 1.0, which `sharedbox` 0.6.0
-writes, box layout 3.1 and stream layout 1.1, which 0.7.0 writes, box
-layout 3.2 and stream layout 1.4, which 0.8.0 writes, and nothing older:
-box layouts 1.0 and 2.0, which 0.5 and earlier wrote, are refused.
+It describes format 2.0, the one version every kind of segment carries. It
+opens no segment that `sharedbox` 0.12 or earlier wrote, which carried a
+core version and a layout version for its kind; see
+[Versioning rules](#versioning-rules).
 
 ## Goal
 
@@ -42,7 +41,7 @@ versioned, and a header-only C++20 library implements them.
 | Negotiation | DLPack's `max_version`; the consumer renames the capsule `"used_sharedbox_box"` or `"used_sharedbox_stream"`; other keywords raise `NotImplementedError`, as in Arrow | none |
 | Object names | `SBX:` + box name + suffix, for every object | the bare box name; names stored in the header |
 | Windows scope | `Local\` only | `Global\` (see Out of scope) |
-| Versioning | the core version and the box layout each have a major that refuses and a minor that opens and ignores what it does not know | exact match; flag masks |
+| Versioning | one format version for every kind, with a major that refuses and a minor that opens and ignores what it does not know | a version for each kind; exact match; flag masks |
 | Capsule lifetime | the handle maps the segment again from the box's OS handle | sharing the box's mapping and keeping the box alive |
 | Schema identity | `identity=` class keyword, default `module.qualname`; it enters the schema hash and names the box; `handle::create` is available to other languages | the Python module path written into other languages; open-only for other languages |
 | Distribution | headers in the wheel, `sharedbox.get_include()` and a CMake config | a vcpkg port or a headers-only wheel |
@@ -108,17 +107,16 @@ standard-layout and trivially copyable.
 ```cpp
 struct common_header {              // sharedbox::common_header, 64 bytes
     uint64_t magic;                 //  0  one per kind; written last, with release ordering
-    uint16_t core_major;            //  8
-    uint16_t core_minor;            // 10
-    uint16_t kind_major;            // 12  the layout version of this kind
-    uint16_t kind_minor;            // 14
+    uint16_t layout_major;          //  8  the format version, 2
+    uint16_t layout_minor;          // 10  0
+    uint32_t reserved0;             // 12  zero
     uint64_t schema_hash;           // 16
     uint64_t create_id;             // 24  random at create, never 0
     uint64_t creator_start;         // 32  creator's start time, see Liveness
     uint64_t creator_pidns;         // 40  creator's pid namespace; 0 on Windows
     uint32_t creator_pid;           // 48
     uint16_t waiter_slots;          // 52  1 to 4096
-    uint16_t reserved0;             // 54  zero
+    uint16_t reserved1;             // 54  zero
     uint64_t size;                  // 56  mapping size in bytes
 };
 
@@ -149,10 +147,10 @@ written once at creation, bytes 88 to 119, and ends with `metadata_head`,
 which each added metadata version changes. Attach copies the common line
 and bytes 88 to 119, never the changing words, and uses only the copy.
 
-Box layout 3.2 uses the last spare bytes of line 1 for the metadata fields, so
-only the two bytes of `reserved1` are left. A reader accepts a mapping larger
-than its geometry needs (see Attach), which lets a later minor version add
-after the metadata area. There is one header per box, and readers and writers
+The metadata fields use the last spare bytes of line 1, so only the two bytes
+of `reserved1` are left. A reader accepts a mapping larger than its geometry
+needs (see Attach), which lets a later minor version add after the metadata
+area. There is one header per box, and readers and writers
 touch only line 1. The waiter slots, not the header, are the large part of the
 tail, and `max_waiters` sizes them. Worked example, a box with an `int`, a
 `float` and a `bool` and the default 64 waiter slots: header 128, field table
@@ -161,10 +159,9 @@ rounds a record up to a multiple of 8): 2264 bytes used, one 4 KiB page. A box
 with three fields and 64 slots stays in one page up to about 1.8 KB of record
 (4096 - 2240 = 1856).
 
-- Versions: bytes 8 to 11 are `01 00 00 00` (core 1.0: `core_major` 1,
-  `core_minor` 0) and bytes 12 to 15 are `03 00 03 00` (box layout 3.3:
-  `kind_major` 3, `kind_minor` 3). The two versions count the segment
-  format and are not tied to the package version.
+- Version: bytes 8 to 11 are `02 00 00 00` (format 2.0: `layout_major` 2,
+  `layout_minor` 0) and bytes 12 to 15 are zero. The version counts the
+  segment format and is not tied to the package version.
 - Magic: `SBX_BOX_` for a box and `SBX_STRM` for a stream, each read as a
   little-endian `u64`. The magic names the kind, so attach checks it first.
   A box opens only a box, and a stream only a stream (see Stream layout).
@@ -620,8 +617,8 @@ attacher agree on it and on the class's meaning.
 
 A stream is a ring of `capacity` slots, at least 2, that one sender writes
 and up to `max_readers` readers (1 to 4095) copy out of. Its common line
-holds the magic `SBX_STRM` (`0x4D5254535F584253`), `kind_major` 1 and
-`kind_minor` 5 (stream layout 1.5), and a `waiter_slots` of
+holds the magic `SBX_STRM` (`0x4D5254535F584253`), `layout_major` 2 and
+`layout_minor` 0 (format 2.0), and a `waiter_slots` of
 `max_readers + 1`, one slot for each reader and one for the sender. Every
 size and offset is 64-bit, so a ring may pass 4 GiB; the slots end at or
 below 2^46 bytes. The mapping holds, from offset 0:
@@ -713,7 +710,7 @@ struct reader_entry {               // sharedbox::reader_entry, 64 bytes
   Position `p` lives in slot `p % capacity`.
 - Open copies lines 0 and 1, checks only that copy and uses it; lines 2
   and 3 change while the stream is open. It checks the common line as for
-  every kind, with `kind_major` 1. It then requires every offset to be the one the
+  every kind. It then requires every offset to be the one the
   shape gives: the reader table at 256, the waiter slots right after it, the
   slots at the next multiple of 64, and the description table right after
   the slots. Without a metadata area, `metadata` and `metadata_size` are 0
@@ -743,9 +740,8 @@ of one document each. Three header fields describe it:
 The area starts at the first multiple of 64 after the last part of the
 segment, which is the record for a box and the description table for a
 stream, and the mapping grows to cover it. A segment created without a
-metadata area has `metadata` 0, `metadata_size` 0 and `metadata_head` 0,
-so its bytes are those of box layout 3.1 or stream layout 1.3 apart from
-`kind_minor`. The area holds, from `metadata`:
+metadata area has `metadata` 0, `metadata_size` 0 and `metadata_head` 0.
+The area holds, from `metadata`:
 
 ```text
 offset 0     first line        64 bytes, written once at creation
@@ -819,17 +815,18 @@ canonically, so equal values give equal bytes, and decodes a map as a
 
 ## Versioning rules
 
-A segment carries two versions in its common line: the core version, for
-what every kind shares (the common line, the object names, liveness), and the
-layout version of its kind, for the rest. Each has a major and a minor.
+A segment carries one version in its common line, the format version,
+whatever its kind: `layout_major` at offset 8 and `layout_minor` at offset
+10. The magic still names the kind.
 
-- A reader refuses a `core_major` it does not know: this version opens core
-  major 1. It also refuses a `kind_major` its kind does not know: this
-  version opens box layout major 3 and stream layout major 1, so it does not
-  open segments written by 0.5 and earlier, whose magic it does not know.
-- A reader opens a segment whose `core_minor` or `kind_minor` is higher than
-  its own, and ignores what it does not know. A handle reports the lower of
-  the segment's box minor and its own.
+- A reader refuses a `layout_major` it does not know with `status::layout`:
+  this version opens major 2. A segment of `sharedbox` 0.12 or earlier holds
+  its core major, 1, at offset 8 and is refused the same way, and a reader
+  of 0.12 refuses a format 2 segment because it takes the 2 for a core major
+  it does not know.
+- A reader opens a segment whose `layout_minor` is higher than its own, and
+  ignores what it does not know. A handle reports the lower of the
+  segment's minor and its own.
 - A minor version may only add: fields in bytes that are reserved and zero
   in older minors, or features that stay off unless the segment says they
   are on and the reader knows them.
@@ -839,60 +836,16 @@ layout version of its kind, for the rest. Each has a major and a minor.
   another. A reader opens and reads a field of a kind it does not know; it
   never writes one, and `write` returns `status::range` for it. The Python
   extension, which converts every field, refuses such a segment with
-  `SchemaMismatchError`.
+  `SchemaMismatchError`. A segment that uses an unknown kind inside a
+  described type, or as a stream item, is refused with
+  `status::unsupported`.
 - For an unknown kind below 64, the entry's low 24 bits are the field's
   whole span in the record (1 byte to 1 MiB), so a future kind with a length
   prefix counts the prefix in it, and no alignment is asked. For an unknown
   kind from 64 on, the low 24 bits are the offset of its description, whose
   head's `size` is the span, and no alignment is asked either.
-- Box layout 3.0 has the description table and the kinds 6 to 12 and 64 to
-  74. Box layout 3.1 and stream layout 1.1 add the kinds 13 to 23. A minor
-  version may add kinds: a reader of an older minor opens a top-level box
-  field of a kind it does not know as opaque bytes, and refuses, with
-  `status::unsupported`, a segment that uses one inside a described type or
-  as a stream item. Readers from before `status::unsupported` existed
-  refuse it with `status::corrupt`. Box layout 3.1 and stream layout 1.1 also allow an array
-  as the member of an optional, which a reader of box layout 3.0 or stream
-  layout 1.0 refuses with `status::corrupt`. Stream layout 1.2 adds kind
-  75, `max_array`, which a reader of stream layout 1.1 or 1.0 refuses with
-  `status::corrupt` as a stream item or inside one. Stream layout 1.3 adds
-  `release_floor`, `release_mark` and `release_pid` from reserved bytes; a
-  stream that an older version created keeps them at 0, so none of its
-  readers is released until a sender of 1.3 raises the floor.
-- Box layout 3.2 and stream layout 1.4 add `metadata_size`, `metadata` and
-  `metadata_head` from reserved bytes, and the metadata area after the
-  record or the description table. A reader of an older minor ignores
-  them. A box reader of 3.1 or older opens a box with a metadata area,
-  since it accepts a mapping larger than its geometry needs. A stream
-  reader of 1.3 or older requires the mapping to be exactly the size the
-  stream's geometry gives, so it refuses a stream with a metadata area with
-  `status::corrupt`, and opens a stream created without one. A segment that
-  an older version created has `metadata` 0: a reader of 3.2 or 1.4 finds
-  no metadata in it, and an add gives `status::metadata_full`.
-- Box layout 3.3 allows kind 75, `max_array`, as a box field and inside
-  one. A reader of box layout 3.2 refuses a box that has such a field with
-  `status::corrupt`. A reader of 3.1 or older opens a box whose `max_array`
-  is a field, as a field of a kind it does not know, and refuses one inside
-  a record or tuple. Every older reader opens a box of 3.3 that has none.
-- Box layout 3.3 also adds kind 77, `timed`, wherever a record may go. A
-  reader of box layout 3.2 or older opens a box whose `timed` is a field, as
-  a field of a kind it does not know: its C++ `handle` reads the bytes and
-  refuses to write them with `status::range`, and its Python extension
-  refuses the box with `SchemaMismatchError`. It refuses a box with a
-  `timed` inside a described type with `status::corrupt`.
-- Box layout 3.3 also adds kind 76, `attr`, as a box field. A reader of
-  box layout 3.2 or older opens a box with an `attr` field as one with a
-  field of a kind it does not know: its C++ `handle` reads the bytes and
-  refuses to write them with `status::range`, and its Python extension
-  refuses the box with `SchemaMismatchError`.
-- Stream layout 1.5 allows kind 77 in a stream's item. A reader of stream
-  layout 1.4 or older refuses a stream whose item is or holds a `timed`
-  with `status::corrupt`, and opens one whose item holds none.
-- A change to how existing bytes are read or written raises a major: the
-  core's (the common line, the object names, liveness) raises `core_major`,
-  and a kind's own (the sequence lock, field encoding, the slot layout)
-  raises its `kind_major`.
-- The package takes a semver major step whenever a major changes; before
+- A change to how existing bytes are read or written raises the major.
+- The package takes a semver major step whenever the major changes; before
   1.0, a minor version step does.
 
 ## Protocols
@@ -909,9 +862,8 @@ Every shared word is a plain integer in the mapping, accessed through
    the file system does not support it. New pages read as zero on both
    platforms.
 2. Write the field table, the creator fields and the rest of the common
-   line except `magic`, then the box line's geometry. `core_major`,
-   `core_minor`, `kind_major` and `kind_minor` are the versions of this
-   library.
+   line except `magic`, then the box line's geometry. `layout_major` and
+   `layout_minor` are the format version of this library.
    `create_id` comes from the OS random source (`getrandom` on Linux,
    falling back to `/dev/urandom` where it is missing or refused;
    `BCryptGenRandom` on Windows) and is drawn again if 0. The creator
@@ -950,11 +902,10 @@ Every shared word is a plain integer in the mapping, accessed through
        `sharedbox` segment.
     2. The magic is the one of a box, else `status::kind_mismatch`: the
        name holds a segment of another kind.
-    3. `core_major` is 1, else `status::layout`.
-    4. `kind_major` is 3, else `status::layout`.
-    5. `size` equals the mapping size and `waiter_slots` is in 1 to 4096,
+    3. `layout_major` is 2, else `status::layout`.
+    4. `size` equals the mapping size and `waiter_slots` is in 1 to 4096,
        else `status::corrupt`.
-    6. Every geometry field against the mapping size, before reading
+    5. Every geometry field against the mapping size, before reading
        through it: the mapping is at most 2^32 - 4096 bytes, `field_count` is in range,
        `tail == 128`, the record is 64-byte aligned, after the waiter
        slots and inside the mapping, with `record + record_size` at most
@@ -969,8 +920,8 @@ Every shared word is a plain integer in the mapping, accessed through
        holding one is `status::unsupported`. Any other failed check is
        `status::corrupt`.
    For `foreign` and `kind_mismatch`, the error's `found` holds the magic
-   that was read. For `layout` it holds both versions:
-   `core_major << 48 | core_minor << 32 | kind_major << 16 | kind_minor`.
+   that was read. For `layout` it holds the version:
+   `layout_major << 16 | layout_minor`.
    For `unsupported` it holds the kind.
 4. Copy the field table and use only the copy afterwards. If `metadata`
    is not 0, copy the metadata area's first line, check it (see Metadata)
@@ -1447,7 +1398,7 @@ the box: its layout, the protocols and `handle`. `stream.hpp` holds the
 stream: its layout, the protocols and `stream`, `stream_sender` and
 `stream_reader`. `sharedbox.hpp` includes every kind and is the
 header consumers include. Names are declared in the inline namespace
-`sharedbox::v3`, which changes when the
+`sharedbox::v4`, which changes when the
 C++ interface changes incompatibly, so code built against headers with
 different inline namespaces can be linked into one program. Names in
 `sharedbox::detail` may change without a new inline namespace, so shared
@@ -1490,10 +1441,9 @@ Windows.
 
 ```cpp
 namespace sharedbox {
-inline namespace v3 {
+inline namespace v4 {
 
-inline constexpr std::uint16_t core_major = 1, core_minor = 0;
-inline constexpr std::uint16_t layout_major = 3, layout_minor = 3;   // the box layout
+inline constexpr std::uint16_t layout_major = 2, layout_minor = 0;   // the format version
 inline constexpr std::uint64_t box_magic = 0x5F584F425F584253;       // "SBX_BOX_"
 inline constexpr std::uint64_t stream_magic = 0x4D5254535F584253;    // "SBX_STRM"
 // Also: the layout constants handle_version, header_size, name_max, max_fields,
@@ -1621,7 +1571,7 @@ result<common_header> inspect(std::string_view name) noexcept;
 enum class segment_state { missing, running, creator_exited };
 result<segment_state> segment_status(std::string_view name, seconds wait = seconds(1.0)) noexcept;
 
-}  // namespace v3
+}  // namespace v4
 }  // namespace sharedbox
 ```
 
@@ -1642,7 +1592,7 @@ The header also declares these names:
   `complex`, `date`, `uuid`, `flag` and enum and literal positions
   (`encode_position`, `decode_position`). `decode_bool`, `decode_present`,
   `decode_tag` and `decode_length` have no encoder.
-- `handle::major_version()`, the box layout major of the segment.
+- `handle::major_version()`, the format major of the segment.
 - The constants `first_described_kind`, `max_date_ordinal`,
   `unix_epoch_ordinal`, `micros_per_day`, `max_offset_minutes` and
   `literal_none` through `literal_enum`, and the structs `type_head`,
@@ -1678,12 +1628,12 @@ The header also declares these names:
   a version count out of range, an initial document outside the subset or
   longer than a third of the ring, or an initial document with a capacity
   of 0. `metadata_ok` is the subset check of Documents.
-- The inline namespace is `v3`.
+- The inline namespace is `v4`.
 
 - `status`: `ok`, and one code per error the Python side raises, so the
   extension maps each to its exception class. `exists`: the name is taken.
   `not_found`: no mapping under the name, or one that never becomes a box
-  within the timeout. `layout`: another `core_major` or box `kind_major`.
+  within the timeout. `layout`: another `layout_major`.
   `kind_mismatch`: the name holds a segment of another kind.
   `foreign`: the magic is not one this library knows, so the segment was
   made by another version of `sharedbox` or is not a `sharedbox` segment.
@@ -1724,16 +1674,16 @@ The header also declares these names:
   called `name` and whether its creator still runs. It waits up to `wait`
   for a segment being created and counts one still unpublished as
   `missing`. A creator it cannot judge, in another pid namespace or with a
-  start time it cannot read, counts as `running`. A core major version
-  other than 1 is `status::layout`, with `found` as `open` gives it, and a
+  start time it cannot read, counts as `running`. A `layout_major`
+  other than 2 is `status::layout`, with `found` as `open` gives it, and a
   `wait` that is negative, not a number or above 86400 s is
   `status::range`.
 - `duplicate()` makes a second handle with its own mapping from this
   handle's OS handle (`dup` and `mmap` on Linux, `DuplicateHandle` and
   `MapViewOfFile` on Windows), not from the name, so it works after
   `unlink()`.
-- `minor_version()` is the lower of the segment's `kind_minor` and the
-  `layout_minor` of the `box.hpp` the caller was compiled with.
+- `minor_version()` is the lower of the segment's `layout_minor` and the
+  `layout_minor` of the headers the caller was compiled with.
 - Shared memory that never becomes a box within the timeout is
   `status::not_found`.
 - `metadata_head()` is the newest metadata version, 0 when there is none or
@@ -1815,7 +1765,6 @@ The header also declares these names:
 ### `stream.hpp`
 
 ```cpp
-inline constexpr std::uint16_t stream_layout_major = 1, stream_layout_minor = 5;
 inline constexpr std::uint32_t stream_header_size = 256;
 inline constexpr std::uint64_t min_stream_capacity = 2;
 inline constexpr std::uint32_t max_stream_readers = max_waiter_slots - 1;   // 4095
@@ -1921,7 +1870,7 @@ Stream layout). Every function returning a `result` is `[[nodiscard]]`.
 - `duplicate` gives a stream with its own mapping of the same segment,
   checked again as `open` checks it, claiming no sender and opening no
   reader; `status::range` for a stream made by `from_capsule`.
-- `major_version` and `minor_version` give the segment's stream layout as
+- `major_version` and `minor_version` give the segment's format version as
   open checked it, the minor no higher than this header's.
 - `to_capsule` gives a heap `sbx_handle` that owns the stream, whose
   `layout_major` and `layout_minor` are `major_version()` and
@@ -2174,12 +2123,7 @@ no Python-level export method.
   `sbx_handle` made by `duplicate()` and `to_capsule()`, so it works after
   `unlink()`.
 - `max_version` is `(major, minor)`; a major the box does not have raises
-  `BufferError`, and so does a minor older than the oldest whose readers
-  open the box, following "Versioning rules": 3 for a box with a
-  `max_array` field, or a `max_array` or `timed` inside a described type;
-  1 for one with the kinds 13 to 23 inside a described type, or an array
-  as an optional's member; 0 otherwise. Inside an `attr` or `timed` field
-  nothing counts, since an older reader keeps such a field as opaque bytes. `None` means the current
+  `BufferError`, and the minor is not compared. `None` means the current
   version. Any other keyword raises `NotImplementedError`.
 - A consumer that takes the handle renames the capsule
   `"used_sharedbox_box"` and releases the handle itself.
@@ -2192,7 +2136,7 @@ no Python-level export method.
   and `sharedbox/sharedbox_c.cpp` in the installed package.
 - `sharedbox.SupportsSharedBox` is a `typing.Protocol` with
   `__sharedbox_box__`, for annotations in consuming libraries.
-- `sharedbox._native.LAYOUT_VERSION` is `(3, 3)`, the box layout.
+- `sharedbox._native.LAYOUT_VERSION` is `(2, 0)`, the format version.
 
 A stream has the same protocol under its own names:
 
@@ -2200,14 +2144,11 @@ A stream has the same protocol under its own names:
   returns a PyCapsule named `"sharedbox_stream"` holding a heap-allocated
   `sbx_handle` made by `stream::duplicate()` and `stream::to_capsule()`,
   so it works after `close()` and `unlink()`. Its `layout_major` and
-  `layout_minor` are the segment's stream layout, the minor no higher than
+  `layout_minor` are the segment's format version, the minor no higher than
   the extension's own.
 - `max_version` is `(major, minor)`; a major the stream does not have
-  raises `BufferError`, and so does a minor older than the oldest whose
-  readers open the stream, following "Versioning rules": 5 for an item
-  that is or holds a `timed`; 4 otherwise, since a reader of 1.3 or older
-  refuses a stream with a metadata area and the extension does not tell
-  whether a stream has one. `None` means the stream's version. Any other keyword raises
+  raises `BufferError`, and the minor is not compared. `None` means the
+  stream's version. Any other keyword raises
   `NotImplementedError`, and a closed stream raises `StreamClosedError`.
 - `sharedbox::stream::from_capsule` checks the segment as `stream::open`
   does, so a box's handle gives `status::kind_mismatch`. The handle claims

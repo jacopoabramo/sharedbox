@@ -28,9 +28,12 @@ unlinks stays until the machine restarts (see
 If processes running different releases of `sharedbox` share boxes, check
 which ones can talk to each other. Releases up to 0.5 named segments
 `sharedbox.<name>`, and from 0.6.0 on they are `SBX:<name>`, so the two
-groups don't see each other's boxes at all. Releases from 0.6 open each
-other's boxes as long as both the core major version and the box layout
-major version are the same.
+groups don't see each other's boxes at all. Releases from 0.6 to 0.12 open
+each other's boxes as long as both the core major version and the box
+layout major version are the same. Format 2.0 replaces both versions, and
+0.12 and the release after it refuse each other's boxes and streams; see
+[Migrate from 0.12](../how-to/migrate-from-0.12.md). From then on, releases
+open each other's boxes as long as the format major version is the same.
 
 ## Open boxes and file descriptors
 

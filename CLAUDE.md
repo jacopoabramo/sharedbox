@@ -14,8 +14,8 @@ the layout and the native module converts values.
 sharedbox/
 |-- include/sharedbox/
 |   |-- core.hpp               what every segment kind uses: result and error, liveness, names, mappings, the open step, waiter slots, the type codec, the metadata area and its CBOR check
-|   |-- box.hpp                box layout 3.3 and its protocols: create, publish, open, lock, read, write, record write, metadata, capsule handle
-|   |-- stream.hpp             stream layout 1.5: create, open, the capsule handle, the sender, readers, the gate, dead ends, metadata
+|   |-- box.hpp                the box layout and its protocols: create, publish, open, lock, read, write, record write, metadata, capsule handle
+|   |-- stream.hpp             the stream layout: create, open, the capsule handle, the sender, readers, the gate, dead ends, metadata
 |   |-- bounded.hpp            the one stored form of a set element or dict key, and the set and dict helpers: set_add, set_contains, set_erase, dict_put, dict_find, dict_erase
 |   |-- sharedbox.hpp          includes every kind; the header consumers include
 |   |-- codegen.h              what every generated header includes, C99: sbx_bool (sharedbox::boolean in C++), sbx_float16, sbx_bfloat16, sbx_datetime64, SBX_NAT, SBX_TIMED_MARK, SBX_TIME_NAIVE, SBX_TIME_FOLD, sbx_utf8_valid, and sharedbox::update_record and sharedbox::text_bytes
@@ -139,7 +139,7 @@ sharedbox/
 |   |-- examples/              one script per how-to guide, included by the guide
 |   |-- javascripts/charts.js  draws each div of class sbx-chart from a plotly figure JSON file
 |   |-- assets/benchmarks/     the figure JSON files of the performance page, from benchbox plot
-|   `-- reference/segment-layout.md  core 1.0, box layout 3.3, stream layout 1.5, names and protocols
+|   `-- reference/segment-layout.md  format 2.0, names and protocols
 |-- includes/abbreviations.md  acronym tooltips appended to every page
 |-- zensical.toml              site configuration and navigation
 |-- .github/workflows/ci.yaml  lint, docs check, C++ tests, cibuildwheel wheels, tests, the example
@@ -182,12 +182,12 @@ class's identity (the `identity` class keyword, by default
 `module.qualname`, with `__mp_main__` counted as `__main__`). Creating
 always asks for a new name and raises `SegmentExistsError` if it is taken.
 
-Every segment starts with the same 64-byte line, whatever its kind. Core
-version 1.0, box layout 3.3, from offset 0:
+Every segment starts with the same 64-byte line, whatever its kind. Format
+version 2.0, from offset 0:
 
 - Common line 0, written once at creation: `magic` (`SBX_BOX_` for a box,
-  `SBX_STRM` for a stream), `core_major` 1, `core_minor` 0, `kind_major` 3,
-  `kind_minor` 3, `schema_hash`, `create_id`, `creator_start`,
+  `SBX_STRM` for a stream), `layout_major` 2, `layout_minor` 0, a zero
+  `u32`, `schema_hash`, `create_id`, `creator_start`,
   `creator_pidns`, `creator_pid`, `waiter_slots`, `size`.
 - Box line 1, at offset 64: `seq` (sequence lock; the generation is
   `seq >> 1`, there is no generation field), `writer_pid`, `wake_word`,
@@ -223,10 +223,10 @@ version 1.0, box layout 3.3, from offset 0:
 values are in the record; attach waits for it. Attach copies line 0 and the
 bytes of line 1 written once, checks only that copy and uses it. It checks
 the magic (an unknown one is `status::foreign`), the kind
-(`status::kind_mismatch`), the core version, the box layout major, then
-every geometry field against the mapping size, and refuses what fails. It
-copies the field table and uses only the copy. It opens no segment of box
-layout 1.0 or 2.0, which 0.5 and earlier wrote.
+(`status::kind_mismatch`), the format major, then every geometry field
+against the mapping size, and refuses what fails. It copies the field table
+and uses only the copy. It opens no segment of 0.12 or earlier, which carry
+a core major of 1 where the format major now sits.
 `static_assert`s in `core.hpp`, `box.hpp` and `stream.hpp` check every
 `sizeof` and `offsetof`.
 
@@ -234,7 +234,7 @@ A stream's segment starts with a 256-byte header: the common line, a line
 of geometry written once, the sender's line and the readers' line. Then
 come a 64-byte entry per reader, the waiter slots, `capacity` slots each
 holding a `seq` and one item, the description table, and the metadata
-area laid out as a box's. Stream layout 1.5 keeps `metadata_size` and
+area laid out as a box's. The stream layout keeps `metadata_size` and
 `metadata` in the geometry line and `metadata_head` in the sender's line.
 Every offset is 64-bit. The full specification is in
 `docs/reference/segment-layout.md`.
