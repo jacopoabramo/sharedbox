@@ -1244,12 +1244,11 @@ Receive, for a reader whose next position is `r`:
    it is `2r + 2` the reader copies the item as in step 3 without reading
    `write_pos`, so it may take an item a moment before the sender stores
    `write_pos` for it, and its position may be `write_pos + 1` until the
-   sender, or whoever ends or replaces a dead sender, stores `write_pos`. Otherwise it
-   loads `write_pos` with acquire. If that is at most `r` there is nothing to
-   read. The reader gives `status::ended` if the sender's word is ended (read
-   before `write_pos`, since the word becomes ended after the last
-   `write_pos`).
-   Otherwise, with a timeout of 0 it gives `status::timeout` at once. With a
+   sender, or whoever ends or replaces a dead sender, stores `write_pos`.
+   Otherwise it loads `write_pos` with acquire. If that is at most `r`
+   there is nothing to read. The reader gives `status::ended` if the
+   sender's word is ended (read before `write_pos`, since the word becomes
+   ended after the last `write_pos`). Otherwise, with a timeout of 0 it gives `status::timeout` at once. With a
    longer timeout it checks `write_pos` up to 1000 times, then sleeps on
    `data_word` in steps of at most 0.1 s, counting itself in `data_waiting`
    while it sleeps.
@@ -1382,9 +1381,11 @@ with the rules of Liveness:
   `sender_pidns` and then `sender_start` (release), and changes the word to
   `owned(own pid, g + 1)`. An ending and a replacement both begin with a
   compare-and-swap from the dead owner's word, so exactly one of them acts
-  on it. If the last change fails, a reader judged the claim dead and began
-  to end the stream; `sender()` finishes the ending and gives
-  `status::ended`.
+  on it. If the last change fails, another process judged the claim dead
+  before it was stamped. When that process was a reader, it began to end
+  the stream, and `sender()` finishes the ending and gives
+  `status::ended`. When it was another `sender()`, that call replaced the
+  claim, and this one gives `status::busy` while the new sender runs.
 - A sender killed after storing `seq` of slot `p % capacity` as `2p + 2` and
   before storing `write_pos` leaves `write_pos` at `p` with item `p` whole
   in its slot. Completing its last publish loads `write_pos` and, if that
@@ -1424,9 +1425,21 @@ Known limits:
   sender claim killed before it stamps is not kept for good, since the
   grace above ends or replaces it, but a claimer that a debugger or
   `SIGSTOP` stops before its stamps for longer than the grace is judged
-  dead while alive. When a late freer clears a new owner's `start`, a
+  dead while alive. A replacement sender is also judged, until it stamps,
+  against the `sender_pidns` the dead sender left. A reader in that
+  namespace looks the replacement's pid up in its own namespace, and when
+  the replacement runs in another one, the reader can find no such process
+  and end the stream under it; the replacement's seal then fails and
+  `sender()` gives `status::ended`. When a late freer clears a new owner's `start`, a
   reader or sender still frees its own record when it closes, because it
   checks only the owner word, which keeps its pid and generation.
+- A replacement sender killed after it cleared the dead sender's
+  `sender_start` and before it changed the word leaves `owned(pid, g)` with
+  `sender_start` 0. The dead sender is then judged by its pid alone, since
+  its `sender_pidns` is not 0 and the grace does not apply. If another
+  process has taken that pid, the dead sender counts as alive until the
+  segment is created again: readers wait until their timeout and
+  `sender()` gives `status::busy`.
 - A waiting end spins for up to 1000 checks before it sleeps, which uses a
   CPU for that time whenever the timeout is above 0.
 
