@@ -934,6 +934,8 @@ TEST_CASE("an ending abandoned after any step is finished by the next reader") {
 }
 
 TEST_CASE("a replacement and an ending on one dead sender: exactly one wins") {
+    int replaced = 0;
+    int ended = 0;
     for (int round = 0; round < 200; ++round) {
         CAPTURE(round);
         const std::string name = unique("stream-end-or-replace");
@@ -962,9 +964,11 @@ TEST_CASE("a replacement and an ending on one dead sender: exactly one wins") {
 
         const detail::owner_word w = sender_word(st);
         if (replacement) {
+            ++replaced;
             CHECK(w.state() == detail::owner_state::owned);
             CHECK(w.pid() == detail::current_pid());
         } else {
+            ++ended;
             CHECK(refused == status::ended);
             CHECK(w.state() == detail::owner_state::ended);
         }
@@ -974,6 +978,7 @@ TEST_CASE("a replacement and an ending on one dead sender: exactly one wins") {
         CHECK(receive(*reader, 0.0).error().code == (replacement ? status::timeout : status::ended));
         static_cast<void>(unlink(name));
     }
+    MESSAGE("rounds the replacement won: " << replaced << ", the ending won: " << ended);
 }
 
 TEST_CASE("close and sender() race without a claim on an ended stream") {
