@@ -9,6 +9,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -1069,7 +1070,8 @@ TEST_CASE("a release send passes a lossless reader that never marked itself") {
     auto reader = st.reader(read_mode::lossless, start_at::newest);
     auto sender = st.sender();
     REQUIRE((reader && sender));
-    std::memset(reinterpret_cast<std::byte *>(&lossless_entry(st)) + 32, 0, 32);
+    std::memset(reinterpret_cast<std::byte *>(&lossless_entry(st)) + offsetof(reader_entry, reserved), 0,
+                sizeof(reader_entry) - offsetof(reader_entry, reserved));
     fall_behind(st, *sender, *reader);
     const auto sent = send(*sender, 5, 0.05, on_full::release);
     REQUIRE(sent);

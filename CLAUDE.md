@@ -238,8 +238,8 @@ area laid out as a box's. The stream layout keeps `metadata_size` and
 `metadata` in the geometry line and `metadata_head` in the sender's line.
 The geometry line does not store where the reader table, the slots and the
 description table start; open computes them from `capacity`, `slot_size`,
-`max_readers` and `types_size`. Every offset is 64-bit. The full specification is in
-`docs/reference/segment-layout.md`.
+`max_readers` and `types_size`. Every offset is 64-bit. The full
+specification is in `docs/reference/segment-layout.md`.
 
 ### Record encoding
 

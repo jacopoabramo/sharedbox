@@ -150,9 +150,9 @@ and bytes 88 to 119, never the changing words, and uses only the copy.
 The metadata fields use the last spare bytes of line 1, so only `reserved1`
 (two bytes) and `reserved2` (four) are left. A reader accepts a mapping
 larger than its geometry needs (see Attach), which lets a later minor
-version add after the metadata area. There is one header per box, and readers and writers
-touch only line 1. The waiter slots, not the header, are the large part of the
-tail, and `max_waiters` sizes them. Worked example, a box with an `int`, a
+version add after the metadata area. There is one header per box, and
+readers and writers touch only line 1. The waiter slots, not the header, are
+the large part of the tail, and `max_waiters` sizes them. Worked example, a box with an `int`, a
 `float` and a `bool` and the default 64 waiter slots: header 128, field table
 24, write counts 24, waiter slots 2048, padding 16, record 24 (the Python side
 rounds a record up to a multiple of 8): 2264 bytes used, one 4 KiB page. A box

@@ -1,5 +1,5 @@
-// Layout 1.0 of a stream: the header, the offsets create writes and open requires, and refusing a
-// segment of another kind.
+// Format 2.0 of a stream: the header, the offsets open computes, and refusing a segment of another
+// kind.
 #include <doctest/doctest.h>
 #include <sharedbox/sharedbox.hpp>
 
