@@ -118,3 +118,13 @@ auto made = sharedbox::stream::create(name, types, item, 8, 2, schema_hash);
 For a kind without a capacity, such as `kind_int`, `extra` stays 0. A
 size you give is checked: `create` returns `status::range` when it differs
 from the one the kind takes.
+
+## Drop `handle::waiters()`
+
+`sharedbox::handle::waiters()` returned how many of a box's
+[waiter slots](../explanation/glossary.md#waiter-slot) were claimed, a
+count that 0.12 kept in the box's header. A segment of 0.13 keeps no such
+count, so the method is gone and nothing replaces it. Code that called it,
+for example to log how many processes watch a box, drops the call. The
+header word it read, at offset 80 of a box, is now reserved and zero,
+as is the word at offset 204 of a stream.
