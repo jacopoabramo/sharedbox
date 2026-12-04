@@ -147,7 +147,10 @@ static void fill_encoded(types::encoded &v) {
 static void corrupt_encoded(types::encoded &v, std::string_view rule) {
     if (rule == "label_len")
         v.label_len = ENCODED_LABEL_CAPACITY + 1;
-    else if (rule == "label_utf8") {
+    else if (rule == "label_len_full") {
+        v.label_len = ENCODED_LABEL_CAPACITY;
+        std::memcpy(v.label, "abcde", ENCODED_LABEL_CAPACITY);
+    } else if (rule == "label_utf8") {
         v.label_len = 3;
         std::memcpy(v.label, "\xe9\x74\xe9", 3);
     } else if (rule == "record_len")
