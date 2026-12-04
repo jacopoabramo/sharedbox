@@ -90,7 +90,7 @@ class Rounded:
 
 
 def test_members_follow_a_rounded_str() -> None:
-    """Place int8, str of capacity 5 and int16 at 0, 4 and 16, which end at 18."""
+    """Place int8, str of capacity 5 and int16 at 0, 4 and 16, in a box record of 24 bytes, a multiple of 8."""
     layout = build_layout(Rounded)
     assert [f.offset for f in layout.fields] == [0, 4, 16]
     assert layout.record_size == 24
