@@ -200,6 +200,7 @@ TEST_CASE("a lossy receive stops at its timeout while the sender overwrites ever
         },
         seconds(0.05));
     CHECK((!got && got.error().code == status::timeout));
+    static_cast<void>(unlink(name));
 }
 
 TEST_CASE("a lossy reader lapped several times resumes at the middle of the ring and counts the rest") {
