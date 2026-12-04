@@ -202,9 +202,9 @@ using seconds = std::chrono::duration<double>;
 
 enum class wake { changed, interrupted };
 
-// A waiter slot. owner holds a detail::owner_word, start and pidns are its owner's stamps, 0 until stamped,
-// and asleep_on holds a detail::guard_word naming the sleeper count the current wait in the slot added 1 to,
-// 0 for none.
+// A waiter slot. owner holds a detail::owner_word; start and pidns are its owner's stamps: start is 0 until
+// stamped and after a free, and pidns keeps the previous owner's value until a claimer stamps its own. asleep_on
+// holds a detail::guard_word naming the sleeper count the current wait in the slot added 1 to, 0 for none.
 struct waiter_slot {
     std::uint64_t owner;
     std::uint64_t start;
@@ -2221,8 +2221,9 @@ inline std::optional<owner_word> read_owner(owned_record r, std::uint64_t &start
     return owner_word::from_bits(seen);
 }
 
-// Whether the recorded owner has exited: owned by pid and stamps, claiming by the stamps written so far,
-// which a free clears, so they are never a previous owner's. On Linux an unstamped claim counts as alive.
+// Whether the recorded owner has exited: owned by pid and stamps, claiming by the stamps written so far. A
+// claiming record's start is never a previous owner's, but until the claimer stores its own pidns the
+// record holds the previous owner's, or 0 on a record never claimed. On Linux a pidns of 0 counts as alive.
 inline bool owner_dead(owner_word w, std::uint64_t start, std::uint64_t pidns) noexcept {
     const owner_state state = w.state();
     return (state == owner_state::owned || state == owner_state::claiming) && owner_exited(w.pid(), start, pidns);
@@ -2244,7 +2245,7 @@ inline std::optional<owner_word> claim_free(owned_record r) noexcept {
 // Stores pidns then start, then claiming -> owned; false if the record was freed in between, when the
 // caller claims again.
 inline bool seal(owned_record r, owner_word claiming) noexcept {
-    atomic(r.pidns).store(current_pidns(), std::memory_order_relaxed);
+    atomic(r.pidns).store(current_pidns(), std::memory_order_release);
     atomic(r.start).store(current_start(), std::memory_order_release);
     std::uint64_t expected = claiming.bits();
     return atomic(r.owner).compare_exchange_strong(
@@ -2273,18 +2274,19 @@ struct no_stop {
 // 1. undo(g) takes back what the owner added to a count: it changes the record's guard word of generation g
 //    to 0 by compare-and-swap and returns the count to subtract 1 from, or nullptr for none, as when
 //    another freer took the guard word first;
-// 2. the stamps go to 0 by compare-and-swap from the values read under the freeing word, pidns only when
-//    start did;
+// 2. when the start read under the freeing word is not 0, start goes to 0 by compare-and-swap from that
+//    value. pidns is never written by a free: every process of one namespace stores the same value, so no
+//    compare-and-swap of it can tell a late freer from a new claimer's store. The next claimer overwrites
+//    it before it stores start;
 // 3. freeing -> last, last being free(g) or ended.
 //
 // A freer that runs late, after the record went free and was claimed again, changes nothing: the owner
-// word and the guard words carry the new generation, and the stamps a new owner wrote differ unless it
-// started in the same clock tick and pid namespace. Hook is called with the step number after each step
+// word and the guard words carry the new generation, and the start a new owner wrote differs unless it
+// started in the same clock tick. Hook is called with the step number after each step
 // and stops the free when it returns false, for tests.
 template <class Undo, class Hook = no_stop>
 void finish_free(owned_record r, owner_word freeing, Undo undo, owner_state last, Hook hook = {}) noexcept {
     std::uint64_t start = atomic(r.start).load(std::memory_order_acquire);
-    std::uint64_t pidns = atomic(r.pidns).load(std::memory_order_acquire);
     if (atomic(r.owner).load(std::memory_order_acquire) != freeing.bits())
         return;
     std::uint32_t *count = undo(freeing.gen());
@@ -2294,8 +2296,8 @@ void finish_free(owned_record r, owner_word freeing, Undo undo, owner_state last
         atomic(*count).fetch_sub(1, std::memory_order_seq_cst);
     if (!hook(2))
         return;
-    if (atomic(r.start).compare_exchange_strong(start, 0, std::memory_order_acq_rel, std::memory_order_relaxed))
-        atomic(r.pidns).compare_exchange_strong(pidns, 0, std::memory_order_acq_rel, std::memory_order_relaxed);
+    if (start != 0)
+        atomic(r.start).compare_exchange_strong(start, 0, std::memory_order_acq_rel, std::memory_order_relaxed);
     if (!hook(3))
         return;
     std::uint64_t expected = freeing.bits();
