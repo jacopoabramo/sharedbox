@@ -192,8 +192,8 @@ version 2.0, from offset 0:
 - Box line 1, at offset 64: `seq` (sequence lock; the generation is
   `seq >> 1`, there is no generation field), `writer_pid`, `wake_word`,
   `waiters` and `sleepers`, which writes and waits change; then written
-  once at creation `field_count`, `record_size`, `record`, `tail` (always
-  128), `types_size`, `metadata_size` and `metadata` (the offset of the
+  once at creation `field_count`, `record_size`, `record`,
+  `types_size`, `metadata_size` and `metadata` (the offset of the
   metadata area, 0 for none); last `metadata_head`, the newest metadata
   version, 0 for none, which each add changes. The header is 128 bytes.
 - The tail: `field_count` field table entries of 8 bytes (`u32 offset`,
@@ -236,7 +236,9 @@ come a 64-byte entry per reader, the waiter slots, `capacity` slots each
 holding a `seq` and one item, the description table, and the metadata
 area laid out as a box's. The stream layout keeps `metadata_size` and
 `metadata` in the geometry line and `metadata_head` in the sender's line.
-Every offset is 64-bit. The full specification is in
+The geometry line does not store where the reader table, the slots and the
+description table start; open computes them from `capacity`, `slot_size`,
+`max_readers` and `types_size`. Every offset is 64-bit. The full specification is in
 `docs/reference/segment-layout.md`.
 
 ### Record encoding

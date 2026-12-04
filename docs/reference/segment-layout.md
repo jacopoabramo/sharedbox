@@ -132,7 +132,7 @@ struct header {                     // sharedbox::header, 128 bytes
     uint16_t reserved1;             // 90  zero
     uint32_t record_size;           // 92
     uint32_t record;                // 96  offset of the record
-    uint32_t tail;                  // 100 offset of the field table, always 128
+    uint32_t reserved2;             // 100 zero
     uint32_t types_size;            // 104 bytes of the description table
     uint32_t metadata_size;         // 108 bytes of the metadata area, 0 for none
     uint64_t metadata;              // 112 offset of the metadata area, 0 for none
@@ -147,10 +147,10 @@ written once at creation, bytes 88 to 119, and ends with `metadata_head`,
 which each added metadata version changes. Attach copies the common line
 and bytes 88 to 119, never the changing words, and uses only the copy.
 
-The metadata fields use the last spare bytes of line 1, so only the two bytes
-of `reserved1` are left. A reader accepts a mapping larger than its geometry
-needs (see Attach), which lets a later minor version add after the metadata
-area. There is one header per box, and readers and writers
+The metadata fields use the last spare bytes of line 1, so only `reserved1`
+(two bytes) and `reserved2` (four) are left. A reader accepts a mapping
+larger than its geometry needs (see Attach), which lets a later minor
+version add after the metadata area. There is one header per box, and readers and writers
 touch only line 1. The waiter slots, not the header, are the large part of the
 tail, and `max_waiters` sizes them. Worked example, a box with an `int`, a
 `float` and a `bool` and the default 64 waiter slots: header 128, field table
@@ -644,9 +644,7 @@ struct stream_header {              // sharedbox::stream_header, 256 bytes
     // line 1: written once at creation
     uint64_t capacity;              //  64  slots in the ring, at least 2
     uint64_t slot_size;             //  72  bytes per slot, a multiple of 64
-    uint64_t readers;               //  80  offset of the reader table, always 256
-    uint64_t slots;                 //  88  offset of the first slot
-    uint64_t types;                 //  96  offset of the description table
+    uint8_t  reserved1[24];         //  80  zero
     uint32_t types_size;            // 104  bytes of the description table
     uint32_t item_entry;            // 108  the item's capacity_and_kind
     uint32_t max_readers;           // 112  1 to 4095
@@ -662,7 +660,7 @@ struct stream_header {              // sharedbox::stream_header, 256 bytes
     uint32_t readers_epoch;         // 164  changed when a reader joins, leaves or is freed
     uint32_t space_waiting;         // 168  sender threads asleep on space_word
     uint8_t  reserved3a[4];         // 172  zero
-    uint64_t release_floor;         // 176  marked lossless readers below it do not block
+    uint64_t release_floor;         // 176  lossless readers below it do not block
     uint64_t metadata_head;         // 184  the newest metadata version, 0 for none
     // line 3: the readers' words
     uint32_t space_word;            // 192  the sender sleeps on it (Linux)
@@ -678,9 +676,7 @@ struct reader_entry {               // sharedbox::reader_entry, 64 bytes
     uint64_t owner_pidns;           // 16  pid namespace; 0 on Windows
     uint32_t owner_pid;             // 24  0 = free
     uint32_t mode;                  // 28  0 until the entry has a position, 1 lossless, 2 lossy, 3 latest
-    uint64_t release_mark;          // 32  owner_start of a reader that can be released
-    uint32_t release_pid;           // 40  owner_pid of a reader that can be released
-    uint8_t  reserved[20];          // 44  zero
+    uint8_t  reserved[32];          // 32  zero
 };
 ```
 
@@ -688,15 +684,10 @@ struct reader_entry {               // sharedbox::reader_entry, 64 bytes
   slot's index is not tied to a reader entry's index.
 - `release_floor` is a position, 0 until a sender first releases a reader.
   Only the sender stores it, and it only grows. A lossless reader whose
-  entry is marked and whose `position` is below it does not hold the sender
-  back; see Send and receive.
-- An entry is marked while its `release_mark` equals its `owner_start` and
-  its `release_pid` equals its `owner_pid`. A reader of stream layout 1.3
-  stores its own start time and pid there when it joins; a reader of an
-  older layout never writes the two fields, so an entry it takes over keeps
-  another process's start and pid and is not marked, even when the two
-  processes started at the same time. The sender
-  never releases a reader whose entry is not marked.
+  `position` is below it does not hold the sender back; see Send and receive.
+- The reader table, the slots and the description table are not stored in
+  the header: their offsets follow from `capacity`, `slot_size`,
+  `max_readers` and `types_size`.
 - Slot `i` starts at `slots + i * slot_size`. It holds an 8-byte `seq` at
   its start and the item at `max(8, item alignment)`, so an item aligned to
   64 bytes (an array, or a record holding one) starts 64 bytes in.
@@ -710,8 +701,8 @@ struct reader_entry {               // sharedbox::reader_entry, 64 bytes
   Position `p` lives in slot `p % capacity`.
 - Open copies lines 0 and 1, checks only that copy and uses it; lines 2
   and 3 change while the stream is open. It checks the common line as for
-  every kind. It then requires every offset to be the one the
-  shape gives: the reader table at 256, the waiter slots right after it, the
+  every kind. It then computes the offsets of the fixed parts from the
+  shape: the reader table at 256, the waiter slots right after it, the
   slots at the next multiple of 64, and the description table right after
   the slots. Without a metadata area, `metadata` and `metadata_size` are 0
   and the mapping is at least the description table's end rounded up to
@@ -907,7 +898,7 @@ Every shared word is a plain integer in the mapping, accessed through
        else `status::corrupt`.
     5. Every geometry field against the mapping size, before reading
        through it: the mapping is at most 2^32 - 4096 bytes, `field_count` is in range,
-       `tail == 128`, the record is 64-byte aligned, after the waiter
+       the record is 64-byte aligned, after the waiter
        slots and inside the mapping, with `record + record_size` at most
        2^32 - 4096, then the metadata area: `metadata` and
        `metadata_size` both 0, or `metadata` a multiple of 64 at or after
@@ -1156,17 +1147,16 @@ Send:
    rescans up to 1000 times (`spin_before_sleep`), then sleeps on
    `space_word` in steps of at most 0.1 s (`liveness_delay`), counting
    itself in `space_waiting` while it sleeps. `status::timeout` follows when
-   the timeout passes. The scan leaves out every marked entry whose
+   the timeout passes. The scan leaves out every entry whose
    `position` is below `release_floor`.
    A send under `on_full::release` whose wait times out, a timeout of 0
    included, releases the readers that hold it back instead. It takes the
    candidate floor `p - capacity + 1`, since exactly the readers with
    `position + capacity <= p` hold position `p` back, and scans the table
    again with that floor. If the send can then go on, the sender stores
-   `release_floor`, issues a release fence and goes on to step 2. If an
-   entry that is not marked still holds it back, it stores nothing and gives
-   `status::timeout`. The stored floor never goes down. A wait that ends in
-   `status::interrupted` releases nothing.
+   `release_floor`, issues a release fence and goes on to step 2. The stored
+   floor never goes down. A wait that ends in `status::interrupted` releases
+   nothing.
 2. Store `seq = 2p + 1`, then a release fence, copy the item, store
    `seq = 2p + 2` with release, and store `write_pos = p + 1` with release.
 3. A sequentially consistent fence, then, if `data_waiting` is not 0, add 1
@@ -1230,10 +1220,9 @@ A reader joins in this order:
    gives the waiter slot back and `status::no_slot`.
 3. Store the starting `position` with release: for `start_at::newest`
    `write_pos - 1`, or 0 before the first send, and for `start_at::oldest`
-   `write_pos - capacity`, or 0. Before it, the reader stores its start time
-   in `release_mark` and its pid in `release_pid`. A lossless reader starts
-   no lower than `release_floor`, loaded with acquire, since a reader below
-   the floor would be released at its first receive.
+   `write_pos - capacity`, or 0. A lossless reader starts no lower than
+   `release_floor`, loaded with acquire, since a reader below the floor would
+   be released at its first receive.
 4. If the reader is lossless, add 1 to `lossless_readers`. Then store its
    `mode` with release, add 1 to `readers_epoch`, and issue a sequentially
    consistent fence. The count comes first so that a process killed in
@@ -1889,9 +1878,8 @@ Stream layout). Every function returning a `result` is `[[nodiscard]]`.
   for a timeout of 0), `status::interrupted` after `interrupt()`, and
   `status::range` for a sender that is closed, used from a child of `fork`
   or given an item of the wrong size. Under `on_full::release`, a timeout
-  releases the marked lossless readers that hold the send back and sends
-  instead; it still gives `status::timeout` while a reader whose entry is
-  not marked holds the send back (see Send and receive).
+  releases the lossless readers that hold the send back and sends instead
+  (see Send and receive).
 - `begin` reserves the next slot as `send` does and returns its
   `item_size()` bytes to fill in place, which stay valid until `publish` or
   `abandon`. It gives the status codes `send` gives, except the one for an

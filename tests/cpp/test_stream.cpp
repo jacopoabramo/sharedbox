@@ -2,6 +2,7 @@
 #include <doctest/doctest.h>
 #include <sharedbox/sharedbox.hpp>
 
+#include "stream_shape.hpp"
 #include "table_builder.hpp"
 #include "unique.hpp"
 
@@ -92,7 +93,7 @@ stream_header &header_of(const stream &st) { return *static_cast<stream_header *
 // The entry of the stream's only lossless reader.
 reader_entry &lossless_entry(const stream &st) {
     const stream_header &h = header_of(st);
-    auto *entries = reinterpret_cast<reader_entry *>(static_cast<std::byte *>(st.base()) + h.readers);
+    auto *entries = reinterpret_cast<reader_entry *>(static_cast<std::byte *>(st.base()) + shape_of(h).readers);
     for (std::uint32_t i = 0; i < h.max_readers; ++i)
         if (entries[i].mode == static_cast<std::uint32_t>(read_mode::lossless))
             return entries[i];
@@ -558,7 +559,7 @@ TEST_CASE("freeing the waiter slot of a reader killed inside a wait for data tak
     stream st = make(name, 2);
     stream_header &h = *static_cast<stream_header *>(st.base());
     auto *base = static_cast<std::byte *>(st.base());
-    waiter_slot &s = *reinterpret_cast<waiter_slot *>(base + h.readers + h.max_readers * sizeof(reader_entry));
+    waiter_slot &s = *reinterpret_cast<waiter_slot *>(base + shape_of(h).waiters);
     // Above INT_MAX on Linux and not a multiple of 4 on Windows: no process has this pid.
     s.owner_start = 12345;
     s.owner_pidns = detail::current_pidns();
@@ -581,7 +582,7 @@ TEST_CASE("freeing the waiter slot of a sender killed inside a wait for space ta
     stream st = make(name, 2);
     stream_header &h = *static_cast<stream_header *>(st.base());
     auto *base = static_cast<std::byte *>(st.base());
-    waiter_slot &s = *reinterpret_cast<waiter_slot *>(base + h.readers + h.max_readers * sizeof(reader_entry));
+    waiter_slot &s = *reinterpret_cast<waiter_slot *>(base + shape_of(h).waiters);
     // Above INT_MAX on Linux and not a multiple of 4 on Windows: no process has this pid.
     s.owner_start = 12345;
     s.owner_pidns = detail::current_pidns();
@@ -1062,33 +1063,21 @@ TEST_CASE("a send under the wait policy still times out") {
     static_cast<void>(unlink(name));
 }
 
-TEST_CASE("a reader whose mark is not its own start and pid is never released") {
-    const std::string name = unique("stream-release-mark");
+TEST_CASE("a release send passes a lossless reader that never marked itself") {
+    const std::string name = unique("stream-release-unmarked");
     stream st = make(name, 4);
     auto reader = st.reader(read_mode::lossless, start_at::newest);
     auto sender = st.sender();
     REQUIRE((reader && sender));
-    reader_entry &e = lossless_entry(st);
-    CHECK(e.release_mark == e.owner_start);
-    CHECK(e.release_pid == e.owner_pid);
+    std::memset(reinterpret_cast<std::byte *>(&lossless_entry(st)) + 32, 0, 32);
     fall_behind(st, *sender, *reader);
-    for (const std::uint64_t mark : {std::uint64_t{0}, e.owner_start + 1}) {
-        CAPTURE(mark);
-        detail::atomic(e.release_mark).store(mark, std::memory_order_release);
-        const auto sent = send(*sender, 5, 0.0, on_full::release);
-        REQUIRE_FALSE(sent);
-        CHECK(sent.error().code == status::timeout);
-        CHECK(release_floor(st) == 0);
-    }
-    detail::atomic(e.release_mark).store(e.owner_start, std::memory_order_release);
-    for (const std::uint32_t pid : {std::uint32_t{0}, e.owner_pid + 1}) {
-        CAPTURE(pid);
-        detail::atomic(e.release_pid).store(pid, std::memory_order_release);
-        const auto sent = send(*sender, 5, 0.0, on_full::release);
-        REQUIRE_FALSE(sent);
-        CHECK(sent.error().code == status::timeout);
-        CHECK(release_floor(st) == 0);
-    }
+    const auto sent = send(*sender, 5, 0.05, on_full::release);
+    REQUIRE(sent);
+    CHECK(release_floor(st) == 2);
+    const auto released = receive(*reader);
+    REQUIRE_FALSE(released);
+    CHECK(released.error().code == status::released);
+    CHECK(reader->missed() == 4);
     static_cast<void>(unlink(name));
 }
 
@@ -1167,7 +1156,7 @@ TEST_CASE("a failed copy above the floor is still corrupt") {
     REQUIRE(receive(*reader));
     REQUIRE(send(*sender, 6, 0.0));
     const stream_header &h = header_of(st);
-    std::byte *slot = static_cast<std::byte *>(st.base()) + h.slots + 6 % h.capacity * h.slot_size;
+    std::byte *slot = static_cast<std::byte *>(st.base()) + shape_of(h).slots + 6 % h.capacity * h.slot_size;
     detail::atomic(*reinterpret_cast<std::uint64_t *>(slot)).store(2 * (6 + h.capacity) + 2);
     const auto got = receive(*reader);
     REQUIRE_FALSE(got);
@@ -1207,7 +1196,7 @@ TEST_CASE("a released reader resumes at the floor when it read write_pos before 
     // callback, which runs before the read of write_pos, so the floor and the slot of position 1 are forged.
     stream_header &h = header_of(st);
     detail::atomic(h.release_floor).store(7, std::memory_order_release);
-    std::byte *slot = static_cast<std::byte *>(st.base()) + h.slots + 1 * h.slot_size;
+    std::byte *slot = static_cast<std::byte *>(st.base()) + shape_of(h).slots + 1 * h.slot_size;
     detail::atomic(*reinterpret_cast<std::uint64_t *>(slot)).store(2 * 5 + 2);
     const auto released = receive(*reader);
     REQUIRE_FALSE(released);

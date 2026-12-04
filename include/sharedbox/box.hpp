@@ -59,7 +59,7 @@ struct header {
     std::uint16_t reserved1;
     std::uint32_t record_size;
     std::uint32_t record;
-    std::uint32_t tail;
+    std::uint32_t reserved2;
     // Bytes of the description table after the waiter slots.
     std::uint32_t types_size;
     // Bytes of the metadata area, 0 for none.
@@ -85,7 +85,7 @@ static_assert(offsetof(header, seq) == 64 && offsetof(header, writer_pid) == 72 
               offsetof(header, sleepers) == 84);
 static_assert(offsetof(header, field_count) == 88 && offsetof(header, reserved1) == 90 &&
               offsetof(header, record_size) == 92 && offsetof(header, record) == 96 &&
-              offsetof(header, tail) == 100 && offsetof(header, types_size) == 104 &&
+              offsetof(header, reserved2) == 100 && offsetof(header, types_size) == 104 &&
               offsetof(header, metadata_size) == 108 && offsetof(header, metadata) == 112 &&
               offsetof(header, metadata_head) == 120);
 static_assert(sizeof(stored_field) == 8 && alignof(stored_field) == 4);
@@ -167,7 +167,7 @@ struct box_layout {
             return status::corrupt;
         if (h.field_count == 0 || h.field_count > max_fields)
             return status::corrupt;
-        if (h.tail != header_size || h.record % record_alignment != 0)
+        if (h.record % record_alignment != 0)
             return status::corrupt;
         const std::uint64_t slots_end = tail_end(h.field_count, h.common.waiter_slots);
         const std::uint64_t record_end = std::uint64_t{h.record} + h.record_size;
@@ -738,7 +738,6 @@ inline result<handle> create_impl(std::string_view name, std::span<const field_s
     h.field_count = count;
     h.record_size = record_size;
     h.record = record;
-    h.tail = header_size;
     h.types_size = static_cast<std::uint32_t>(types.size());
     h.metadata_size = static_cast<std::uint32_t>(area_size);
     h.metadata = area_at;

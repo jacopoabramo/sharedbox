@@ -3,6 +3,7 @@
 #include <doctest/doctest.h>
 #include <sharedbox/sharedbox.hpp>
 
+#include "stream_shape.hpp"
 #include "table_builder.hpp"
 #include "unique.hpp"
 
@@ -59,8 +60,6 @@ TEST_CASE("a new stream is format 2.0, and opens with the same shape") {
     CHECK(h.common.layout_major == layout_major);
     CHECK(h.common.layout_minor == 0);
     CHECK(h.common.waiter_slots == 3);
-    CHECK(h.readers == stream_header_size);
-    CHECK(h.slots % 64 == 0);
     CHECK(h.slot_size == 64);
     auto opened = stream::open(name, seconds(1.0));
     REQUIRE(opened);
@@ -73,7 +72,31 @@ TEST_CASE("a new stream is format 2.0, and opens with the same shape") {
     static_cast<void>(unlink(name));
 }
 
-TEST_CASE("a stream without metadata keeps the 1.3 bytes") {
+TEST_CASE("open computes the reader table, slots and types offsets") {
+    const std::string name = unique("stream-computed");
+    auto made = stream::create(name, {}, entry_of(kind_int, 8), 4, 3, 1);
+    REQUIRE(made);
+    auto sender = made->sender();
+    auto reader = made->reader(read_mode::lossless, start_at::oldest);
+    REQUIRE((sender && reader));
+    const std::int64_t value = 7;
+    REQUIRE(sender->send(std::as_bytes(std::span{&value, 1}), seconds(1.0)));
+    std::int64_t got = 0;
+    REQUIRE(reader->receive(std::as_writable_bytes(std::span{&got, 1}), seconds(1.0)));
+    CHECK(got == value);
+    const auto *bytes = static_cast<const std::byte *>(made->base());
+    for (std::size_t i = 80; i < 104; ++i)
+        CHECK(bytes[i] == std::byte{0});
+    std::uint64_t first_seq = 0;
+    std::memcpy(&first_seq, bytes + 576, sizeof first_seq);
+    CHECK(first_seq != 0);
+    const auto opened = stream::open(name, seconds(1.0));
+    REQUIRE(opened);
+    CHECK(opened->capacity() == 4);
+    static_cast<void>(unlink(name));
+}
+
+TEST_CASE("a stream without metadata keeps its metadata bytes zero") {
     const std::string name = unique("stream-no-meta");
     auto made = stream::create(name, {}, entry_of(kind_int, 8), 4, 2, 1);
     REQUIRE(made);
@@ -81,7 +104,7 @@ TEST_CASE("a stream without metadata keeps the 1.3 bytes") {
     CHECK(h.metadata_size == 0);
     CHECK(h.metadata == 0);
     CHECK(h.metadata_head == 0);
-    CHECK(h.common.size == detail::round_up(h.types + h.types_size, page_size));
+    CHECK(h.common.size == detail::round_up(shape_of(h).types + h.types_size, page_size));
     CHECK(made->size() == h.common.size);
     CHECK(made->metadata_head() == 0);
     static_cast<void>(unlink(name));
@@ -147,8 +170,6 @@ TEST_CASE("a stream header that does not match its mapping is refused") {
     CHECK(with(h.slot_size, std::uint64_t{128}) == status::corrupt);
     CHECK(with(h.max_readers, std::uint32_t{0}) == status::corrupt);
     CHECK(with(h.common.waiter_slots, std::uint16_t{2}) == status::corrupt);
-    CHECK(with(h.slots, h.slots + 64) == status::corrupt);
-    CHECK(with(h.types, h.types + 8) == status::corrupt);
     CHECK(with(h.types_size, std::uint32_t{4}) == status::corrupt);
     CHECK(with(h.item_entry, entry_of(13, 8)) == status::corrupt);
     CHECK(with(h.common.layout_major, std::uint16_t{3}) == status::layout);
@@ -192,9 +213,6 @@ TEST_CASE("a ring that ends past 4 GiB passes the geometry check") {
     h.common.waiter_slots = 9;
     detail::stream_shape shape;
     REQUIRE(detail::stream_shape_of(h.capacity, h.slot_size, h.max_readers, 0, shape));
-    h.readers = shape.readers;
-    h.slots = shape.slots;
-    h.types = shape.types;
     CHECK(shape.size > std::uint64_t{4} << 30);
     CHECK(detail::stream_layout::check_geometry(h, shape.size) == status::ok);
 }

@@ -43,7 +43,7 @@ TEST_CASE("a new box is format 2.0") {
     CHECK(h.common.layout_major == 2);
     CHECK(h.common.layout_minor == 0);
     CHECK(h.common.reserved0 == 0);
-    CHECK(h.tail == header_size);
+    CHECK(h.reserved2 == 0);
     CHECK(owner->major_version() == 2);
     auto other = handle::open(name, seconds(1.0));
     REQUIRE(other);
@@ -139,7 +139,6 @@ TEST_CASE("the record limit") {
     header h{};
     h.common.waiter_slots = 1;
     h.field_count = 1;
-    h.tail = header_size;
     h.record = 192;
     h.record_size = static_cast<std::uint32_t>(max_mapping_size - 192);
     CHECK(detail::box_layout::check_geometry(h, max_mapping_size) == status::ok);
@@ -218,7 +217,6 @@ TEST_CASE("a box without metadata keeps its metadata bytes zero") {
     reference.field_count = 2;
     reference.record_size = 32;
     reference.record = 320;
-    reference.tail = header_size;
     CHECK(std::memcmp(&reference, owner->base(), sizeof reference) == 0);
     std::vector<std::byte> tail(reference.record - header_size);
     const stored_field table[2] = {{0, 8u | std::uint32_t{kind_int} << 24},

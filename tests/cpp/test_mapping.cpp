@@ -89,7 +89,6 @@ TEST_CASE("checks on open") {
         field = saved;
         return rc;
     };
-    CHECK(forged(h.tail, 136u) == status::corrupt);
     // Not 64-byte aligned.
     CHECK(forged(h.record, 2248u) == status::corrupt);
     // Aligned, but the record starts where the mapping ends.
@@ -126,7 +125,6 @@ TEST_CASE("geometry limits") {
     header h{};
     h.field_count = 1;
     h.common.waiter_slots = 1;
-    h.tail = sharedbox::header_size;
     h.common.size = mapped;
     h.common.magic = sharedbox::box_magic;
     h.common.layout_major = sharedbox::layout_major;
