@@ -177,6 +177,26 @@ TEST_CASE("a list field takes its length and used slots, and read_used copies on
     static_cast<void>(unlink(name));
 }
 
+TEST_CASE("read_used never returns the padding of a str whose stored length is past its capacity") {
+    const std::string name = unique("values-str-padding");
+    const field_spec fields[1] = {{0, 5, kind_str}};
+    auto box = handle::create(name, fields, 16, 1, 4, {});
+    REQUIRE(box.has_value());
+    const auto held = box->begin_record_write(sharedbox::seconds(1.0));
+    REQUIRE(held.has_value());
+    const std::uint32_t length = 8;
+    std::memcpy(box->held_bytes(*held, 0).data(), &length, sizeof length);
+    const std::uint16_t changed[1] = {0};
+    box->end_record_write(*held, changed);
+    std::byte got[16];
+    std::memset(got, 0xEE, sizeof got);
+    REQUIRE(box->read_record_used(got).has_value());
+    CHECK(std::memcmp(got, &length, sizeof length) == 0);
+    for (std::size_t i = 4 + 5; i < 12; ++i)
+        CHECK(got[i] == std::byte{0xEE});
+    static_cast<void>(unlink(name));
+}
+
 TEST_CASE("large copies run the wait hooks once around themselves") {
     // 1 Mi ints: 8 MiB and 8 bytes, three copy chunks.
     const std::uint32_t capacity = max_capacity;
