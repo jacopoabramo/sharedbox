@@ -310,6 +310,34 @@ inline bool free_entry(stream_header &h, reader_entry &e, owner_word w) noexcept
     return true;
 }
 
+// Counts a lossless reader in lossless_readers, then stores mode as entry e's guard word for claimed, the word
+// of the claim whose owned form the entry must still hold; false, with the count taken back, when the entry
+// left that claim first, as when a scan judged the claimer dead and freed it. The count comes first so that
+// a claimer killed in between leaves it too high, never too low.
+inline bool store_mode(stream_header &h, reader_entry &e, owner_word claimed, read_mode mode) noexcept {
+    const std::uint64_t owned = owner_word::pack(claimed.pid(), claimed.gen(), owner_state::owned).bits();
+    const std::uint32_t guard = guard_word::pack(claimed.gen(), static_cast<std::uint8_t>(mode)).bits();
+    std::uint32_t *count = mode == read_mode::lossless ? &h.lossless_readers : nullptr;
+    if (count != nullptr)
+        atomic(*count).fetch_add(1, std::memory_order_seq_cst);
+    // The compare-and-swap replaces only the value read while the entry is this claim's, so a late store
+    // never overwrites the guard word of the entry's next owner; a guard a killed owner left is replaced.
+    std::uint32_t seen = atomic(e.mode).load(std::memory_order_seq_cst);
+    while (atomic(e.owner).load(std::memory_order_seq_cst) == owned) {
+        if (!atomic(e.mode).compare_exchange_weak(seen, guard, std::memory_order_seq_cst,
+                                                  std::memory_order_seq_cst))
+            continue;
+        if (atomic(e.owner).load(std::memory_order_seq_cst) == owned)
+            return true;
+        // Freed after the check: whoever takes the guard word back subtracts what it counted.
+        count = take_back_mode(h, e, claimed.gen());
+        break;
+    }
+    if (count != nullptr)
+        atomic(*count).fetch_sub(1, std::memory_order_seq_cst);
+    return false;
+}
+
 // Finishes every entry free that stalled and frees every entry whose owner has exited, then adds 1 to
 // readers_epoch if it freed or finished any.
 inline void free_dead_entries(stream_header &h, std::span<reader_entry> entries) noexcept {
@@ -933,25 +961,26 @@ inline result<stream_reader> stream::reader(read_mode mode, start_at start) {
     for (std::uint32_t i = 0; i < s.max_readers; ++i) {
         reader_entry &e = s.readers[i];
         std::optional<detail::owner_word> claiming;
-        // A claimer judged dead and freed between its claim and its seal claims again.
-        do
+        std::uint64_t r = 0;
+        // A claimer judged dead and freed before its mode is stored claims again.
+        for (;;) {
             claiming = detail::claim_free(detail::entry_record(e));
-        while (claiming && !detail::seal(detail::entry_record(e), *claiming));
+            if (!claiming)
+                break;
+            if (!detail::seal(detail::entry_record(e), *claiming))
+                continue;
+            const std::uint64_t w = detail::atomic(h.write_pos).load(std::memory_order_acquire);
+            r = start == start_at::newest ? (w == 0 ? 0 : w - 1) : (w > s.capacity ? w - s.capacity : 0);
+            // A reader below the floor would be released at its first receive.
+            if (mode == read_mode::lossless)
+                r = (std::max)(r, detail::atomic(h.release_floor).load(std::memory_order_acquire));
+            // The position before the mode: the sender counts an entry once its mode says lossless.
+            detail::atomic(e.position).store(r, std::memory_order_release);
+            if (detail::store_mode(h, e, *claiming, mode))
+                break;
+        }
         if (!claiming)
             continue;
-        const std::uint64_t w = detail::atomic(h.write_pos).load(std::memory_order_acquire);
-        std::uint64_t r = start == start_at::newest ? (w == 0 ? 0 : w - 1) : (w > s.capacity ? w - s.capacity : 0);
-        // A reader below the floor would be released at its first receive.
-        if (mode == read_mode::lossless)
-            r = (std::max)(r, detail::atomic(h.release_floor).load(std::memory_order_acquire));
-        // The position before the mode: the sender counts an entry once its mode says lossless.
-        detail::atomic(e.position).store(r, std::memory_order_release);
-        // The count first: a claimer killed in between leaves it too high, never too low.
-        if (mode == read_mode::lossless)
-            detail::atomic(h.lossless_readers).fetch_add(1, std::memory_order_seq_cst);
-        detail::atomic(e.mode).store(
-            detail::guard_word::pack(claiming->gen(), static_cast<std::uint8_t>(mode)).bits(),
-            std::memory_order_release);
         detail::atomic(h.readers_epoch).fetch_add(1, std::memory_order_seq_cst);
         // With the fence the sender issues after each send, the sender's next gate sees this reader
         // before it can overwrite a slot this reader has read; see send_with.
