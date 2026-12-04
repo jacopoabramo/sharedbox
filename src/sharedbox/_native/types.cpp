@@ -130,12 +130,12 @@ void store_new_item(PyObject *container, bool is_list, std::uint32_t index, PyOb
 }
 
 // The int64 stored after the value of a timed.
-constexpr detail::type_ref timestamp_type{kind_int, 8, 8, detail::no_node};
+constexpr detail::type_ref timestamp_type{kind_int, 8, 8, 0, detail::no_node};
 
 std::size_t timestamp_at(const detail::type_ref &value) { return (std::size_t{value.size} + 7) & ~std::size_t{7}; }
 
 field_spec desc_of(const detail::type_ref &t) {
-    return {0, detail::prefixed(t.kind) ? t.size - 4 : t.size, t.kind};
+    return {0, detail::prefixed(t.kind) ? t.capacity : t.size, t.kind};
 }
 
 // A bool, int, float or str stored at data, as a new reference, or nullptr with a Python error set.
@@ -153,7 +153,7 @@ PyObject *decode_plain(const detail::type_ref &t, const std::byte *data, const s
         return PyFloat_FromDouble(load<double>(data));
     default: {
         const auto length = load<std::uint32_t>(data);
-        if (length > t.size - 4)
+        if (length > t.capacity)
             corrupt(name);
         return PyUnicode_DecodeUTF8(reinterpret_cast<const char *>(data + 4), length, "replace");
     }
@@ -289,15 +289,15 @@ Types::Types(const std::vector<std::tuple<std::uint32_t, std::uint32_t, std::uin
       set_type_(reinterpret_cast<PyTypeObject *>(nb::type<NativeSet>().ptr())),
       dict_type_(reinterpret_cast<PyTypeObject *>(nb::type<NativeDict>().ptr())) {
     check_names(labels_, fields.size());
-    std::vector<std::uint32_t> entries;
+    std::vector<stored_field> entries;
     entries.reserve(fields.size());
     for (const auto &[offset, capacity, kind] : fields) {
-        if (capacity > capacity_mask || kind > 255)
-            throw std::invalid_argument("a field's capacity or kind is out of range");
-        entries.push_back(capacity | kind << kind_shift);
+        if (kind > 255)
+            throw std::invalid_argument("a field's kind is out of range");
+        entries.push_back(detail::stored_entry({offset, capacity, static_cast<std::uint8_t>(kind)}));
     }
     const auto *bytes = reinterpret_cast<const std::byte *>(table_.data());
-    if (tree_.parse({bytes, table_.size()}, entries, true) != status::ok)
+    if (tree_.parse_filling({bytes, table_.size()}, entries) != status::ok)
         throw std::invalid_argument("the description table does not pass the layout's checks");
     for (std::size_t i = 0; i < fields.size(); ++i)
         if (!detail::kind_known(tree_.field(static_cast<std::uint16_t>(i)).kind))
@@ -668,7 +668,7 @@ std::span<const std::byte> Types::encode(std::uint32_t index, PyObject *value, E
     if (t.kind <= kind_ref)
         return sharedbox::encode(desc_of(t), name, value, buffer);
     if (t.kind == kind_decimal) {
-        const std::string text = scalars::decimal_text(value, t.size - 4, name);
+        const std::string text = scalars::decimal_text(value, t.capacity, name);
         std::byte *out = buffer.reserve(text.size());
         std::memcpy(out, text.data(), text.size());
         return {out, text.size()};
@@ -763,7 +763,7 @@ nb::object Types::decode(std::uint32_t index, std::span<const std::byte> bytes,
         return decode_max_array(t, bytes.data(), owned, name);
     }
     // A list, set or dict is read as its length and the slots it uses, so it may be shorter than its size.
-    const bool fits = detail::prefixed(t.kind)        ? bytes.size() <= t.size - 4
+    const bool fits = detail::prefixed(t.kind)        ? bytes.size() <= t.capacity
                       : detail::is_collection(t.kind) ? bytes.size() <= t.size
                                                       : bytes.size() == t.size;
     if (!fits)
@@ -897,7 +897,7 @@ void Types::encode_plain(const detail::type_ref &t, PyObject *value, std::byte *
         return;
     }
     if (t.kind == kind_decimal) {
-        const std::string text = scalars::decimal_text(value, t.size - 4, where.name);
+        const std::string text = scalars::decimal_text(value, t.capacity, where.name);
         put(out, static_cast<std::uint32_t>(text.size()));
         if (!text.empty())
             std::memcpy(out + 4, text.data(), text.size());
@@ -1117,7 +1117,7 @@ nb::object Types::decode_stored(const detail::type_ref &t, const std::byte *data
         std::size_t size = t.size;
         if (detail::prefixed(t.kind)) {
             const auto length = load<std::uint32_t>(data);
-            if (length > t.size - 4)
+            if (length > t.capacity)
                 corrupt(where.name);
             data += 4;
             size = length;
@@ -1140,7 +1140,7 @@ nb::object Types::decode_stored(const detail::type_ref &t, const std::byte *data
     }
     if (t.kind == kind_decimal) {
         const auto length = load<std::uint32_t>(data);
-        if (length > t.size - 4)
+        if (length > t.capacity)
             corrupt(where.name);
         PyObject *value = scalars::decode(kind_decimal, {data + 4, length}, where.name);
         if (value == nullptr)

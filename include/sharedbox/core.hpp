@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <complex>
@@ -93,10 +94,8 @@ inline constexpr std::uint32_t page_size = 4096;
 inline constexpr double max_timeout = 86400.0;
 // The version of sbx_handle that to_capsule writes, for every kind of segment.
 inline constexpr std::uint32_t handle_version = 1;
-inline constexpr std::uint32_t kind_shift = 24;
-inline constexpr std::uint32_t capacity_mask = (std::uint32_t{1} << kind_shift) - 1;
-// A description's offset is the low 24 bits of a field entry, so the table holds at most 16 MiB.
-inline constexpr std::uint32_t max_types_size = capacity_mask + 1;
+// The most bytes a description table holds.
+inline constexpr std::uint32_t max_types_size = std::uint32_t{1} << 24;
 inline constexpr std::uint32_t max_type_depth = 16;
 
 inline constexpr std::uint8_t kind_bool = 0;
@@ -123,7 +122,7 @@ inline constexpr std::uint8_t kind_float16 = 20;
 inline constexpr std::uint8_t kind_float32 = 21;
 inline constexpr std::uint8_t kind_complex64 = 22;
 inline constexpr std::uint8_t kind_datetime64 = 23;
-// From here on a field entry's low 24 bits are the offset of the field's description, not a size.
+// From here on an entry's extra is the offset of the type's description.
 inline constexpr std::uint8_t first_described_kind = 64;
 inline constexpr std::uint8_t kind_enum = 64;
 inline constexpr std::uint8_t kind_flag = 65;
@@ -220,6 +219,25 @@ struct box_ref {
     std::uint64_t schema_hash;
     char name[name_max];
 };
+
+// An entry of a box's field table, of a description body or of a stream's item: where the value starts in
+// its parent, its span (the bytes it takes and its alignment, 1 << align_log2), its kind, and extra: the
+// capacity of a str, bytes or decimal, the offset of the description from kind 64 on, else 0. A reader
+// that does not know the kind keeps the value as opaque bytes of that span.
+struct stored_field {
+    std::uint32_t offset;
+    std::uint32_t size;
+    std::uint8_t kind;
+    std::uint8_t align_log2;
+    std::uint16_t reserved;
+    std::uint32_t extra;
+};
+
+static_assert(std::is_standard_layout_v<stored_field> && std::is_trivially_copyable_v<stored_field>);
+static_assert(sizeof(stored_field) == 16 && alignof(stored_field) == 4);
+static_assert(offsetof(stored_field, offset) == 0 && offsetof(stored_field, size) == 4 &&
+              offsetof(stored_field, kind) == 8 && offsetof(stored_field, align_log2) == 9 &&
+              offsetof(stored_field, reserved) == 10 && offsetof(stored_field, extra) == 12);
 
 // The head of one description in the table of a box segment. A description is this head, a body
 // that depends on kind, and zero padding to a multiple of 8 bytes.
@@ -1023,11 +1041,13 @@ inline constexpr std::uint32_t no_node = UINT32_MAX;
 inline constexpr std::uint32_t attr_absent = UINT32_MAX;
 
 // The type of a field or member: its kind, the bytes and alignment it takes in the record, a length prefix
-// included, and for a described kind the node holding the rest.
+// included, the declared capacity of a str, bytes or decimal (else 0), and for a described kind the node
+// holding the rest. A kind this header does not know has no node.
 struct type_ref {
     std::uint8_t kind = 0;
     std::uint32_t size = 0;
     std::uint32_t alignment = 1;
+    std::uint32_t capacity = 0;
     std::uint32_t node = no_node;
 };
 
@@ -1064,6 +1084,8 @@ struct type_node {
     std::uint8_t ndim = 0;
     // A timed, or a type with a member that has one: the walk that replaces marks goes only where this is set.
     bool timed = false;
+    // A type with a member, at any depth, of a kind this header does not know.
+    bool holds_unknown = false;
 };
 
 struct type_counts {
@@ -1106,14 +1128,14 @@ class type_parser;
 // fixed once parse returns. Movable, not copyable; copy() parses the same bytes into another table.
 class type_table {
 public:
-    // Copies table and checks it with the field entries, capacity_and_kind as stored. max_arrays lets a
-    // max_array be an entry's type, or a member reached from one through records and tuples alone, as a
-    // stream item's or a box's table may hold it. On failure the table is left empty.
-    status parse(std::span<const std::byte> table, std::span<const std::uint32_t> entries,
-                 bool max_arrays = false) noexcept;
-    status copy(type_table &out) const noexcept {
-        return out.parse(bytes(), {entries_.get(), field_count_}, max_arrays_);
-    }
+    // Copies table and checks it with the entries as stored: every entry, top-level and member, against what
+    // its kind's encoding gives. A kind this header does not know is kept as opaque bytes of its span, at any
+    // depth. On failure the table is left empty.
+    status parse(std::span<const std::byte> table, std::span<const stored_field> entries) noexcept;
+    // As parse, for a creator: sets the span of each top-level entry of a known kind from its kind, extra and
+    // description, then checks as parse. A size the entry already holds is checked, not replaced.
+    status parse_filling(std::span<const std::byte> table, std::span<stored_field> entries) noexcept;
+    status copy(type_table &out) const noexcept { return out.parse(bytes(), {entries_.get(), field_count_}); }
 
     std::span<const std::byte> bytes() const noexcept { return {bytes_.get(), size_}; }
     std::uint32_t node_count() const noexcept { return node_count_; }
@@ -1124,18 +1146,19 @@ public:
     std::uint64_t number(std::uint32_t i) const noexcept { return numbers_[i]; }
     const std::uint64_t &numbers_view(std::uint32_t i) const noexcept { return numbers_[i]; }
     const literal_value &literal(std::uint32_t i) const noexcept { return literals_[i]; }
-    // The last kind this header does not know that parse met, kept as opaque bytes or refused with
-    // status::unsupported, even when parse failed; 0 for none.
+    // The last kind this header does not know that parse met, kept as opaque bytes, even when parse failed; 0
+    // for none.
     std::uint8_t unknown_kind() const noexcept { return unknown_kind_; }
 
 private:
     friend class type_parser;
+    status parse_entries(std::span<const std::byte> table, std::span<const stored_field> entries,
+                         bool fill) noexcept;
     std::uint8_t unknown_kind_ = 0;
     std::unique_ptr<std::byte[]> bytes_;
     std::uint32_t size_ = 0;
-    std::unique_ptr<std::uint32_t[]> entries_;
+    std::unique_ptr<stored_field[]> entries_;
     std::uint16_t field_count_ = 0;
-    bool max_arrays_ = false;
     std::uint32_t node_count_ = 0;
     std::unique_ptr<type_ref[]> fields_;
     std::unique_ptr<type_node[]> nodes_;
@@ -1147,21 +1170,18 @@ private:
 
 // Walks the descriptions the field entries reach and checks each. With out null it only counts, so the
 // table's arrays can be sized; the second walk, in the same order, fills them and checks the layout of
-// members, which needs their types.
+// members and every entry's span, which need their types. With fill, a top-level entry's span is not
+// checked, except a size it holds, since the creator has not set it yet.
 class type_parser {
 public:
-    type_parser(std::span<const std::byte> table, std::uint64_t *seen, type_table *out, bool max_arrays) noexcept
-        : table_(table), seen_(seen), out_(out), max_arrays_(max_arrays) {}
+    type_parser(std::span<const std::byte> table, std::uint64_t *seen, type_table *out, bool fill) noexcept
+        : table_(table), seen_(seen), out_(out), fill_(fill) {}
 
     type_counts counts;
     std::uint8_t unknown_kind = 0;
 
-    status field(std::uint32_t entry, type_ref &out) noexcept {
-        const auto kind = static_cast<std::uint8_t>(entry >> kind_shift);
-        const std::uint32_t low = entry & capacity_mask;
-        if (!described(kind))
-            return fixed(kind, low, true, out);
-        return describe(kind, low, no_parent, 1, true, true, max_arrays_, out);
+    status field(const stored_field &e, type_ref &out) noexcept {
+        return entry(e, no_parent, 0, true, true, true, out);
     }
 
 private:
@@ -1195,29 +1215,42 @@ private:
         void skip(std::size_t n) noexcept { static_cast<void>(text(n)); }
     };
 
-    status fixed(std::uint8_t kind, std::uint32_t low, bool top, type_ref &out) noexcept {
-        if (!kind_known(kind) || described(kind)) {
-            unknown_kind = kind;
-            // A field of a kind this header does not know keeps its bytes; a member cannot, since nothing
-            // says where the next one starts.
-            if (!top)
-                return status::unsupported;
-            if (low == 0 || low > max_capacity)
+    // Reads the type of entry e, at depth below the description at parent, and checks e's span against it. A
+    // kind this header does not know is the span alone: an alignment up to 64, which the offset is a multiple
+    // of, and at least one byte; whether it fits its parent apart from its siblings is the parent's check.
+    status entry(const stored_field &e, std::uint32_t parent, std::uint32_t depth, bool top, bool array_ok,
+                 bool max_ok, type_ref &out) noexcept {
+        if (e.reserved != 0 || e.align_log2 > 6)
+            return status::corrupt;
+        const std::uint32_t alignment = std::uint32_t{1} << e.align_log2;
+        if (!kind_known(e.kind)) {
+            unknown_kind = e.kind;
+            if (e.size == 0 || e.offset % alignment != 0)
                 return status::corrupt;
-            out = {kind, low, 1, no_node};
+            out = {e.kind, e.size, alignment, 0, no_node};
             return status::ok;
         }
+        const status rc = described(e.kind)
+                              ? describe(e.kind, e.extra, parent, depth + 1, top, array_ok, max_ok, out)
+                              : fixed(e.kind, e.extra, top, out);
+        if (rc != status::ok || out_ == nullptr)
+            return rc;
+        const bool size_ok = e.size == out.size || (fill_ && top && e.size == 0);
+        return size_ok && (alignment == out.alignment || (fill_ && top)) ? status::ok : status::corrupt;
+    }
+
+    status fixed(std::uint8_t kind, std::uint32_t extra, bool top, type_ref &out) noexcept {
         if (kind == kind_ref && !top)
             return status::corrupt;
         if (prefixed(kind)) {
-            if (low == 0 || low > max_capacity)
+            if (extra == 0 || extra > max_capacity)
                 return status::corrupt;
-            out = {kind, 4 + low, 4, no_node};
+            out = {kind, static_cast<std::uint32_t>(round_up(4 + std::uint64_t{extra}, 4)), 4, extra, no_node};
             return status::ok;
         }
-        if (low != fixed_capacity(kind))
+        if (extra != 0)
             return status::corrupt;
-        out = {kind, low, kind_alignment(kind), no_node};
+        out = {kind, fixed_capacity(kind), kind_alignment(kind), 0, no_node};
         return status::ok;
     }
 
@@ -1283,16 +1316,12 @@ private:
         return true;
     }
 
-    status member(const std::byte *entry, std::uint32_t parent, std::uint32_t depth, bool array_ok, bool max_ok,
+    status member(const std::byte *at, std::uint32_t parent, std::uint32_t depth, bool array_ok, bool max_ok,
                   type_member &out) noexcept {
-        std::uint32_t value = 0;
-        std::memcpy(&out.offset, entry, sizeof out.offset);
-        std::memcpy(&value, entry + 4, sizeof value);
-        const auto kind = static_cast<std::uint8_t>(value >> kind_shift);
-        const std::uint32_t low = value & capacity_mask;
-        if (!described(kind))
-            return fixed(kind, low, false, out.type);
-        return describe(kind, low, parent, depth + 1, false, array_ok, max_ok, out.type);
+        stored_field e;
+        std::memcpy(&e, at, sizeof e);
+        out.offset = e.offset;
+        return entry(e, parent, depth, false, array_ok, max_ok, out.type);
     }
 
     status describe(std::uint8_t kind, std::uint32_t at, std::uint32_t parent, std::uint32_t depth, bool top,
@@ -1303,7 +1332,7 @@ private:
     std::span<const std::byte> table_;
     std::uint64_t *seen_;
     type_table *out_;
-    bool max_arrays_;
+    bool fill_;
 };
 
 inline status type_parser::describe(std::uint8_t kind, std::uint32_t at, std::uint32_t parent, std::uint32_t depth,
@@ -1318,15 +1347,6 @@ inline status type_parser::describe(std::uint8_t kind, std::uint32_t at, std::ui
     std::memcpy(&head, start, sizeof head);
     if (head.kind != kind || head.size == 0)
         return status::corrupt;
-    if (!kind_known(kind)) {
-        unknown_kind = kind;
-        if (!top)
-            return status::unsupported;
-        if (!mark(at, 8))
-            return status::corrupt;
-        out = {kind, head.size, 1, no_node};
-        return status::ok;
-    }
     if ((head.flags != 0 && kind != kind_attr) || (kind == kind_array && !array_ok) ||
         (kind == kind_max_array && !max_ok))
         return status::corrupt;
@@ -1335,7 +1355,7 @@ inline status type_parser::describe(std::uint8_t kind, std::uint32_t at, std::ui
     type_node node{};
     node.at = at;
     node.count = head.count;
-    out = {kind, head.size, 1, index};
+    out = {kind, head.size, 1, 0, index};
     const std::byte *entries = nullptr;
     std::uint32_t entry_count = 0;
     bool members_take_arrays = false;
@@ -1378,7 +1398,7 @@ inline status type_parser::describe(std::uint8_t kind, std::uint32_t at, std::ui
             ok = head.count > 0 && head.count <= max_fields;
         entries = c.at;
         entry_count = head.count;
-        c.skip(std::size_t{head.count} * 8);
+        c.skip(std::size_t{head.count} * sizeof(stored_field));
         members_take_arrays = kind == kind_record || kind == kind_tuple || kind == kind_optional;
         if (ok && kind == kind_record)
             ok = names(c, head.count, node.names);
@@ -1387,7 +1407,7 @@ inline status type_parser::describe(std::uint8_t kind, std::uint32_t at, std::ui
         ok = head.count == 1;
         entries = c.at;
         entry_count = 1;
-        c.skip(8);
+        c.skip(sizeof(stored_field));
         members_take_arrays = true;
         break;
     case kind_attr: {
@@ -1403,7 +1423,7 @@ inline status type_parser::describe(std::uint8_t kind, std::uint32_t at, std::ui
              (!settable || (request && node.capacity == 1));
         entries = c.at;
         entry_count = head.count;
-        c.skip(std::size_t{head.count} * 8);
+        c.skip(std::size_t{head.count} * sizeof(stored_field));
         members_take_arrays = true;
         break;
     }
@@ -1412,10 +1432,11 @@ inline status type_parser::describe(std::uint8_t kind, std::uint32_t at, std::ui
     case kind_dict:
         ok = head.count == (kind == kind_dict ? 2 : 1);
         node.capacity = c.take<std::uint32_t>();
-        ok = ok && node.capacity > 0 && node.capacity <= max_capacity;
+        // The capacity is padded to 8 bytes, so the entries after it stay 8-aligned.
+        ok = ok && node.capacity > 0 && node.capacity <= max_capacity && c.take<std::uint32_t>() == 0;
         entries = c.at;
         entry_count = head.count;
-        c.skip(std::size_t{head.count} * 8);
+        c.skip(std::size_t{head.count} * sizeof(stored_field));
         break;
     case kind_array:
     case kind_max_array: {
@@ -1438,8 +1459,8 @@ inline status type_parser::describe(std::uint8_t kind, std::uint32_t at, std::ui
             if (ok && out_ != nullptr)
                 out_->numbers_[node.numbers + i] = dim;
         }
-        // A max_array's data starts with the 64-byte line of its stored shape.
-        ok = ok && total + (kind == kind_max_array ? 64 : 0) == head.size;
+        // A max_array's data starts with the 64-byte line of its stored shape, and the whole is padded to 64.
+        ok = ok && (kind == kind_max_array ? round_up(total + 64, 64) : total) == head.size;
         out.alignment = 64;
         break;
     }
@@ -1456,13 +1477,16 @@ inline status type_parser::describe(std::uint8_t kind, std::uint32_t at, std::ui
     counts.members += entry_count;
     for (std::uint32_t i = 0; i < entry_count; ++i) {
         type_member m;
-        if (const status rc =
-                member(entries + std::size_t{i} * 8, at, depth, members_take_arrays, members_take_max_arrays, m);
+        if (const status rc = member(entries + std::size_t{i} * sizeof(stored_field), at, depth,
+                                     members_take_arrays, members_take_max_arrays, m);
             rc != status::ok)
             return rc;
         if (out_ != nullptr) {
             out_->members_[node.members + i] = m;
-            node.timed = node.timed || (m.type.node != no_node && out_->nodes_[m.type.node].timed);
+            const type_node *inner = m.type.node != no_node ? &out_->nodes_[m.type.node] : nullptr;
+            node.timed = node.timed || (inner != nullptr && inner->timed);
+            node.holds_unknown =
+                node.holds_unknown || !kind_known(m.type.kind) || (inner != nullptr && inner->holds_unknown);
         }
     }
     if (out_ == nullptr)
@@ -1651,8 +1675,26 @@ inline status type_parser::place(std::uint8_t kind, const type_head &head, type_
     }
 }
 
-inline status type_table::parse(std::span<const std::byte> table, std::span<const std::uint32_t> entries,
-                                bool max_arrays) noexcept {
+inline status type_table::parse(std::span<const std::byte> table, std::span<const stored_field> entries) noexcept {
+    return parse_entries(table, entries, false);
+}
+
+inline status type_table::parse_filling(std::span<const std::byte> table,
+                                        std::span<stored_field> entries) noexcept {
+    if (const status rc = parse_entries(table, entries, true); rc != status::ok)
+        return rc;
+    for (std::uint16_t i = 0; i < field_count_; ++i) {
+        if (!kind_known(fields_[i].kind))
+            continue;
+        entries[i].size = entries_[i].size = fields_[i].size;
+        entries[i].align_log2 = entries_[i].align_log2 =
+            static_cast<std::uint8_t>(std::countr_zero(fields_[i].alignment));
+    }
+    return status::ok;
+}
+
+inline status type_table::parse_entries(std::span<const std::byte> table, std::span<const stored_field> entries,
+                                        bool fill) noexcept {
     *this = type_table{};
     if (table.size() % 8 != 0 || table.size() > max_types_size || entries.size() > max_fields)
         return status::corrupt;
@@ -1660,7 +1702,7 @@ inline status type_table::parse(std::span<const std::byte> table, std::span<cons
     const auto count = static_cast<std::uint16_t>(entries.size());
     const std::size_t words = (std::size_t{size} / 8 + 63) / 64 + 1;
     bytes_.reset(new (std::nothrow) std::byte[size + 1]);
-    entries_.reset(new (std::nothrow) std::uint32_t[count + 1u]);
+    entries_.reset(new (std::nothrow) stored_field[count + 1u]);
     fields_.reset(new (std::nothrow) type_ref[count + 1u]);
     std::unique_ptr<std::uint64_t[]> seen(new (std::nothrow) std::uint64_t[words]());
     if (bytes_ == nullptr || entries_ == nullptr || fields_ == nullptr || seen == nullptr) {
@@ -1672,9 +1714,8 @@ inline status type_table::parse(std::span<const std::byte> table, std::span<cons
     std::copy(entries.begin(), entries.end(), entries_.get());
     size_ = size;
     field_count_ = count;
-    max_arrays_ = max_arrays;
     const std::span<const std::byte> copy(bytes_.get(), size);
-    type_parser counter(copy, seen.get(), nullptr, max_arrays);
+    type_parser counter(copy, seen.get(), nullptr, fill);
     for (std::uint16_t i = 0; i < count; ++i) {
         type_ref ignored;
         if (const status rc = counter.field(entries[i], ignored); rc != status::ok) {
@@ -1697,7 +1738,7 @@ inline status type_table::parse(std::span<const std::byte> table, std::span<cons
     }
     node_count_ = n.nodes;
     std::fill_n(seen.get(), words, std::uint64_t{0});
-    type_parser filler(copy, seen.get(), this, max_arrays);
+    type_parser filler(copy, seen.get(), this, fill);
     for (std::uint16_t i = 0; i < count; ++i)
         if (const status rc = filler.field(entries[i], fields_[i]); rc != status::ok) {
             *this = type_table{};
@@ -2931,13 +2972,18 @@ public:
     std::uint32_t size() const noexcept { return ref_.size; }
     std::uint32_t alignment() const noexcept { return ref_.alignment; }
     bool described() const noexcept { return ref_.node != detail::no_node; }
+    // Whether the value, or a member of it at any depth, is of a kind this header does not know, so the value is
+    // opaque bytes.
+    bool holds_unknown() const noexcept {
+        return !detail::kind_known(ref_.kind) || (described() && node().holds_unknown);
+    }
     // enum, flag, literal: values; optional, list, set, timed 1; union, record, tuple: members; dict 2; attr:
     // the value type if it has one, plus the arguments; else 0.
     std::uint16_t count() const noexcept { return described() ? node().count : 0; }
     // str, bytes, decimal: bytes; list, set, dict: elements; else 0.
     std::uint32_t capacity() const noexcept {
         if (detail::prefixed(ref_.kind))
-            return ref_.size - 4;
+            return ref_.capacity;
         return described() ? node().capacity : 0;
     }
     // list, set, dict: where the first slot starts and how many bytes each takes.

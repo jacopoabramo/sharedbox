@@ -5,6 +5,7 @@ from typing import Annotated
 
 import numpy as np
 import pytest
+from forged_open import raw_bytes
 
 from sharedbox import (
     Capacity,
@@ -24,7 +25,7 @@ from sharedbox._native import (
     WaiterSlotsFullError,
     WouldBlock,
 )
-from sharedbox._types import Table, parse
+from sharedbox._stream import item_of
 
 LOSSLESS, LOSSY, LATEST = 1, 2, 3
 
@@ -35,15 +36,10 @@ class Point:
     label: Annotated[str, Capacity(8)]
 
 
-def item(hint: object) -> tuple[Types, int, int]:
+def item(hint: object) -> tuple[Types, bytes, int]:
     """Return the one-field Types, item entry and schema hash `_stream.py` builds for `hint`."""
-    spec = parse(hint, "item")
-    table = Table()
-    low = table.describe(spec) if spec.described else spec.entry_low
-    types = Types(
-        [(0, low, spec.code)], ["item"], bytes(table.data), table.info, table.bytearrays
-    )
-    return types, low | spec.code << 24, hash(spec.text) & 0xFFFFFFFFFFFFFFFF
+    built = item_of(hint, "item")
+    return built.types, built.entry, built.schema_hash
 
 
 def create(name: str, hint: object, capacity: int = 4, max_readers: int = 2) -> Stream:
@@ -136,6 +132,18 @@ def test_attach_checks_the_item_type(unique_name: str) -> None:
     other, entry, schema = item(float)
     with pytest.raises(SchemaMismatchError, match="another item type"):
         Stream.attach(unique_name, other, entry, schema)
+    stream.close()
+
+
+def test_attach_refuses_an_item_of_an_unknown_kind(unique_name: str) -> None:
+    """Raise SchemaMismatchError naming the kind for an item of a kind this sharedbox does not know."""
+    stream = create(unique_name, int)
+    # The item entry is at 80 of the header, its kind byte at 88.
+    with raw_bytes(unique_name) as view:
+        view[88] = 30
+    types, entry, schema = item(int)
+    with pytest.raises(SchemaMismatchError, match="holds a value of kind 30, which"):
+        Stream.attach(unique_name, types, entry, schema)
     stream.close()
 
 

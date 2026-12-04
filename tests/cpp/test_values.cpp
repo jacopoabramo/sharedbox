@@ -35,7 +35,7 @@ std::array<std::byte, 16> datetime_bytes(std::int64_t micros, std::int16_t offse
 table_builder int_list(std::uint32_t capacity) {
     table_builder t;
     t.head(kind_list, 1, 8 + 8 * capacity);
-    t.put(capacity);
+    t.capacity(capacity);
     t.entry(8, kind_int, 8);
     t.pad();
     return t;
@@ -97,7 +97,7 @@ TEST_CASE("positions, tags, presence and lengths stay below their counts") {
     t.entry(8, kind_int, 8);
     t.entry(8, kind_float, 8);
     const std::uint32_t list_at = t.head(kind_list, 1, 32);
-    t.put(std::uint32_t{3});
+    t.capacity(3);
     t.entry(8, kind_int, 8);
     t.pad();
     const std::string name = unique("values-enum");
@@ -174,6 +174,26 @@ TEST_CASE("a list field takes its length and used slots, and read_used copies on
     std::memcpy(bytes, &two, 4);
     CHECK(box->write({&v, 1}, sharedbox::seconds(1.0)).error().code == status::range);
     CHECK(box->read_used(1, got).error().code == status::range);
+    static_cast<void>(unlink(name));
+}
+
+TEST_CASE("read_used never returns the padding of a str whose stored length is past its capacity") {
+    const std::string name = unique("values-str-padding");
+    const field_spec fields[1] = {{0, 5, kind_str}};
+    auto box = handle::create(name, fields, 16, 1, 4, {});
+    REQUIRE(box.has_value());
+    const auto held = box->begin_record_write(sharedbox::seconds(1.0));
+    REQUIRE(held.has_value());
+    const std::uint32_t length = 8;
+    std::memcpy(box->held_bytes(*held, 0).data(), &length, sizeof length);
+    const std::uint16_t changed[1] = {0};
+    box->end_record_write(*held, changed);
+    std::byte got[16];
+    std::memset(got, 0xEE, sizeof got);
+    REQUIRE(box->read_record_used(got).has_value());
+    CHECK(std::memcmp(got, &length, sizeof length) == 0);
+    for (std::size_t i = 4 + 5; i < 12; ++i)
+        CHECK(got[i] == std::byte{0xEE});
     static_cast<void>(unlink(name));
 }
 

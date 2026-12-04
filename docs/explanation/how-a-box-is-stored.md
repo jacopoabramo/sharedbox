@@ -56,45 +56,45 @@ header: "header  0x000 - 0x07F" {
   "0x054": "sleepers  0"
   "0x058": "field_count  3"
   "0x05C": "record_size  48"
-  "0x060": "record  0x8C0"
-  "0x064": "tail  0x080"
+  "0x060": "record  0x900"
+  "0x064": "reserved  0"
   "0x068": "types_size  0, then reserved"
 }
-fields: "field table  0x080 - 0x097" {
+fields: "field table  0x080 - 0x0AF" {
   shape: sql_table
-  tooltip: One 8-byte entry per field in declaration order. Each gives the offset in the record and, in one u32, the kind code and the size. A process that opens the box copies this table once.
+  tooltip: One 16-byte entry per field in declaration order. Each gives the offset in the record, the size the value takes, the kind code, the alignment and, for a str, bytes or decimal, the capacity. A process that opens the box copies this table once.
   "0x080": "letters  +0x00, int, 8"
-  "0x088": "flag_up  +0x08, bool, 1"
-  "0x090": "owner  +0x0C, str, 32"
+  "0x090": "flag_up  +0x08, bool, 1"
+  "0x0A0": "owner  +0x0C, str, 36, capacity 32"
 }
-counts: "write counts  0x098 - 0x0AF" {
+counts: "write counts  0x0B0 - 0x0C7" {
   shape: sql_table
   tooltip: One u64 per field, raised by every write to it, so a watcher can tell which fields changed.
-  "0x098": "letters  1"
-  "0x0A0": "flag_up  0"
-  "0x0A8": "owner  0"
+  "0x0B0": "letters  1"
+  "0x0B8": "flag_up  0"
+  "0x0C0": "owner  0"
 }
-slots: "waiter slots  0x0B0 - 0x8AF" {
+slots: "waiter slots  0x0C8 - 0x8C7" {
   shape: sql_table
-  tooltip: 64 slots of 32 bytes, one per thread waiting for changes. Each records the owner's start time, pid namespace and pid, an interrupt flag, and which count its current wait added 1 to. The space up to 0x8C0 is padding.
-  "0x0B0": "slot 0  start, pidns, pid, interrupt, asleep_on"
-  "0x0D0": "slot 1"
+  tooltip: 64 slots of 32 bytes, one per thread waiting for changes. Each records the owner's start time, pid namespace and pid, an interrupt flag, and which count its current wait added 1 to. The space up to 0x900 is padding.
+  "0x0C8": "slot 0  start, pidns, pid, interrupt, asleep_on"
+  "0x0E8": "slot 1"
   "...": "slots 2 to 63"
-  "0x8B0": "padding to a 64-byte boundary"
+  "0x8C8": "padding to a 64-byte boundary"
 }
-record: "record  0x8C0 - 0x8EF" {
+record: "record  0x900 - 0x92F" {
   shape: sql_table
   tooltip: The field values in the order the class declares them, each at a multiple of its alignment. Every value is little-endian.
-  "0x8C0": "letters = 2 | 02 00 00 00 00 00 00 00"
-  "0x8C8": "flag_up = False | 00"
-  "0x8C9": "padding to a multiple of 4"
-  "0x8CC": "owner length = 3 | 03 00 00 00"
-  "0x8D0": "owner = \"Ada\" | 41 64 61, then unused"
+  "0x900": "letters = 2 | 02 00 00 00 00 00 00 00"
+  "0x908": "flag_up = False | 00"
+  "0x909": "padding to a multiple of 4"
+  "0x90C": "owner length = 3 | 03 00 00 00"
+  "0x910": "owner = \"Ada\" | 41 64 61, then unused"
 }
-rest: "unused  0x8F0 - 0xFFF" {
+rest: "unused  0x930 - 0xFFF" {
   shape: sql_table
   tooltip: The mapping is rounded up to whole 4 KiB pages.
-  "0x8F0": "rest of the first 4 KiB page"
+  "0x930": "rest of the first 4 KiB page"
 }
 ```
 
@@ -135,7 +135,10 @@ Because each value is copied into the record as bytes, a box can only hold
 the types it knows how to store, listed in [Field types](field-types.md),
 and not any Python object.
 A field takes the room of its [capacity](glossary.md#capacity) whatever it
-holds.
+holds. A `str`, `bytes` or `Decimal` field takes its 4-byte length and its
+capacity, rounded up to a multiple of 4, so the record has the layout a C
+compiler gives the same struct. The capacity still sets how long a value may
+be.
 [`Capacity`][sharedbox.Capacity] goes inside `Annotated` because it belongs
 to the stored type, not to the field's options.
 

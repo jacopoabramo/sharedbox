@@ -63,8 +63,7 @@ void mutate(std::vector<std::byte> &bytes, std::mt19937_64 &rng, bool whole_word
 
 struct table_seed {
     table_builder table;
-    std::uint32_t entry;
-    bool max_arrays = false;
+    stored_field entry;
 };
 
 table_builder colour() {
@@ -80,7 +79,7 @@ table_builder colour() {
 table_builder int_list() {
     table_builder t;
     t.head(kind_list, 1, 32);
-    t.put(std::uint32_t{3});
+    t.capacity(3);
     t.entry(8, kind_int, 8);
     t.pad();
     return t;
@@ -97,10 +96,10 @@ table_builder record_with_list() {
     t.name("b");
     t.pad();
     const std::uint32_t list = t.head(kind_list, 1, 32);
-    t.put(std::uint32_t{3});
+    t.capacity(3);
     t.entry(8, kind_int, 8);
     t.pad();
-    t.patch(list_entry + 4, entry_of(kind_list, list));
+    t.patch(list_entry + 12, list);
     return t;
 }
 
@@ -124,12 +123,12 @@ std::vector<table_seed> table_seeds() {
     seeds.push_back({int_list(), entry_of(kind_list, 0)});
     seeds.push_back({record_with_list(), entry_of(kind_record, 0)});
     seeds.push_back({optional_int(), entry_of(kind_optional, 0)});
-    seeds.push_back({lone_max_array(), entry_of(kind_max_array, 0), true});
-    seeds.push_back({around_max_array(kind_record), entry_of(kind_record, 0), true});
-    seeds.push_back({around_max_array(kind_tuple), entry_of(kind_tuple, 0), true});
+    seeds.push_back({lone_max_array(), entry_of(kind_max_array, 0)});
+    seeds.push_back({around_max_array(kind_record), entry_of(kind_record, 0)});
+    seeds.push_back({around_max_array(kind_tuple), entry_of(kind_tuple, 0)});
     seeds.push_back({timed(kind_float, 8), entry_of(kind_timed, 0)});
     seeds.push_back(
-        {attr({{kind_int, 8}}, {{kind_int, 8}}, attr_settable | attr_request), entry_of(kind_attr, 0), true});
+        {attr({{kind_int, 8}}, {{kind_int, 8}}, attr_settable | attr_request), entry_of(kind_attr, 0)});
     return seeds;
 }
 
@@ -156,24 +155,28 @@ std::vector<std::vector<std::byte>> document_seeds() {
 } // namespace
 
 TEST_CASE("description tables with random damage are parsed or refused") {
-    const std::vector<table_seed> seeds = table_seeds();
+    std::vector<table_seed> seeds = table_seeds();
+    // Each seed's entry gets its span here, so the rounds parse it as an opening process does.
     for (std::size_t i = 0; i < seeds.size(); ++i) {
         INFO("seed " << i);
         type_table table;
-        CHECK(table.parse(seeds[i].table.span(), {&seeds[i].entry, 1}, seeds[i].max_arrays) == status::ok);
+        CHECK(table.parse_filling(seeds[i].table.span(), {&seeds[i].entry, 1}) == status::ok);
     }
     std::mt19937_64 rng(seed);
     std::vector<std::byte> line(64);
     int parsed = 0;
     for (int round = 0; round < rounds; ++round) {
         const table_seed &s = seeds[rng() % seeds.size()];
-        std::vector<std::byte> bytes = s.table.bytes;
+        const std::span<const std::byte> filled = s.table.span();
+        std::vector<std::byte> bytes(filled.begin(), filled.end());
         mutate(bytes, rng, true);
-        std::uint32_t entry = s.entry;
-        if (rng() % 8 == 0)
-            entry ^= std::uint32_t{1} << (rng() % 32);
+        stored_field entry = s.entry;
+        if (rng() % 8 == 0) {
+            auto *raw = reinterpret_cast<std::byte *>(&entry);
+            raw[rng() % sizeof entry] ^= static_cast<std::byte>(1u << (rng() % 8));
+        }
         type_table table;
-        if (table.parse(bytes, {&entry, 1}, s.max_arrays) != status::ok)
+        if (table.parse(bytes, {&entry, 1}) != status::ok)
             continue;
         ++parsed;
         if (table.field(0).kind == kind_max_array) {

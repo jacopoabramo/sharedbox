@@ -87,3 +87,34 @@ stream passes `(2, 0)` for both kinds now, and any other major raises
 `BufferError`. A consumer that calls `sharedbox::python::take_box` or
 `take_stream` needs no change, because they pass the version of the headers
 they were built with.
+
+## Pass the stream item to `stream::create` as an entry
+
+A stream's item is described the way a box field is, by an entry: a
+`sharedbox::stored_field` that gives where the value starts, its kind, and
+the bytes and alignment it takes. In 0.13 every entry is 16 bytes, and
+`sharedbox::stream::create` takes the item's entry. In 0.12 it took a
+`std::uint32_t` word: the kind in the top 8 bits, and in the low 24 the
+capacity or the offset of the item's description in the description
+table. The constants `sharedbox::kind_shift` and `sharedbox::capacity_mask`
+that built that word are gone.
+
+Write the kind in `kind` and the capacity or description offset in
+`extra`. The offset is 0 and the span can stay 0, because `create` fills
+in `size` and `align_log2` from the kind and the description:
+
+```cpp
+// 0.12
+const std::uint32_t item = 64u | std::uint32_t{sharedbox::kind_str} << sharedbox::kind_shift;
+auto made = sharedbox::stream::create(name, types, item, 8, 2, schema_hash);
+
+// 0.13
+sharedbox::stored_field item{};
+item.kind = sharedbox::kind_str;
+item.extra = 64;
+auto made = sharedbox::stream::create(name, types, item, 8, 2, schema_hash);
+```
+
+For a kind without a capacity, such as `kind_int`, `extra` stays 0. A
+size you give is checked: `create` returns `status::range` when it differs
+from the one the kind takes.

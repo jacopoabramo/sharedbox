@@ -179,6 +179,20 @@ std::string exists_message(const std::string &name, const std::vector<std::strin
 
 } // namespace
 
+// The kind of a member of t, at any depth, that this header does not know; 0 for none.
+std::uint8_t unknown_member(const type_view &t) {
+    if (!t.holds_unknown())
+        return 0;
+    for (std::uint16_t i = 0; i < t.count(); ++i) {
+        const type_view m = t.member(i);
+        if (!detail::kind_known(m.kind()))
+            return m.kind();
+        if (const std::uint8_t kind = unknown_member(m); kind != 0)
+            return kind;
+    }
+    return 0;
+}
+
 std::string layout_message(const std::string &what, std::uint64_t found) {
     if (found >> 16 == 1)
         return what + " was created by sharedbox 0.12 or earlier, which this release cannot open";
@@ -499,6 +513,10 @@ std::unique_ptr<Segment> Segment::attach(const std::string &name, const std::vec
     if (!opened && opened.error().code == status::layout)
         throw SchemaMismatch(layout_message("segment '" + name + "'", opened.error().found));
     impl->box = impl->check(std::move(opened));
+    // The header opens a value holding a kind it does not know as opaque bytes, which this module cannot convert.
+    for (std::uint16_t i = 0; i < impl->box.field_count(); ++i)
+        if (const std::uint8_t kind = unknown_member(impl->box.field_type(i)); kind != 0)
+            throw_status({status::unsupported, 0, kind}, name);
     if (impl->box.schema_hash() != schema_hash)
         throw SchemaMismatch("segment '" + name + "' was created by a different class");
     if (types_table != nullptr) {

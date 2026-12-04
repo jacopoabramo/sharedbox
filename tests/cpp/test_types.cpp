@@ -37,16 +37,29 @@ table_builder record_with_list() {
     t.name("b");
     t.pad();
     const std::uint32_t list = t.head(kind_list, 1, 32);
-    t.put(std::uint32_t{3});
+    t.capacity(3);
     t.entry(8, kind_int, 8);
     t.pad();
-    t.patch(list_entry + 4, entry_of(kind_list, list));
+    t.patch(list_entry + 12, list);
     return t;
 }
 
-status parse(const table_builder &t, std::uint32_t entry, bool max_arrays = false) {
+// Parses t as a creator does, filling in the span of entry.
+status parse(const table_builder &t, stored_field entry) {
     type_table table;
-    return table.parse(t.span(), {&entry, 1}, max_arrays);
+    return table.parse_filling(t.span(), {&entry, 1});
+}
+
+// A record of the given entries, named a, b and so on, of size bytes.
+table_builder record_of(std::vector<stored_field> members, std::uint32_t size) {
+    table_builder t;
+    t.head(kind_record, static_cast<std::uint16_t>(members.size()), size);
+    for (const stored_field &m : members)
+        t.put(m);
+    for (std::size_t i = 0; i < members.size(); ++i)
+        t.name(std::string(1, static_cast<char>('a' + i)));
+    t.pad();
+    return t;
 }
 
 // A chain of n optionals around an int, each description after the one that refers to it. Level k from the
@@ -57,7 +70,7 @@ table_builder optionals(int n) {
     for (int i = 0; i < n; ++i) {
         const std::uint32_t at = t.head(kind_optional, 1, size);
         const bool last = i == n - 1;
-        t.entry(8, last ? kind_int : kind_optional, last ? 8 : at + 16);
+        t.entry(8, last ? kind_int : kind_optional, last ? 8 : at + 24);
         size -= 8;
     }
     return t;
@@ -87,8 +100,9 @@ TEST_CASE("an enum field opens with its names") {
 TEST_CASE("a record holding a list shows its members") {
     type_table table;
     const table_builder t = record_with_list();
-    const std::uint32_t entry = entry_of(kind_record, 0);
-    REQUIRE(table.parse(t.span(), {&entry, 1}) == status::ok);
+    stored_field entry = entry_of(kind_record, 0);
+    REQUIRE(table.parse_filling(t.span(), {&entry, 1}) == status::ok);
+    CHECK((entry.size == 40 && entry.align_log2 == 3 && entry.extra == 0));
     const detail::type_ref &record = table.field(0);
     CHECK((record.kind == kind_record && record.size == 40 && record.alignment == 8));
     const detail::type_node &node = table.node(record.node);
@@ -130,9 +144,9 @@ TEST_CASE("forged tables are refused") {
     }
     SUBCASE("two fields sharing one description") {
         const table_builder t = colour();
-        const std::uint32_t entries[2] = {entry_of(kind_enum, 0), entry_of(kind_enum, 0)};
+        stored_field entries[2] = {entry_of(kind_enum, 0), entry_of(kind_enum, 0)};
         type_table table;
-        CHECK(table.parse(t.span(), entries) == status::corrupt);
+        CHECK(table.parse_filling(t.span(), entries) == status::corrupt);
     }
     SUBCASE("nesting deeper than 16") {
         CHECK(parse(optionals(16), entry_of(kind_optional, 0)) == status::ok);
@@ -159,7 +173,7 @@ TEST_CASE("forged tables are refused") {
     SUBCASE("a list whose size does not match its capacity") {
         table_builder t;
         t.head(kind_list, 1, 40);
-        t.put(std::uint32_t{3});
+        t.capacity(3);
         t.entry(8, kind_int, 8);
         t.pad();
         CHECK(parse(t, entry_of(kind_list, 0)) == status::corrupt);
@@ -180,8 +194,8 @@ TEST_CASE("forged tables are refused") {
     SUBCASE("an array as a list element") {
         table_builder t;
         t.head(kind_list, 1, 64 + 64);
-        t.put(std::uint32_t{1});
-        t.entry(64, kind_array, 24);
+        t.capacity(1);
+        t.entry(64, kind_array, 32);
         t.pad();
         t.head(kind_array, 0, 64);
         t.put(dl_dtype{2, 32, 1});
@@ -205,19 +219,19 @@ TEST_CASE("forged tables are refused") {
         table_builder t;
         t.head(kind_list, 1, 4);
         const std::size_t outer = t.bytes.size();
-        t.put(std::uint32_t{1});
+        t.capacity(1);
         t.entry(4, kind_list, 0);
         t.pad();
         const std::uint32_t inner = t.head(kind_list, 1, 0xFFFFFFFEu);
-        t.put(std::uint32_t{10});
+        t.capacity(10);
         t.entry(4, kind_record, 0);
         t.pad();
         const std::uint32_t rec = t.head(kind_record, 1, 429496729);
         t.entry(0, kind_bool, 1);
         t.name("x");
         t.pad();
-        t.patch(outer + 8, entry_of(kind_list, inner));
-        t.patch(inner + 8 + 4 + 4, entry_of(kind_record, rec));
+        t.patch(outer + 8 + 12, inner);
+        t.patch(inner + 16 + 12, rec);
         CHECK(parse(t, entry_of(kind_list, 0)) == status::corrupt);
     }
     SUBCASE("an enum name that is not UTF-8") {
@@ -249,10 +263,9 @@ TEST_CASE("a described kind this header does not know opens as opaque bytes") {
     auto *bytes = static_cast<std::byte *>(owner->base());
     stored_field stored;
     std::memcpy(&stored, bytes + header_size, sizeof stored);
-    stored.capacity_and_kind = entry_of(80, 0);
+    // The enum's span stays; its description is never read.
+    stored.kind = 80;
     std::memcpy(bytes + header_size, &stored, sizeof stored);
-    const std::uint64_t table = detail::tail_end(1, 4);
-    bytes[table] = std::byte{80};
     auto other = handle::open(name, seconds(1.0));
     REQUIRE(other.has_value());
     CHECK((other->field(0).kind == 80 && other->field(0).capacity == 2));
@@ -260,43 +273,99 @@ TEST_CASE("a described kind this header does not know opens as opaque bytes") {
     static_cast<void>(unlink(name));
 }
 
-TEST_CASE("a kind this header does not know inside a type is unsupported and named") {
+TEST_CASE("an unknown member kind opens as opaque bytes") {
+    type_table table;
+    stored_field entry = entry_of(kind_record, 0);
+    const table_builder t = record_of({entry_of(kind_int32, 4), {8, 8, 90, 3, 0, 0}}, 16);
+    REQUIRE(table.parse_filling(t.span(), {&entry, 1}) == status::ok);
+    CHECK(table.unknown_kind() == 90);
+    const detail::type_node &record = table.node(table.field(0).node);
+    const detail::type_member &member = table.member(record.members + 1);
+    CHECK((member.type.kind == 90 && member.type.size == 8 && member.type.alignment == 8));
+    CHECK(member.type.node == detail::no_node);
+    CHECK(record.holds_unknown);
+}
+
+TEST_CASE("a kind this header does not know opens as opaque bytes at any depth") {
     table_builder t = record_with_list();
-    const auto refused = [&](std::uint8_t kind) {
+    const auto opaque = [&](std::uint8_t kind) {
         type_table table;
-        const std::uint32_t entry = entry_of(kind_record, 0);
-        CHECK(table.parse(t.span(), {&entry, 1}) == status::unsupported);
+        stored_field entry = entry_of(kind_record, 0);
+        REQUIRE(table.parse_filling(t.span(), {&entry, 1}) == status::ok);
         CHECK(table.unknown_kind() == kind);
+        CHECK(table.node(table.field(0).node).holds_unknown);
     };
+    // The record's kind bytes are at 16 and 32; the list's description starts at 48, its element's kind at 72.
     SUBCASE("a record member below 64") {
-        t.patch(12, entry_of(30, 8));
-        refused(30);
+        t.bytes[16] = std::byte{30};
+        opaque(30);
     }
-    // The list's description starts at 32: its head, its capacity, then its element's entry.
-    SUBCASE("a described record member") {
-        t.patch(20, entry_of(80, 32));
+    SUBCASE("a described record member, whose description is not read") {
         t.bytes[32] = std::byte{80};
-        refused(80);
+        t.patch(28, 32);
+        t.bytes[33] = std::byte{3};
+        t.bytes[48] = std::byte{0xFF};
+        opaque(80);
     }
     SUBCASE("a list element") {
-        t.patch(32 + 16, entry_of(30, 8));
-        refused(30);
+        t.bytes[72] = std::byte{30};
+        opaque(30);
+        type_table table;
+        stored_field entry = entry_of(kind_record, 0);
+        REQUIRE(table.parse_filling(t.span(), {&entry, 1}) == status::ok);
+        const detail::type_ref &list = table.member(table.node(table.field(0).node).members + 1).type;
+        CHECK(table.node(list.node).holds_unknown);
     }
 }
 
-TEST_CASE("a box holding a kind this header does not know inside a field is refused with that kind") {
-    const table_builder t = record_with_list();
-    const std::string name = unique("types-unsupported");
-    const field_spec fields[1] = {{0, 0, kind_record}};
-    auto owner = handle::create(name, fields, 40, 1, 4, {}, t.span());
-    REQUIRE(owner.has_value());
-    const std::uint32_t member = entry_of(30, 8);
-    std::memcpy(static_cast<std::byte *>(owner->base()) + detail::tail_end(1, 4) + 12, &member, sizeof member);
-    const auto opened = handle::open(name, seconds(1.0));
-    REQUIRE_FALSE(opened);
-    CHECK(opened.error().code == status::unsupported);
-    CHECK(opened.error().found == 30);
-    static_cast<void>(unlink(name));
+TEST_CASE("an opaque span is checked where it sits") {
+    SUBCASE("a misaligned span is corrupt") {
+        CHECK(parse(record_of({{4, 8, 90, 3, 0, 0}}, 16), entry_of(kind_record, 0)) == status::corrupt);
+    }
+    SUBCASE("overlapping spans are corrupt") {
+        CHECK(parse(record_of({{0, 8, 90, 0, 0, 0}, {4, 8, 91, 0, 0, 0}}, 12), entry_of(kind_record, 0)) ==
+              status::corrupt);
+    }
+    SUBCASE("an alignment above 64 is corrupt") {
+        CHECK(parse(record_of({{0, 128, 90, 7, 0, 0}}, 128), entry_of(kind_record, 0)) == status::corrupt);
+    }
+    SUBCASE("a span past its parent is corrupt") {
+        CHECK(parse(record_of({{8, 16, 90, 3, 0, 0}}, 16), entry_of(kind_record, 0)) == status::corrupt);
+    }
+    SUBCASE("an empty span is corrupt") {
+        CHECK(parse(record_of({{0, 0, 90, 0, 0, 0}}, 8), entry_of(kind_record, 0)) == status::corrupt);
+    }
+}
+
+TEST_CASE("a known kind's entry must match its encoding") {
+    SUBCASE("a known kind whose span differs is corrupt") {
+        CHECK(parse(record_of({{0, 4, kind_int, 3, 0, 0}}, 8), entry_of(kind_record, 0)) == status::corrupt);
+        CHECK(parse(record_of({{0, 8, kind_int, 2, 0, 0}}, 8), entry_of(kind_record, 0)) == status::corrupt);
+        type_table table;
+        const table_builder t = colour();
+        const stored_field narrow{0, 2, kind_enum, 0, 0, 0};
+        CHECK(table.parse(t.span(), {&narrow, 1}) == status::corrupt);
+        const stored_field exact{0, 2, kind_enum, 1, 0, 0};
+        CHECK(table.parse(t.span(), {&exact, 1}) == status::ok);
+    }
+    SUBCASE("a nonzero extra on a fixed kind is corrupt") {
+        CHECK(parse(record_of({{0, 8, kind_int, 3, 0, 8}}, 8), entry_of(kind_record, 0)) == status::corrupt);
+    }
+    SUBCASE("a nonzero reserved word is corrupt") {
+        CHECK(parse(record_of({{0, 8, kind_int, 3, 1, 0}}, 8), entry_of(kind_record, 0)) == status::corrupt);
+    }
+    SUBCASE("a str whose span does not follow its capacity is corrupt") {
+        CHECK(parse(record_of({{0, 8, kind_str, 2, 0, 4}}, 8), entry_of(kind_record, 0)) == status::ok);
+        CHECK(parse(record_of({{0, 12, kind_str, 2, 0, 4}}, 12), entry_of(kind_record, 0)) == status::corrupt);
+    }
+    SUBCASE("a list whose capacity padding is not zero is corrupt") {
+        table_builder t;
+        t.head(kind_list, 1, 32);
+        t.put(std::uint32_t{3});
+        t.put(std::uint32_t{1});
+        t.entry(8, kind_int, 8);
+        CHECK(parse(t, entry_of(kind_list, 0)) == status::corrupt);
+    }
 }
 
 TEST_CASE("create refuses a table that does not check") {
@@ -311,7 +380,7 @@ TEST_CASE("create refuses a table that does not check") {
 TEST_CASE("an optional over an array opens") {
     table_builder t;
     t.head(kind_optional, 1, 128);
-    t.entry(64, kind_array, 16);
+    t.entry(64, kind_array, 24);
     t.head(kind_array, 0, 64);
     t.put(dl_dtype{2, 32, 1});
     t.put(std::uint8_t{1});
@@ -326,7 +395,7 @@ TEST_CASE("a list whose slots end before its alignment is padded to it") {
          {std::pair{8u, status::ok}, {6u, status::corrupt}, {12u, status::corrupt}}) {
         table_builder t;
         t.head(kind_list, 1, size);
-        t.put(std::uint32_t{2});
+        t.capacity(2);
         t.entry(4, kind_bool, 1);
         t.pad();
         CHECK(parse(t, entry_of(kind_list, 0)) == expected);
@@ -372,25 +441,21 @@ TEST_CASE("a misaligned member of a new kind is refused") {
     CHECK(parse(new_kinds(1), entry_of(kind_record, 0)) == status::corrupt);
 }
 
-TEST_CASE("a max_array opens as a stream item and as a record member of one") {
+TEST_CASE("a max_array opens as a field and as a record member of one") {
     table_builder t;
     max_array(t);
     type_table table;
-    const std::uint32_t entry = entry_of(kind_max_array, 0);
-    REQUIRE(table.parse(t.span(), {&entry, 1}, true) == status::ok);
+    stored_field entry = entry_of(kind_max_array, 0);
+    REQUIRE(table.parse_filling(t.span(), {&entry, 1}) == status::ok);
     CHECK(table.field(0).alignment == 64);
     CHECK(table.field(0).size == 64 + 2048 * 2048 * 2);
-    CHECK(parse(around_max_array(kind_record), entry_of(kind_record, 0), true) == status::ok);
-    CHECK(parse(around_max_array(kind_tuple), entry_of(kind_tuple, 0), true) == status::ok);
+    CHECK(parse(around_max_array(kind_record), entry_of(kind_record, 0)) == status::ok);
+    CHECK(parse(around_max_array(kind_tuple), entry_of(kind_tuple, 0)) == status::ok);
 }
 
-TEST_CASE("a max_array is refused outside a stream item's records and tuples") {
-    table_builder t;
-    max_array(t);
-    CHECK(parse(t, entry_of(kind_max_array, 0)) == status::corrupt);
-    CHECK(parse(around_max_array(kind_record), entry_of(kind_record, 0)) == status::corrupt);
-    CHECK(parse(around_max_array(kind_optional), entry_of(kind_optional, 0), true) == status::corrupt);
-    CHECK(parse(around_max_array(kind_list), entry_of(kind_list, 0), true) == status::corrupt);
+TEST_CASE("a max_array is refused under an optional or a list") {
+    CHECK(parse(around_max_array(kind_optional), entry_of(kind_optional, 0)) == status::corrupt);
+    CHECK(parse(around_max_array(kind_list), entry_of(kind_list, 0)) == status::corrupt);
 }
 
 TEST_CASE("a forged max_array description is refused") {
@@ -398,19 +463,19 @@ TEST_CASE("a forged max_array description is refused") {
          {std::vector<std::uint64_t>{0, 3}, std::vector<std::uint64_t>{}, std::vector<std::uint64_t>(9, 2)}) {
         table_builder t;
         max_array(t, dims, 64 + 8);
-        CHECK(parse(t, entry_of(kind_max_array, 0), true) == status::corrupt);
+        CHECK(parse(t, entry_of(kind_max_array, 0)) == status::corrupt);
     }
     table_builder no_line;
     max_array(no_line, {2048, 2048}, 2048 * 2048 * 2);
-    CHECK(parse(no_line, entry_of(kind_max_array, 0), true) == status::corrupt);
+    CHECK(parse(no_line, entry_of(kind_max_array, 0)) == status::corrupt);
     table_builder reserved;
     max_array(reserved, {2048, 2048}, 0, 1);
-    CHECK(parse(reserved, entry_of(kind_max_array, 0), true) == status::corrupt);
+    CHECK(parse(reserved, entry_of(kind_max_array, 0)) == status::corrupt);
 }
 
 TEST_CASE("max_array_bytes refuses a dimension above its maximum") {
     table_builder t;
-    t.head(kind_max_array, 0, 64 + 4 * 3 * 4);
+    t.head(kind_max_array, 0, 128);
     t.put(dl_dtype{1, 32, 1});
     t.put(std::uint8_t{2});
     t.put(std::uint8_t{0});
@@ -418,8 +483,8 @@ TEST_CASE("max_array_bytes refuses a dimension above its maximum") {
     t.put(std::uint64_t{4});
     t.put(std::uint64_t{3});
     type_table table;
-    const std::uint32_t entry = entry_of(kind_max_array, 0);
-    REQUIRE(table.parse(t.span(), {&entry, 1}, true) == status::ok);
+    stored_field entry = entry_of(kind_max_array, 0);
+    REQUIRE(table.parse_filling(t.span(), {&entry, 1}) == status::ok);
     auto bytes_of = [&](std::uint64_t a, std::uint64_t b) {
         std::uint64_t line[8] = {a, b};
         return detail::max_array_bytes(table, table.field(0), reinterpret_cast<const std::byte *>(line));
@@ -432,9 +497,9 @@ TEST_CASE("max_array_bytes refuses a dimension above its maximum") {
 }
 
 TEST_CASE("a timed description holds one value and its timestamp") {
-    const auto parsed = [](const table_builder &t, type_table &table, bool max_arrays = false) {
-        const std::uint32_t entry = entry_of(kind_timed, 0);
-        return table.parse(t.span(), {&entry, 1}, max_arrays);
+    const auto parsed = [](const table_builder &t, type_table &table) {
+        stored_field entry = entry_of(kind_timed, 0);
+        return table.parse_filling(t.span(), {&entry, 1});
     };
     type_table table;
     REQUIRE(parsed(timed(kind_int, 8), table) == status::ok);
@@ -457,28 +522,26 @@ TEST_CASE("a timed description holds one value and its timestamp") {
     table_builder array;
     timed_around(array, kind_max_array);
     type_table around_array;
-    REQUIRE(parsed(array, around_array, true) == status::ok);
+    REQUIRE(parsed(array, around_array) == status::ok);
     CHECK((around_array.field(0).alignment == 64 && around_array.field(0).size == 64 + 2048 * 2048 * 2 + 64));
-    type_table refused;
-    CHECK(parsed(array, refused) == status::corrupt);
 }
 
 TEST_CASE("a node reaching a timed is marked, and one that does not is not") {
     table_builder t;
     t.head(kind_list, 1, 24);
-    t.put(std::uint32_t{1});
-    t.entry(8, kind_timed, 24);
+    t.capacity(1);
+    t.entry(8, kind_timed, 32);
     t.pad();
     const table_builder inner = timed(kind_int, 8);
     t.bytes.insert(t.bytes.end(), inner.bytes.begin(), inner.bytes.end());
     type_table table;
-    const std::uint32_t entry = entry_of(kind_list, 0);
-    REQUIRE(table.parse(t.span(), {&entry, 1}) == status::ok);
+    stored_field entry = entry_of(kind_list, 0);
+    REQUIRE(table.parse_filling(t.span(), {&entry, 1}) == status::ok);
     CHECK(table.node(table.field(0).node).timed);
     type_table plain;
     const table_builder lone = record_with_list();
-    const std::uint32_t record = entry_of(kind_record, 0);
-    REQUIRE(plain.parse(lone.span(), {&record, 1}) == status::ok);
+    stored_field record = entry_of(kind_record, 0);
+    REQUIRE(plain.parse_filling(lone.span(), {&record, 1}) == status::ok);
     CHECK_FALSE(plain.node(plain.field(0).node).timed);
 }
 
@@ -493,14 +556,14 @@ TEST_CASE("a forged timed description is refused") {
     SUBCASE("a max_array under an optional") {
         table_builder t;
         t.head(kind_optional, 1, 64 + 64 + 2048 * 2048 * 2 + 64);
-        t.entry(64, kind_timed, 16);
+        t.entry(64, kind_timed, 24);
         timed_around(t, kind_max_array);
-        CHECK(parse(t, entry_of(kind_optional, 0), true) == status::corrupt);
+        CHECK(parse(t, entry_of(kind_optional, 0)) == status::corrupt);
     }
     SUBCASE("a record whose member is kind 76") {
         table_builder t;
         t.head(kind_record, 1, 8);
-        t.entry(0, 76, 24);
+        t.entry(0, 76, 32);
         t.name("a");
         t.pad();
         t.head(76, 0, 8);

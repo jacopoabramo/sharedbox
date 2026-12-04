@@ -59,7 +59,15 @@ from ._native import (
     WouldBlock,
     _Interrupted,
 )
-from ._types import MAX_ARRAY_PLACES, Table, TypeSpec, misplaced_max_array, parse
+from ._types import (
+    MAX_ARRAY_PLACES,
+    PREFIXED,
+    Table,
+    TypeSpec,
+    misplaced_max_array,
+    pack_entry,
+    parse,
+)
 
 if TYPE_CHECKING:
     if sys.version_info >= (3, 13):
@@ -97,8 +105,8 @@ class Item:
 
     label: str
     types: Types
-    entry: int
-    """The item's `capacity_and_kind` word, as a box field table entry has."""
+    entry: bytes
+    """The item's 16-byte entry, as a box's field table holds one."""
     schema_hash: int
     spec: TypeSpec
     """The parsed item type, which `receive_into` checks `out` against."""
@@ -124,7 +132,13 @@ def item_of(hint: object, label: str | None = None) -> Item:
     if misplaced_max_array(spec):
         raise TypeError(f"{label}: {MAX_ARRAY_PLACES}")
     table = Table()
-    low = table.describe(spec) if spec.described else spec.entry_low
+    # The field's capacity, as a box field holds it: the description's offset, the capacity of a
+    # prefixed kind, or the size of a fixed kind.
+    if spec.described:
+        low = table.describe(spec)
+    else:
+        low = spec.capacity if spec.kind in PREFIXED else spec.size
+    entry = pack_entry(spec, 0, low if spec.described else spec.entry_extra)
     if spec.bytearray:
         table.bytearrays.append((-1, 0))
     if spec.read_as is not None or spec.write_as is not None:
@@ -141,7 +155,7 @@ def item_of(hint: object, label: str | None = None) -> Item:
     return Item(
         label,
         types,
-        low | spec.code << 24,
+        entry,
         int.from_bytes(digest[:8], "little"),
         spec,
         holds_array(spec),

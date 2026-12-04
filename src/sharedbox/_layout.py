@@ -29,6 +29,7 @@ from ._native import Types
 from ._types import (
     CODES,
     MAX_ARRAY_PLACES,
+    PREFIXED,
     Table,
     TypeSpec,
     attr_spec,
@@ -758,7 +759,7 @@ def build_layout(cls: type, identity: str | None = None) -> Layout:
                 i,
                 cast(Kind, spec.kind),
                 offsets[i],
-                spec.entry_low,
+                spec.capacity if spec.kind in PREFIXED else spec.size,
                 f"{cls.__qualname__}.{name}",
                 type=spec,
                 description=description,
