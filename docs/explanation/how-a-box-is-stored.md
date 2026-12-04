@@ -57,7 +57,7 @@ header: "header  0x000 - 0x07F" {
   "0x058": "field_count  3"
   "0x05C": "record_size  48"
   "0x060": "record  0x900"
-  "0x064": "tail  0x080"
+  "0x064": "reserved  0"
   "0x068": "types_size  0, then reserved"
 }
 fields: "field table  0x080 - 0x0AF" {
