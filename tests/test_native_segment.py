@@ -382,7 +382,7 @@ def test_raw_bytes_follow_the_layout(unique_name: str) -> None:
     # seq, writer_pid, wake_word, waiters and sleepers after one write, with no one waiting.
     assert struct.unpack_from("<QIIII", raw, 64) == (2, 0, 0, 0, 0)
     # field_count and its reserved word, then record_size, record, a reserved word and types_size.
-    assert struct.unpack_from("<HHIIII", raw, 88) == (3, 0, 24, 2304, 0, 0)
+    assert struct.unpack_from("<HHIIII", raw, 88) == (3, 0, 24, 2432, 0, 0)
     assert raw[108:128] == bytes(20)
     # Each entry: offset, size, kind, the log2 of the alignment, a reserved word and extra.
     assert struct.unpack_from("<" + "IIBBHI" * 3, raw, 128) == (
@@ -390,10 +390,16 @@ def test_raw_bytes_follow_the_layout(unique_name: str) -> None:
         *(8, 8, FLOAT, 3, 0, 0),
         *(16, 1, BOOL, 0, 0, 0),
     )
-    assert struct.unpack_from("<3Q", raw, 176) == (0, 1, 0)
-    assert raw[200:2304] == bytes(2104)
-    assert struct.unpack_from("<qd?", raw, 2304) == (7, 0.5, True)
-    assert raw[2321:] == bytes(4096 - 2321)
+    assert raw[176:192] == bytes(16)
+    # Each write count has a 64-byte line to itself: field 1 was written once.
+    assert struct.unpack_from("<Q", raw, 192) == (0,)
+    assert struct.unpack_from("<Q", raw, 256) == (1,)
+    assert struct.unpack_from("<Q", raw, 320) == (0,)
+    assert raw[200:256] == bytes(56)
+    assert raw[264:320] == bytes(56)
+    assert raw[328:2432] == bytes(2104)
+    assert struct.unpack_from("<qd?", raw, 2432) == (7, 0.5, True)
+    assert raw[2449:] == bytes(4096 - 2449)
 
 
 @pytest.mark.parametrize(

@@ -34,12 +34,13 @@ FIELDS = [
 NAMES = ["a", "b", "c", "d", "e"]
 SCHEMA = 0xF0F0
 SLOTS = 4
+COUNTS = (128 + len(FIELDS) * 16 + 63) // 64 * 64
 # (start, length) of header lines 0 and 1, the field table and the waiter slot table.
 REGIONS = [
     (0, 64),
     (64, 64),
     (128, len(FIELDS) * 16),
-    (128 + len(FIELDS) * 24, SLOTS * 32),
+    (COUNTS + len(FIELDS) * 64, SLOTS * 32),
 ]
 
 

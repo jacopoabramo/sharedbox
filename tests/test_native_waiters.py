@@ -30,7 +30,8 @@ SCHEMA = 0xAA17
 
 def slot_offset(slot: int, field_count: int = 1) -> int:
     """Where a waiter slot starts in the mapping: after the header, field table and write counts."""
-    return 128 + field_count * 24 + slot * 32
+    counts = (128 + field_count * 16 + 63) // 64 * 64
+    return counts + field_count * 64 + slot * 32
 
 
 @contextlib.contextmanager

@@ -56,7 +56,7 @@ header: "header  0x000 - 0x07F" {
   "0x054": "sleepers  0"
   "0x058": "field_count  3"
   "0x05C": "record_size  48"
-  "0x060": "record  0x900"
+  "0x060": "record  0x980"
   "0x064": "reserved  0"
   "0x068": "types_size  0, then reserved"
 }
@@ -67,34 +67,34 @@ fields: "field table  0x080 - 0x0AF" {
   "0x090": "flag_up  +0x08, bool, 1"
   "0x0A0": "owner  +0x0C, str, 36, capacity 32"
 }
-counts: "write counts  0x0B0 - 0x0C7" {
+counts: "write counts  0x0B0 - 0x17F" {
   shape: sql_table
-  tooltip: One u64 per field, raised by every write to it, so a watcher can tell which fields changed.
-  "0x0B0": "letters  1"
-  "0x0B8": "flag_up  0"
-  "0x0C0": "owner  0"
+  tooltip: One u64 per field, raised by every write to it, so a watcher can tell which fields changed. Each count has a 64-byte line to itself.
+  "0x0B0": "padding to a 64-byte boundary"
+  "0x0C0": "letters  1, then unused"
+  "0x100": "flag_up  0, then unused"
+  "0x140": "owner  0, then unused"
 }
-slots: "waiter slots  0x0C8 - 0x8C7" {
+slots: "waiter slots  0x180 - 0x97F" {
   shape: sql_table
-  tooltip: 64 slots of 32 bytes, one per thread waiting for changes. Each records the owner's start time, pid namespace and pid, an interrupt flag, and which count its current wait added 1 to. The space up to 0x900 is padding.
-  "0x0C8": "slot 0  start, pidns, pid, interrupt, asleep_on"
-  "0x0E8": "slot 1"
+  tooltip: 64 slots of 32 bytes, one per thread waiting for changes. Each records the owner's start time, pid namespace and pid, an interrupt flag, and which count its current wait added 1 to.
+  "0x180": "slot 0  start, pidns, pid, interrupt, asleep_on"
+  "0x1A0": "slot 1"
   "...": "slots 2 to 63"
-  "0x8C8": "padding to a 64-byte boundary"
 }
-record: "record  0x900 - 0x92F" {
+record: "record  0x980 - 0x9AF" {
   shape: sql_table
   tooltip: The field values in the order the class declares them, each at a multiple of its alignment. Every value is little-endian.
-  "0x900": "letters = 2 | 02 00 00 00 00 00 00 00"
-  "0x908": "flag_up = False | 00"
-  "0x909": "padding to a multiple of 4"
-  "0x90C": "owner length = 3 | 03 00 00 00"
-  "0x910": "owner = \"Ada\" | 41 64 61, then unused"
+  "0x980": "letters = 2 | 02 00 00 00 00 00 00 00"
+  "0x988": "flag_up = False | 00"
+  "0x989": "padding to a multiple of 4"
+  "0x98C": "owner length = 3 | 03 00 00 00"
+  "0x990": "owner = \"Ada\" | 41 64 61, then unused"
 }
-rest: "unused  0x930 - 0xFFF" {
+rest: "unused  0x9B0 - 0xFFF" {
   shape: sql_table
   tooltip: The mapping is rounded up to whole 4 KiB pages.
-  "0x930": "rest of the first 4 KiB page"
+  "0x9B0": "rest of the first 4 KiB page"
 }
 ```
 
