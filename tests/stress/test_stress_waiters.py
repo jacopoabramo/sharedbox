@@ -64,14 +64,14 @@ def test_one_waiter_slot_serves_a_second_watcher_by_polling(
         slotted.events.value.connect(
             lambda new, old: arrivals["slotted"].put((new, time.perf_counter_ns()))
         )
-        assert until(lambda: writer._segment._waiters == 1, 5)
+        assert until(lambda: writer._segment._claimed_slots == 1, 5)
         polling = Single.attach(unique_name)
         polling.events.value.connect(
             lambda new, old: arrivals["polling"].put((new, time.perf_counter_ns()))
         )
         time.sleep(0.5)
         threads_while_full = watcher_threads(unique_name)
-        waiters_while_full = writer._segment._waiters
+        waiters_while_full = writer._segment._claimed_slots
         with pytest.raises(WaiterSlotsFullError, match="all 1 waiter slots"):
             writer._segment.wait(writer._segment.generation(), 0.1)
         written: dict[int, int] = {}
@@ -93,9 +93,9 @@ def test_one_waiter_slot_serves_a_second_watcher_by_polling(
                 final[key] = value == writes
         slotted.close()
         # The polling watcher claims the freed slot at its next 1 s step.
-        reclaimed = until(lambda: writer._segment._waiters == 1, 3)
+        reclaimed = until(lambda: writer._segment._claimed_slots == 1, 3)
         polling.close()
-        waiters_after_close = writer._segment._waiters
+        waiters_after_close = writer._segment._claimed_slots
         threads_after_close = watcher_threads(unique_name)
     report(
         {
@@ -145,7 +145,7 @@ def wake_round(cls: TickClass, name: str, writes: int) -> Round:
             box.events.value.connect(
                 lambda new, old: seen.put((new, time.perf_counter_ns()))
             )
-        registered = until(lambda: writer._segment._waiters == count, 30)
+        registered = until(lambda: writer._segment._claimed_slots == count, 30)
         idle_start = time.process_time()
         time.sleep(IDLE)
         idle_cpu = time.process_time() - idle_start
@@ -172,7 +172,7 @@ def wake_round(cls: TickClass, name: str, writes: int) -> Round:
             to_last.append(last - start)
         for box in boxes:
             box.close()
-        waiters_after_close = writer._segment._waiters
+        waiters_after_close = writer._segment._claimed_slots
     cls.unlink(name)
     return Round(
         registered,
@@ -264,7 +264,7 @@ def test_a_table_of_4096_dead_waiters(
         for ready in readies:
             assert ready.wait(600)
         fill_seconds = time.monotonic() - start
-        full = (first._segment._waiters, second._segment._waiters)
+        full = (first._segment._claimed_slots, second._segment._claimed_slots)
 
         began = time.perf_counter_ns()
         with pytest.raises(WaiterSlotsFullError):
@@ -283,14 +283,14 @@ def test_a_table_of_4096_dead_waiters(
         began = time.perf_counter_ns()
         attached = Wide.attach(names[0])
         attach_dead_ns = time.perf_counter_ns() - began
-        waiters_after_attach = attached._segment._waiters
+        waiters_after_attach = attached._segment._claimed_slots
         attached.close()
         began = time.perf_counter_ns()
         slot = second._segment.register_waiter()
         register_dead_ns = time.perf_counter_ns() - began
-        waiters_after_register = second._segment._waiters
+        waiters_after_register = second._segment._claimed_slots
         second._segment.release_waiter(slot)
-        waiters_after_release = second._segment._waiters
+        waiters_after_release = second._segment._claimed_slots
     for name in names:
         Wide.unlink(name)
     report(

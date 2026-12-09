@@ -566,8 +566,8 @@ class Segment:
         """Bytes of the segment's mapping."""
 
     @property
-    def _waiters(self) -> int:
-        """Occupied waiter slots; for tests."""
+    def _claimed_slots(self) -> int:
+        """Waiter slots claimed or being claimed, counted by scanning the slots; for tests."""
 
     @property
     def create_id(self) -> int:
@@ -585,7 +585,7 @@ class Segment:
     def name(self) -> str: ...
     @property
     def layout_version(self) -> tuple[int, int]:
-        """`(major, minor)` of the segment's layout."""
+        """`(major, minor)` of the segment's format."""
 
 @disjoint_base
 class Types:
@@ -1547,7 +1547,6 @@ class Stream:
     def create(
         name: str,
         types: Types,
-        entry: int,
         schema_hash: int,
         capacity: int,
         max_readers: int,
@@ -1556,6 +1555,8 @@ class Stream:
         metadata_versions: int = 64,
     ) -> Stream:
         """Create the stream, with `metadata` as metadata version 1 when given.
+
+        The item is field 0 of `types`.
 
         Parameters
         ----------
@@ -1572,7 +1573,7 @@ class Stream:
             `metadata_versions` make no metadata area.
         """
     @staticmethod
-    def attach(name: str, types: Types, entry: int, schema_hash: int) -> Stream: ...
+    def attach(name: str, types: Types, schema_hash: int) -> Stream: ...
     @property
     def name(self) -> str: ...
     @property
@@ -1585,7 +1586,7 @@ class Stream:
     def closed(self) -> bool: ...
     @property
     def layout_version(self) -> tuple[int, int]:
-        """The segment's stream layout `(major, minor)`, the minor no higher than this extension's."""
+        """The segment's format `(major, minor)`, the minor no higher than this extension's."""
     def _export(self) -> CapsuleType:
         """Return a `"sharedbox_stream"` capsule holding a handle with its own mapping of the segment."""
     def metadata_head(self) -> int:

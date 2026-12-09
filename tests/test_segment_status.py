@@ -3,6 +3,7 @@ import ctypes
 import mmap
 import multiprocessing as mp
 import os
+import re
 import sys
 import threading
 import time
@@ -100,23 +101,23 @@ def test_the_wait_lets_other_threads_run(unique_name: str) -> None:
     assert ticks >= 20
 
 
-def test_a_core_version_this_sharedbox_cannot_read_names_no_kind(
+def test_a_format_this_sharedbox_cannot_read_names_no_kind(
     unique_name: str,
 ) -> None:
-    """Raise SchemaMismatchError naming the segment and its core version, not a box layout, for a stream."""
+    """Raise SchemaMismatchError naming the segment and its format, not a box or a stream, for a stream."""
     with (
         SharedStream.create(int, unique_name, capacity=4),
         raw_bytes(unique_name) as view,
     ):
-        view[8:10] = (2).to_bytes(2, "little")
+        view[8:10] = (3).to_bytes(2, "little")
         try:
             with pytest.raises(SchemaMismatchError) as excinfo:
                 segment_status(unique_name)
         finally:
-            view[8:10] = (1).to_bytes(2, "little")
+            view[8:10] = (2).to_bytes(2, "little")
     message = str(excinfo.value)
-    assert f"segment '{unique_name}' uses core version 2.0" in message
-    assert "layout" not in message
+    assert f"segment '{unique_name}' has format 3.0" in message
+    assert re.search(r"\b(box|stream)\b", message) is None
 
 
 # The Windows-only parts of ctypes and OSError exist only in the Windows type stubs.

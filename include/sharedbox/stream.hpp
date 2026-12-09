@@ -1,22 +1,18 @@
-// stream.hpp: layout 1.5 of a stream segment, a ring that one sender writes and readers copy out of.
+// stream.hpp: the stream segment, a ring that one sender writes and readers copy out of.
 #ifndef SHAREDBOX_STREAM_HPP
 #define SHAREDBOX_STREAM_HPP
 
 #include <sharedbox/core.hpp>
 
 namespace sharedbox {
-inline namespace v3 {
+inline namespace v4 {
 
-inline constexpr std::uint16_t stream_layout_major = 1;
-inline constexpr std::uint16_t stream_layout_minor = 5;
 inline constexpr std::uint32_t stream_header_size = 256;
 inline constexpr std::uint64_t min_stream_capacity = 2;
 // Each reader and the sender hold one waiter slot.
 inline constexpr std::uint32_t max_stream_readers = max_waiter_slots - 1;
 // The slots end at or below this, so no sum of offsets and sizes overflows.
 inline constexpr std::uint64_t max_stream_size = std::uint64_t{1} << 46;
-inline constexpr std::uint32_t stream_open = 0;
-inline constexpr std::uint32_t stream_ended = 1;
 
 // How long a wait lasts before it checks whether the processes it waits for still run.
 inline constexpr double liveness_delay = 0.1;
@@ -32,17 +28,20 @@ enum class start_at { newest, oldest };
 enum class on_full { wait, release };
 
 // A stream's header: the common line 0; line 1, written once by the creator; line 2, which the sender
-// changes (and readers_epoch, which readers change); line 3, which readers change. Marked lossless readers
-// below release_floor no longer hold the sender back; only the sender stores it, and it only grows.
+// changes (and readers_epoch, which readers change); line 3, which readers change. sender holds a
+// detail::owner_word, and sender_start and sender_pidns are its owner's stamps, as in a waiter slot; the
+// word's state is ended once the stream has ended. Lossless readers below release_floor no longer hold the
+// sender back; only the sender stores it, and it only grows. The offsets of the reader table, the slots and
+// the types are not stored: stream_shape_of computes them.
 struct stream_header {
     common_header common;
     std::uint64_t capacity;
     std::uint64_t slot_size;
-    std::uint64_t readers;
-    std::uint64_t slots;
-    std::uint64_t types;
+    // The item's entry, as a box's field table holds one, at offset 0.
+    stored_field item;
+    std::uint8_t reserved1[8];
     std::uint32_t types_size;
-    std::uint32_t item_entry;
+    std::uint32_t reserved2;
     std::uint32_t max_readers;
     // Bytes of the metadata area, 0 for none.
     std::uint32_t metadata_size;
@@ -51,8 +50,7 @@ struct stream_header {
     std::uint64_t write_pos;
     std::uint64_t sender_start;
     std::uint64_t sender_pidns;
-    std::uint32_t sender_pid;
-    std::uint32_t state;
+    std::uint64_t sender;
     std::uint32_t data_word;
     std::uint32_t readers_epoch;
     std::uint32_t space_waiting;
@@ -63,61 +61,57 @@ struct stream_header {
     std::uint32_t space_word;
     std::uint32_t lossless_readers;
     std::uint32_t data_waiting;
-    std::uint32_t waiters;
-    std::uint8_t reserved4[48];
+    std::uint8_t reserved4[52];
 };
 
-// One line of the reader table. owner_pid is 0 when the entry is free, mode 0 until its reader has a
-// position. The reader is marked, so the sender may release it, while release_mark equals owner_start and
-// release_pid equals owner_pid; readers of earlier layouts never store either.
+// One line of the reader table. owner holds a detail::owner_word, and start and pidns are its owner's
+// stamps, as in a waiter slot. mode holds a detail::guard_word of the owner's generation and its read_mode,
+// 0 until the entry has a position.
 struct reader_entry {
     std::uint64_t position;
-    std::uint64_t owner_start;
-    std::uint64_t owner_pidns;
-    std::uint32_t owner_pid;
+    std::uint64_t owner;
+    std::uint64_t start;
+    std::uint64_t pidns;
     std::uint32_t mode;
-    std::uint64_t release_mark;
-    std::uint32_t release_pid;
-    std::uint8_t reserved[20];
+    std::uint8_t reserved[28];
 };
 
 static_assert(std::is_standard_layout_v<stream_header> && std::is_trivially_copyable_v<stream_header>);
 static_assert(std::is_standard_layout_v<reader_entry> && std::is_trivially_copyable_v<reader_entry>);
 static_assert(sizeof(stream_header) == stream_header_size && alignof(stream_header) == 8);
 static_assert(offsetof(stream_header, common) == 0 && offsetof(stream_header, capacity) == 64 &&
-              offsetof(stream_header, slot_size) == 72 && offsetof(stream_header, readers) == 80 &&
-              offsetof(stream_header, slots) == 88 && offsetof(stream_header, types) == 96 &&
-              offsetof(stream_header, types_size) == 104 && offsetof(stream_header, item_entry) == 108 &&
-              offsetof(stream_header, max_readers) == 112 && offsetof(stream_header, metadata_size) == 116 &&
-              offsetof(stream_header, metadata) == 120);
+              offsetof(stream_header, slot_size) == 72 && offsetof(stream_header, item) == 80 &&
+              offsetof(stream_header, reserved1) == 96 && offsetof(stream_header, types_size) == 104 &&
+              offsetof(stream_header, reserved2) == 108 && offsetof(stream_header, max_readers) == 112 &&
+              offsetof(stream_header, metadata_size) == 116 && offsetof(stream_header, metadata) == 120);
 static_assert(offsetof(stream_header, write_pos) == 128 && offsetof(stream_header, sender_start) == 136 &&
-              offsetof(stream_header, sender_pidns) == 144 && offsetof(stream_header, sender_pid) == 152 &&
-              offsetof(stream_header, state) == 156 && offsetof(stream_header, data_word) == 160 &&
-              offsetof(stream_header, readers_epoch) == 164 && offsetof(stream_header, space_waiting) == 168 &&
-              offsetof(stream_header, release_floor) == 176 && offsetof(stream_header, metadata_head) == 184);
+              offsetof(stream_header, sender_pidns) == 144 && offsetof(stream_header, sender) == 152 &&
+              offsetof(stream_header, data_word) == 160 && offsetof(stream_header, readers_epoch) == 164 &&
+              offsetof(stream_header, space_waiting) == 168 && offsetof(stream_header, release_floor) == 176 &&
+              offsetof(stream_header, metadata_head) == 184);
 static_assert(offsetof(stream_header, space_word) == 192 && offsetof(stream_header, lossless_readers) == 196 &&
-              offsetof(stream_header, data_waiting) == 200 && offsetof(stream_header, waiters) == 204);
+              offsetof(stream_header, data_waiting) == 200 && offsetof(stream_header, reserved4) == 204);
 static_assert(sizeof(reader_entry) == 64 && alignof(reader_entry) == 8);
-static_assert(offsetof(reader_entry, position) == 0 && offsetof(reader_entry, owner_start) == 8 &&
-              offsetof(reader_entry, owner_pidns) == 16 && offsetof(reader_entry, owner_pid) == 24 &&
-              offsetof(reader_entry, mode) == 28 && offsetof(reader_entry, release_mark) == 32 &&
-              offsetof(reader_entry, release_pid) == 40);
+static_assert(offsetof(reader_entry, position) == 0 && offsetof(reader_entry, owner) == 8 &&
+              offsetof(reader_entry, start) == 16 && offsetof(reader_entry, pidns) == 24 &&
+              offsetof(reader_entry, mode) == 32 && offsetof(reader_entry, reserved) == 36);
 static_assert(offsetof(stream_header, write_pos) % detail::align64 == 0 &&
               offsetof(stream_header, sender_start) % detail::align64 == 0 &&
               offsetof(stream_header, sender_pidns) % detail::align64 == 0 &&
+              offsetof(stream_header, sender) % detail::align64 == 0 &&
               offsetof(stream_header, release_floor) % detail::align64 == 0 &&
               offsetof(stream_header, metadata) % detail::align64 == 0 &&
               offsetof(stream_header, metadata_head) % detail::align64 == 0);
-static_assert(offsetof(stream_header, sender_pid) % detail::align32 == 0 &&
-              offsetof(stream_header, state) % detail::align32 == 0 &&
-              offsetof(stream_header, data_word) % detail::align32 == 0 &&
+static_assert(offsetof(stream_header, data_word) % detail::align32 == 0 &&
               offsetof(stream_header, readers_epoch) % detail::align32 == 0 &&
               offsetof(stream_header, space_waiting) % detail::align32 == 0 &&
               offsetof(stream_header, space_word) % detail::align32 == 0 &&
               offsetof(stream_header, lossless_readers) % detail::align32 == 0 &&
-              offsetof(stream_header, data_waiting) % detail::align32 == 0 &&
-              offsetof(stream_header, waiters) % detail::align32 == 0);
-static_assert(offsetof(reader_entry, owner_pid) % detail::align32 == 0 &&
+              offsetof(stream_header, data_waiting) % detail::align32 == 0);
+static_assert(offsetof(reader_entry, position) % detail::align64 == 0 &&
+              offsetof(reader_entry, owner) % detail::align64 == 0 &&
+              offsetof(reader_entry, start) % detail::align64 == 0 &&
+              offsetof(reader_entry, pidns) % detail::align64 == 0 &&
               offsetof(reader_entry, mode) % detail::align32 == 0);
 
 namespace detail {
@@ -127,7 +121,8 @@ inline std::uint64_t item_start(std::uint32_t alignment) noexcept {
     return round_up(sizeof(std::uint64_t), alignment);
 }
 
-// The offsets and mapping size of a stream of this shape. create writes them and open requires them.
+// The offsets and mapping size of a stream of this shape. The header stores none of them: create and open
+// both compute them here.
 struct stream_shape {
     std::uint64_t readers = 0;
     std::uint64_t waiters = 0;
@@ -152,8 +147,6 @@ inline bool stream_shape_of(std::uint64_t capacity, std::uint64_t slot_size, std
 
 struct stream_layout {
     static constexpr std::uint64_t magic = stream_magic;
-    static constexpr std::uint16_t oldest_major = stream_layout_major;
-    static constexpr std::uint16_t newest_major = stream_layout_major;
     using header_type = stream_header;
     // Lines 0 and 1. Lines 2 and 3 change while the stream is open, so the copy leaves them zero.
     static stream_header copy_header(const void *base) noexcept {
@@ -161,8 +154,8 @@ struct stream_layout {
         std::memcpy(&h, base, offsetof(stream_header, write_pos));
         return h;
     }
-    // Line 1 of the copied header, after its line 0 passed the core checks. The offsets of the fixed
-    // parts must be the ones create computes from the shape; the metadata area is checked on its own below.
+    // Line 1 of the copied header, after its line 0 passed the core checks. The metadata area is checked
+    // against the offsets stream_shape_of computes.
     static status check_geometry(const stream_header &h, std::uint64_t mapped) noexcept {
         if (h.capacity < min_stream_capacity || h.max_readers == 0 || h.max_readers > max_stream_readers ||
             h.common.waiter_slots != h.max_readers + 1 || h.slot_size < 64 || h.slot_size % 64 != 0 ||
@@ -170,8 +163,6 @@ struct stream_layout {
             return status::corrupt;
         stream_shape shape;
         if (!stream_shape_of(h.capacity, h.slot_size, h.max_readers, h.types_size, shape))
-            return status::corrupt;
-        if (h.readers != shape.readers || h.slots != shape.slots || h.types != shape.types)
             return status::corrupt;
         if (h.metadata == 0)
             return h.metadata_size == 0 && shape.size <= mapped ? status::ok : status::corrupt;
@@ -200,11 +191,14 @@ struct stream_state {
     std::uint64_t schema_hash = 0;
     std::uint64_t create_id = 0;
     std::uint32_t max_readers = 0;
-    // The segment's checked stream layout, the minor no higher than this header's.
+    // The segment's checked format version, the minor no higher than this header's.
     std::uint16_t layout_major = 0;
     std::uint16_t layout_minor = 0;
     // Whether the item is, or holds, a timed value.
     bool stamps = false;
+    // Whether the item is, or holds, a kind this header does not know: readers receive its bytes, and
+    // sender() refuses it.
+    bool opaque = false;
     // The metadata area, nullptr for none, and the copy of its first line that open checked.
     std::byte *metadata = nullptr;
     metadata_line metadata_first{};
@@ -243,17 +237,16 @@ inline std::unique_ptr<stream_state> make_stream_state(std::string_view name,
 }
 
 // Checks the item type of h, which passed the geometry check, and points s into the segment at segment,
-// which s.map or s.foreign keeps mapped. status::unsupported for an item of a kind this header does not
-// know, or holding one, and status::corrupt for a slot size that does not fit the item.
+// which s.map or s.foreign keeps mapped. status::corrupt for a slot size that does not fit the item.
 inline status bind_stream(stream_state &s, void *segment, const stream_header &h) noexcept {
     auto *base = static_cast<std::byte *>(segment);
     const std::byte *bytes = base;
-    const std::uint32_t entry = h.item_entry;
-    if (const status rc = s.types.parse({bytes + h.types, h.types_size}, {&entry, 1}, true); rc != status::ok)
+    stream_shape shape;
+    if (h.item.offset != 0 || !stream_shape_of(h.capacity, h.slot_size, h.max_readers, h.types_size, shape))
+        return status::corrupt;
+    if (const status rc = s.types.parse({bytes + shape.types, h.types_size}, {&h.item, 1}); rc != status::ok)
         return rc;
     const type_ref &item = s.types.field(0);
-    if (!kind_known(item.kind))
-        return status::unsupported;
     if (item.kind == kind_attr || round_up(item_start(item.alignment) + item.size, 64) != h.slot_size)
         return status::corrupt;
     metadata_line line{};
@@ -265,119 +258,141 @@ inline status bind_stream(stream_state &s, void *segment, const stream_header &h
     s.metadata = h.metadata == 0 ? nullptr : base + h.metadata;
     s.metadata_first = line;
     s.hdr = reinterpret_cast<stream_header *>(base);
-    s.readers = reinterpret_cast<reader_entry *>(base + h.readers);
-    s.slots = base + h.slots;
+    s.readers = reinterpret_cast<reader_entry *>(base + shape.readers);
+    s.slots = base + shape.slots;
     s.capacity = h.capacity;
     s.slot_size = h.slot_size;
     s.item_offset = item_start(item.alignment);
     s.item_size = item.size;
     s.stamps = item.node != no_node && s.types.node(item.node).timed;
+    s.opaque = s.types.holds_unknown(item);
     s.size = h.common.size;
     s.schema_hash = h.common.schema_hash;
     s.create_id = h.common.create_id;
     s.max_readers = h.max_readers;
-    s.layout_major = h.common.kind_major;
-    s.layout_minor = h.common.kind_minor < stream_layout_minor ? h.common.kind_minor : stream_layout_minor;
-    s.waiters.slots =
-        reinterpret_cast<waiter_slot *>(base + h.readers + std::uint64_t{h.max_readers} * sizeof(reader_entry));
-    s.waiters.claimed = &s.hdr->waiters;
+    s.layout_major = h.common.layout_major;
+    s.layout_minor = h.common.layout_minor < layout_minor ? h.common.layout_minor : layout_minor;
+    s.waiters.slots = reinterpret_cast<waiter_slot *>(base + shape.waiters);
     s.waiters.base = base;
     s.waiters.sleeper_counts = {offsetof(stream_header, data_waiting), offsetof(stream_header, space_waiting)};
     s.waiters.count = h.common.waiter_slots;
     return status::ok;
 }
 
-// Frees the entries of readers whose process has exited, as free_dead_slot frees waiter slots: only the
-// process whose compare-and-swap sets owner_start to start_freeing goes on. Then frees their waiter slots.
-// Known limit: a freer killed in the middle leaves the entry unusable until the stream is created again.
-inline void free_dead_readers(stream_state &s) noexcept {
-    stream_header &h = *s.hdr;
+inline owned_record entry_record(reader_entry &e) noexcept { return {e.owner, e.start, e.pidns}; }
+
+// Step 1 of the free of entry e: changes mode from a guard word of generation gen to 0 and returns
+// lossless_readers when that mode was lossless; nullptr otherwise, as when mode holds no guard of gen.
+inline std::uint32_t *take_back_mode(stream_header &h, reader_entry &e, std::uint32_t gen) noexcept {
+    const std::optional<guard_word> guard = take_guard(e.mode, gen);
+    return guard && guard->value() == static_cast<std::uint8_t>(read_mode::lossless) ? &h.lossless_readers
+                                                                                     : nullptr;
+}
+
+// Runs the steps of the free of entry e, which is in freeing.
+template <class Hook = no_stop>
+void finish_entry_free(stream_header &h, reader_entry &e, owner_word freeing, Hook hook = {}) noexcept {
+    finish_free(
+        entry_record(e), freeing, [&](std::uint32_t gen) noexcept { return take_back_mode(h, e, gen); },
+        owner_state::free, hook);
+}
+
+// Frees entry e, whose owner word was seen as w, unless the word changed since; whether the free began.
+inline bool free_entry(stream_header &h, reader_entry &e, owner_word w) noexcept {
+    const std::optional<owner_word> freeing = begin_free(entry_record(e), w);
+    if (!freeing)
+        return false;
+    finish_entry_free(h, e, *freeing);
+    return true;
+}
+
+// Counts a lossless reader in lossless_readers, then stores mode as entry e's guard word for owned, the word
+// the entry must still hold; false, with the count taken back, when the entry left that claim first, as when
+// a scan judged the claimer dead and freed it. The count comes first so that a claimer killed in between
+// leaves it too high, never too low.
+inline bool store_mode(stream_header &h, reader_entry &e, owner_word owned, read_mode mode) noexcept {
+    const std::uint32_t guard = guard_word::pack(owned.gen(), static_cast<std::uint8_t>(mode)).bits();
+    std::uint32_t *count = mode == read_mode::lossless ? &h.lossless_readers : nullptr;
+    if (count != nullptr)
+        atomic(*count).fetch_add(1, std::memory_order_seq_cst);
+    // The compare-and-swap replaces only the value read while the entry is this claim's, so a late store
+    // never overwrites the guard word of the entry's next owner; a guard a killed owner left is replaced.
+    std::uint32_t seen = atomic(e.mode).load(std::memory_order_seq_cst);
+    while (atomic(e.owner).load(std::memory_order_seq_cst) == owned.bits()) {
+        if (!atomic(e.mode).compare_exchange_weak(seen, guard, std::memory_order_seq_cst,
+                                                  std::memory_order_seq_cst))
+            continue;
+        if (atomic(e.owner).load(std::memory_order_seq_cst) == owned.bits())
+            return true;
+        // Freed after the check: whoever takes the guard word back subtracts what it counted.
+        count = take_back_mode(h, e, owned.gen());
+        break;
+    }
+    if (count != nullptr)
+        atomic(*count).fetch_sub(1, std::memory_order_seq_cst);
+    return false;
+}
+
+// Finishes every entry free that stalled and frees every entry whose owner has exited, then adds 1 to
+// readers_epoch if it freed or finished any.
+inline void free_dead_entries(stream_header &h, std::span<reader_entry> entries) noexcept {
     bool freed = false;
-    for (std::uint32_t i = 0; i < s.max_readers; ++i) {
-        reader_entry &e = s.readers[i];
-        const std::uint32_t pid = atomic(e.owner_pid).load(std::memory_order_acquire);
-        if (pid == 0)
+    for (reader_entry &e : entries) {
+        std::uint64_t start = 0;
+        std::uint64_t pidns = 0;
+        const std::optional<owner_word> w = read_owner(entry_record(e), start, pidns);
+        if (!w)
             continue;
-        std::uint64_t start = atomic(e.owner_start).load(std::memory_order_acquire);
-        const std::uint64_t pidns = atomic(e.owner_pidns).load(std::memory_order_acquire);
-        if (atomic(e.owner_pid).load(std::memory_order_acquire) != pid || start == start_freeing ||
-            !owner_exited(pid, start, pidns))
-            continue;
-        if (!atomic(e.owner_start)
-                 .compare_exchange_strong(start, start_freeing, std::memory_order_acq_rel,
-                                          std::memory_order_relaxed))
-            continue;
-        if (atomic(e.owner_pid).load(std::memory_order_acquire) != pid) {
-            std::uint64_t freeing = start_freeing;
-            atomic(e.owner_start)
-                .compare_exchange_strong(freeing, start, std::memory_order_release, std::memory_order_relaxed);
-            continue;
+        if (w->state() == owner_state::freeing) {
+            finish_entry_free(h, e, *w);
+            freed = true;
+        } else if (owner_dead(*w, start, pidns) && free_entry(h, e, *w)) {
+            freed = true;
         }
-        if (atomic(e.mode).exchange(0, std::memory_order_seq_cst) ==
-            static_cast<std::uint32_t>(read_mode::lossless))
-            atomic(h.lossless_readers).fetch_sub(1, std::memory_order_seq_cst);
-        atomic(e.owner_pidns).store(0, std::memory_order_relaxed);
-        atomic(e.owner_pid).store(0, std::memory_order_release);
-        std::uint64_t freeing = start_freeing;
-        atomic(e.owner_start)
-            .compare_exchange_strong(freeing, 0, std::memory_order_release, std::memory_order_relaxed);
-        freed = true;
     }
     if (freed)
         atomic(h.readers_epoch).fetch_add(1, std::memory_order_seq_cst);
+}
+
+// Frees the entries and then the waiter slots of processes that have exited.
+inline void free_dead_readers(stream_state &s) noexcept {
+    free_dead_entries(*s.hdr, {s.readers, s.max_readers});
     free_dead_waiters(s.waiters);
 }
 
-// Does nothing; claim_dead_sender calls it after its compare-and-swap so a test can run other steps in between.
-struct no_sender_pause {
-    void operator()() const noexcept {}
-};
+inline owned_record sender_record(stream_header &h) noexcept { return {h.sender, h.sender_start, h.sender_pidns}; }
 
-// Claims the sender recorded as pid seen, whose process has exited, by setting sender_start to start_freeing
-// from the start it read, as free_dead_slot does for a waiter slot. Sender replacement and ending the stream
-// both go through it, so exactly one of them acts on a dead owner. On success start holds the start read
-// and the caller must leave sender_start to its own store. Gives false when the owner is alive, another claim
-// is in progress or sender_pid is no longer seen.
-// Known limit: a process killed before it stores sender_start again leaves it at start_freeing, so every later
-// sender() is busy and readers time out instead of getting ended.
-// How long a recorded sender may stay a pid without namespace and start before it counts as dead.
+// Whether the stream has ended: the sender's word is ended, which is final.
+inline bool sender_ended(stream_header &h, std::memory_order order) noexcept {
+    return owner_word::from_bits(atomic(h.sender).load(order)).state() == owner_state::ended;
+}
+
+// How long a sender claim may stay without namespace and start before it counts as dead.
 inline constexpr std::chrono::milliseconds claim_grace{100};
 
-template <class Pause = no_sender_pause>
-inline bool claim_dead_sender(stream_header &h, std::uint32_t seen, std::uint64_t &start,
-                              Pause pause = {}) noexcept {
-    start = atomic(h.sender_start).load(std::memory_order_acquire);
-    const std::uint64_t pidns = atomic(h.sender_pidns).load(std::memory_order_acquire);
-    if (start == start_freeing)
+// Whether the sender recorded as w, read with its stamps, has exited; false unless w is claiming or owned.
+inline bool sender_dead(stream_header &h, owner_word w, std::uint64_t start, std::uint64_t pidns) noexcept {
+    if (!w.holds_claim())
         return false;
-    if (!owner_exited(seen, start, pidns)) {
-#ifdef _WIN32
-        return false;
-#else
-        // A claimer stores its namespace and its start right after its pid. One killed between those stores
-        // leaves a pid with neither, which owner_exited cannot judge and so counts as alive for good. A live
-        // claimer finishes within microseconds, so a pid still bare after claim_grace belongs to a dead one.
-        // Only a process that can stamp its own claim applies this: where it cannot, every claim stays bare.
-        // Known limit: a claimer stopped by a debugger or SIGSTOP between those stores is replaced while alive.
-        if (pidns != 0 || start != 0 || current_pidns() == 0 || current_start() == 0)
-            return false;
-        std::this_thread::sleep_for(claim_grace);
-        if (atomic(h.sender_pid).load(std::memory_order_acquire) != seen ||
-            atomic(h.sender_pidns).load(std::memory_order_acquire) != 0 ||
-            atomic(h.sender_start).load(std::memory_order_acquire) != 0)
-            return false;
-#endif
-    }
-    if (!atomic(h.sender_start)
-             .compare_exchange_strong(start, start_freeing, std::memory_order_acq_rel, std::memory_order_relaxed))
-        return false;
-    pause();
-    if (atomic(h.sender_pid).load(std::memory_order_acquire) == seen)
+    if (owner_dead(w, start, pidns))
         return true;
-    std::uint64_t freeing = start_freeing;
-    atomic(h.sender_start)
-        .compare_exchange_strong(freeing, start, std::memory_order_release, std::memory_order_relaxed);
+#ifdef _WIN32
+    static_cast<void>(h);
     return false;
+#else
+    // A claimer stamps its namespace and its start right after its claim. One killed before those stores
+    // leaves a claim with neither, which owner_exited cannot judge and so counts as alive for good. A live
+    // claimer finishes within microseconds, so a claim still bare after claim_grace belongs to a dead one.
+    // Only a process that can stamp its own claim applies this: where it cannot, every claim stays bare.
+    // Known limit: a claimer stopped by a debugger or SIGSTOP before those stores is judged dead while alive.
+    if (pidns != 0 || start != 0 || current_pidns() == 0 || current_start() == 0)
+        return false;
+    std::this_thread::sleep_for(claim_grace);
+    std::uint64_t later_start = 0;
+    std::uint64_t later_pidns = 0;
+    const std::optional<owner_word> later = read_owner(sender_record(h), later_start, later_pidns);
+    return later && later->bits() == w.bits() && later_start == 0 && later_pidns == 0;
+#endif
 }
 
 // The slot of position p: a position maps to a slot only modulo the capacity.
@@ -385,36 +400,110 @@ inline std::byte *slot_at(const stream_state &s, std::uint64_t p) noexcept {
     return s.slots + p % s.capacity * s.slot_size;
 }
 
-// Stores write_pos for an item the dead sender finished (its seq is even) but did not count. The caller
-// holds the claim, so nobody else stores write_pos. The item passed the gate when it was sent. Wakes
-// waiting readers the way a send does.
+// Counts an item the dead sender finished (its seq is even) but did not count: write_pos goes from p to
+// p + 1 by compare-and-swap when slot p's seq is 2p + 2, so a second call changes nothing. The item passed
+// the gate when it was sent. Wakes waiting readers the way a send does.
 inline void complete_last_publish(stream_state &s) noexcept {
     stream_header &h = *s.hdr;
-    const std::uint64_t p = atomic(h.write_pos).load(std::memory_order_acquire);
+    std::uint64_t p = atomic(h.write_pos).load(std::memory_order_acquire);
     std::byte *slot = slot_at(s, p);
     if (atomic(*reinterpret_cast<std::uint64_t *>(slot)).load(std::memory_order_acquire) != 2 * p + 2)
         return;
-    atomic(h.write_pos).store(p + 1, std::memory_order_release);
+    if (!atomic(h.write_pos)
+             .compare_exchange_strong(p, p + 1, std::memory_order_acq_rel, std::memory_order_relaxed))
+        return;
     std::atomic_thread_fence(std::memory_order_seq_cst);
     notify(s.waiters, h.data_word, h.data_waiting);
 }
 
-// Ends the stream when the process holding the sender has exited, so readers drain and then get
-// status::ended.
+// Runs the steps of the free of the sender, which is in freeing: step 1 completes the last publish, and the
+// word ends in ended. Then wakes every waiting reader.
+template <class Hook = no_stop>
+void finish_sender_free(stream_state &s, owner_word freeing, Hook hook = {}) noexcept {
+    finish_free(
+        sender_record(*s.hdr), freeing,
+        [&](std::uint32_t) noexcept -> std::uint32_t * {
+            complete_last_publish(s);
+            return nullptr;
+        },
+        owner_state::ended, hook);
+    notify_all(s.waiters, s.hdr->data_word);
+}
+
+// Ends the stream for the sender whose owner word was seen as w, unless the word changed since.
+inline void free_sender(stream_state &s, owner_word w) noexcept {
+    if (const std::optional<owner_word> freeing = begin_free(sender_record(*s.hdr), w))
+        finish_sender_free(s, *freeing);
+}
+
+// owned or claiming(dead, g) -> claiming(this process, next_gen(g)), then completes the dead sender's last
+// publish; the new word, or nullopt if the word changed. start is the dead owner's start, read with w; it
+// is cleared first, by compare-and-swap, so that no process judges the new claim by a stamp of the dead.
+inline std::optional<owner_word> replace_dead_sender(stream_state &s, owner_word w, std::uint64_t start) noexcept {
+    stream_header &h = *s.hdr;
+    if (start != 0)
+        atomic(h.sender_start)
+            .compare_exchange_strong(start, 0, std::memory_order_acq_rel, std::memory_order_relaxed);
+    const owner_word claiming = owner_word::pack(current_pid(), next_gen(w.gen()), owner_state::claiming);
+    std::uint64_t expected = w.bits();
+    if (!atomic(h.sender).compare_exchange_strong(expected, claiming.bits(), std::memory_order_acq_rel,
+                                                  std::memory_order_relaxed))
+        return std::nullopt;
+    // The dead sender may have died between storing the last item's seq and its write_pos; finish that
+    // publish so no reader sees the slot rewritten for an item it already took.
+    complete_last_publish(s);
+    return claiming;
+}
+
+// Claims the sender for this process and returns its owned word: status::ended once the stream has ended,
+// status::busy while a live process holds the sender. An ending under way is finished first.
+inline result<owner_word> claim_sender(stream_state &s) {
+    stream_header &h = *s.hdr;
+    for (;;) {
+        std::uint64_t start = 0;
+        std::uint64_t pidns = 0;
+        const std::optional<owner_word> w = read_owner(sender_record(h), start, pidns);
+        if (!w)
+            continue;
+        std::optional<owner_word> claiming;
+        switch (w->state()) {
+        case owner_state::ended:
+            return unexpected(status::ended);
+        case owner_state::freeing:
+            finish_sender_free(s, *w);
+            continue;
+        case owner_state::free:
+            claiming = claim_free(sender_record(h));
+            break;
+        case owner_state::claiming:
+        case owner_state::owned:
+            if (!sender_dead(h, *w, start, pidns))
+                return unexpected(status::busy);
+            claiming = replace_dead_sender(s, *w, start);
+            break;
+        default:
+            return unexpected(status::corrupt);
+        }
+        // A word that changed is read again, and so is a claim judged dead and freed before its seal.
+        if (claiming)
+            if (const std::optional<owner_word> owned = seal(sender_record(h), *claiming))
+                return *owned;
+    }
+}
+
+// Ends the stream when the process holding the sender has exited, or finishes an ending under way, so
+// readers drain and then get status::ended.
 inline void end_if_sender_died(stream_state &s) noexcept {
     stream_header &h = *s.hdr;
-    const std::uint32_t pid = atomic(h.sender_pid).load(std::memory_order_acquire);
     std::uint64_t start = 0;
-    if (pid == 0 || !claim_dead_sender(h, pid, start))
+    std::uint64_t pidns = 0;
+    const std::optional<owner_word> w = read_owner(sender_record(h), start, pidns);
+    if (!w)
         return;
-    complete_last_publish(s);
-    std::uint32_t open = stream_open;
-    atomic(h.state).compare_exchange_strong(open, stream_ended, std::memory_order_seq_cst,
-                                            std::memory_order_relaxed);
-    atomic(h.sender_pidns).store(0, std::memory_order_relaxed);
-    atomic(h.sender_pid).store(0, std::memory_order_release);
-    atomic(h.sender_start).store(0, std::memory_order_release);
-    notify_all(s.waiters, h.data_word);
+    if (w->state() == owner_state::freeing)
+        finish_sender_free(s, *w);
+    else if (sender_dead(h, *w, start, pidns))
+        free_sender(s, *w);
 }
 
 } // namespace detail
@@ -444,13 +533,14 @@ class stream_sender {
 public:
     stream_sender() noexcept = default;
     stream_sender(stream_sender &&other) noexcept
-        : s_(std::exchange(other.s_, nullptr)), pid_(other.pid_), slot_(other.slot_), epoch_(other.epoch_),
-          min_(other.min_), reserved_(std::exchange(other.reserved_, nullptr)) {}
+        : s_(std::exchange(other.s_, nullptr)), pid_(other.pid_), gen_(other.gen_), slot_(other.slot_),
+          epoch_(other.epoch_), min_(other.min_), reserved_(std::exchange(other.reserved_, nullptr)) {}
     stream_sender &operator=(stream_sender &&other) noexcept {
         if (this != &other) {
             close();
             s_ = std::exchange(other.s_, nullptr);
             pid_ = other.pid_;
+            gen_ = other.gen_;
             slot_ = other.slot_;
             epoch_ = other.epoch_;
             min_ = other.min_;
@@ -463,8 +553,7 @@ public:
     std::uint64_t item_size() const noexcept { return s_ == nullptr ? 0 : s_->item_size; }
     // Copies item, item_size() bytes, into the next slot and publishes it; returns its position. Waits up
     // to timeout while a lossless reader is a full ring behind: status::timeout, at once for 0. Under
-    // on_full::release, a timeout instead releases the marked lossless readers that hold the send back and
-    // sends; it still gives status::timeout, releasing nobody, while an unmarked reader holds it back.
+    // on_full::release, a timeout instead releases the lossless readers that hold the send back and sends.
     [[nodiscard]] result<std::uint64_t> send(std::span<const std::byte> item, seconds timeout,
                                              on_full policy = on_full::wait);
     // As send, with fill writing the item_size() bytes of the item into the slot. fill must not fail and
@@ -505,6 +594,8 @@ private:
 
     detail::stream_state *s_ = nullptr;
     std::uint32_t pid_ = 0;
+    // The generation of this sender's claim of the sender's word.
+    std::uint32_t gen_ = 0;
     std::uint16_t slot_ = 0;
     std::uint32_t epoch_ = 0;
     std::uint64_t min_ = 0;
@@ -517,13 +608,14 @@ class stream_reader {
 public:
     stream_reader() noexcept = default;
     stream_reader(stream_reader &&other) noexcept
-        : s_(std::exchange(other.s_, nullptr)), pid_(other.pid_), entry_(other.entry_), slot_(other.slot_),
-          mode_(other.mode_), r_(other.r_), missed_(other.missed_), started_(other.started_) {}
+        : s_(std::exchange(other.s_, nullptr)), pid_(other.pid_), gen_(other.gen_), entry_(other.entry_),
+          slot_(other.slot_), mode_(other.mode_), r_(other.r_), missed_(other.missed_), started_(other.started_) {}
     stream_reader &operator=(stream_reader &&other) noexcept {
         if (this != &other) {
             close();
             s_ = std::exchange(other.s_, nullptr);
             pid_ = other.pid_;
+            gen_ = other.gen_;
             entry_ = other.entry_;
             slot_ = other.slot_;
             mode_ = other.mode_;
@@ -582,6 +674,8 @@ private:
 
     detail::stream_state *s_ = nullptr;
     std::uint32_t pid_ = 0;
+    // The generation of this reader's claim of its entry.
+    std::uint32_t gen_ = 0;
     std::uint32_t entry_ = 0;
     std::uint16_t slot_ = 0;
     read_mode mode_ = read_mode::lossless;
@@ -602,12 +696,12 @@ public:
     }
     ~stream() { delete s_; }
 
-    // Creates a stream of capacity slots whose item is described by item_entry (capacity_and_kind, as a
-    // box field's) and types; status::range for a shape it cannot lay out. metadata asks for a metadata
+    // Creates a stream of capacity slots whose item is described by item, an entry at offset 0 whose span
+    // create sets, and types; status::range for a shape it cannot lay out. metadata asks for a metadata
     // area, placed after the description table, whose version 1 is metadata.initial when that is not
     // empty, in force from position 0.
     [[nodiscard]] static result<stream> create(std::string_view name, std::span<const std::byte> types,
-                                               std::uint32_t item_entry, std::uint64_t capacity,
+                                               const stored_field &item, std::uint64_t capacity,
                                                std::uint32_t max_readers, std::uint64_t schema_hash,
                                                const metadata_spec &metadata = {});
     // Opens the stream called name, waiting up to timeout for a creator that has not finished. The caller
@@ -629,7 +723,7 @@ public:
     std::uint64_t create_id() const noexcept { return s_->create_id; }
     std::uint64_t capacity() const noexcept { return s_->capacity; }
     std::uint32_t max_readers() const noexcept { return s_->max_readers; }
-    // The segment's major version, which is 1: open refuses any other.
+    // The segment's major version, which is 2: open refuses any other.
     std::uint16_t major_version() const noexcept { return s_->layout_major; }
     // The segment's minor version, or this header's if that is lower.
     std::uint16_t minor_version() const noexcept { return s_->layout_minor; }
@@ -641,7 +735,9 @@ public:
     void *base() const noexcept { return s_->hdr; }
     std::uint64_t size() const noexcept { return s_->size; }
     // Claims the sender for this process: status::busy while another sender is held, status::ended once a
-    // sender has closed the stream, status::no_slot when no waiter slot is free.
+    // sender has closed the stream or a reader ended it, status::no_slot when no waiter slot is free,
+    // status::range for an item that is, or holds, a kind this header does not know, status::corrupt for a
+    // sender's word in no known state.
     [[nodiscard]] result<stream_sender> sender();
     // Opens a reader starting at the newest item or the oldest the ring still holds: status::no_slot when
     // max_readers are open.
@@ -650,12 +746,11 @@ public:
     std::uint64_t write_position() const noexcept {
         return detail::atomic(s_->hdr->write_pos).load(std::memory_order_acquire);
     }
-    bool ended() const noexcept {
-        return detail::atomic(s_->hdr->state).load(std::memory_order_acquire) == stream_ended;
-    }
+    bool ended() const noexcept { return detail::sender_ended(*s_->hdr, std::memory_order_acquire); }
     // The pid holding the sender, 0 when none does.
     std::uint32_t sender_pid() const noexcept {
-        return detail::atomic(s_->hdr->sender_pid).load(std::memory_order_acquire);
+        return detail::owner_word::from_bits(detail::atomic(s_->hdr->sender).load(std::memory_order_acquire))
+            .pid();
     }
     // The newest version of the metadata with acquire; 0 when there is none or the stream has no metadata
     // area.
@@ -676,19 +771,21 @@ private:
 };
 
 inline result<stream> stream::create(std::string_view name, std::span<const std::byte> types,
-                                     std::uint32_t item_entry, std::uint64_t capacity, std::uint32_t max_readers,
+                                     const stored_field &item, std::uint64_t capacity, std::uint32_t max_readers,
                                      std::uint64_t schema_hash, const metadata_spec &metadata) {
     if (!detail::name_ok(name) || capacity < min_stream_capacity || max_readers == 0 ||
-        max_readers > max_stream_readers || types.size() > max_types_size || types.size() % 8 != 0)
+        max_readers > max_stream_readers || types.size() > max_types_size || types.size() % 8 != 0 ||
+        item.offset != 0)
         return unexpected(status::range);
     detail::type_table parsed;
+    stored_field entry = item;
     // A table the caller built wrong is its mistake, status::range; running out of memory is not.
-    if (const status rc = parsed.parse(types, {&item_entry, 1}, true); rc != status::ok)
+    if (const status rc = parsed.parse_filling(types, {&entry, 1}); rc != status::ok)
         return unexpected(rc == status::os ? status::os : status::range);
-    const detail::type_ref &item = parsed.field(0);
-    if (!detail::kind_known(item.kind) || item.kind == kind_attr)
+    const detail::type_ref &type = parsed.field(0);
+    if (parsed.holds_unknown(type) || type.kind == kind_attr)
         return unexpected(status::range);
-    const std::uint64_t slot_size = detail::round_up(detail::item_start(item.alignment) + item.size, 64);
+    const std::uint64_t slot_size = detail::round_up(detail::item_start(type.alignment) + type.size, 64);
     const auto types_size = static_cast<std::uint32_t>(types.size());
     detail::stream_shape shape;
     if (!detail::stream_shape_of(capacity, slot_size, max_readers, types_size, shape))
@@ -715,10 +812,8 @@ inline result<stream> stream::create(std::string_view name, std::span<const std:
         return unexpected(map.error());
     auto *base = static_cast<std::byte *>(map->base());
     stream_header &h = *reinterpret_cast<stream_header *>(base);
-    h.common.core_major = core_major;
-    h.common.core_minor = core_minor;
-    h.common.kind_major = stream_layout_major;
-    h.common.kind_minor = stream_layout_minor;
+    h.common.layout_major = layout_major;
+    h.common.layout_minor = layout_minor;
     h.common.schema_hash = schema_hash;
     h.common.create_id = *id;
     h.common.creator_start = detail::current_start();
@@ -728,11 +823,8 @@ inline result<stream> stream::create(std::string_view name, std::span<const std:
     h.common.size = size;
     h.capacity = capacity;
     h.slot_size = slot_size;
-    h.readers = shape.readers;
-    h.slots = shape.slots;
-    h.types = shape.types;
     h.types_size = types_size;
-    h.item_entry = item_entry;
+    h.item = entry;
     h.max_readers = max_readers;
     h.metadata_size = static_cast<std::uint32_t>(plan->area_size);
     h.metadata = area_at;
@@ -865,46 +957,22 @@ inline sbx_handle *stream::to_capsule() && {
 
 inline result<stream_sender> stream::sender() {
     detail::stream_state &s = *s_;
-    stream_header &h = *s.hdr;
+    if (s.opaque)
+        return unexpected(status::range);
     if (ended())
         return unexpected(status::ended);
     const result<std::uint16_t> slot = detail::claim_slot(s.waiters);
     if (!slot)
         return unexpected(slot.error());
-    const std::uint32_t pid = detail::current_pid();
-    std::uint32_t seen = 0;
-    if (!detail::atomic(h.sender_pid)
-             .compare_exchange_strong(seen, pid, std::memory_order_acq_rel, std::memory_order_relaxed)) {
-        // seen is the recorded owner; one whose process has exited is replaced, and the claim on its start
-        // makes this and end_if_sender_died exclusive.
-        std::uint64_t start = 0;
-        if (!detail::claim_dead_sender(h, seen, start)) {
-            detail::release_slot(s.waiters, *slot);
-            return unexpected(status::busy);
-        }
-        // The dead sender may have died between storing the last item's seq and its write_pos; finish that
-        // publish so no reader sees the slot rewritten for an item it already took.
-        detail::complete_last_publish(s);
-        if (!detail::atomic(h.sender_pid)
-                 .compare_exchange_strong(seen, pid, std::memory_order_acq_rel, std::memory_order_relaxed)) {
-            std::uint64_t freeing = detail::start_freeing;
-            detail::atomic(h.sender_start)
-                .compare_exchange_strong(freeing, start, std::memory_order_release, std::memory_order_relaxed);
-            detail::release_slot(s.waiters, *slot);
-            return unexpected(status::busy);
-        }
-    }
-    detail::atomic(h.sender_pidns).store(detail::current_pidns(), std::memory_order_relaxed);
-    detail::atomic(h.sender_start).store(detail::current_start(), std::memory_order_release);
-    // A sender that closed between the first check and the claim ended the stream for good.
-    if (ended()) {
-        detail::atomic(h.sender_pid).store(0, std::memory_order_release);
+    const result<detail::owner_word> owned = detail::claim_sender(s);
+    if (!owned) {
         detail::release_slot(s.waiters, *slot);
-        return unexpected(status::ended);
+        return unexpected(owned.error());
     }
     stream_sender out;
     out.s_ = s_;
-    out.pid_ = pid;
+    out.pid_ = owned->pid();
+    out.gen_ = owned->gen();
     out.slot_ = *slot;
     return out;
 }
@@ -918,36 +986,39 @@ inline result<stream_reader> stream::reader(read_mode mode, start_at start) {
     const result<std::uint16_t> slot = detail::claim_slot(s.waiters);
     if (!slot)
         return unexpected(slot.error());
-    const std::uint32_t pid = detail::current_pid();
     for (std::uint32_t i = 0; i < s.max_readers; ++i) {
         reader_entry &e = s.readers[i];
-        std::uint32_t none = 0;
-        if (!detail::atomic(e.owner_pid)
-                 .compare_exchange_strong(none, pid, std::memory_order_acq_rel, std::memory_order_relaxed))
+        std::optional<detail::owner_word> claiming;
+        std::optional<detail::owner_word> owned;
+        std::uint64_t r = 0;
+        // A claimer judged dead and freed before its mode is stored claims again.
+        for (;;) {
+            claiming = detail::claim_free(detail::entry_record(e));
+            if (!claiming)
+                break;
+            owned = detail::seal(detail::entry_record(e), *claiming);
+            if (!owned)
+                continue;
+            const std::uint64_t w = detail::atomic(h.write_pos).load(std::memory_order_acquire);
+            r = start == start_at::newest ? (w == 0 ? 0 : w - 1) : (w > s.capacity ? w - s.capacity : 0);
+            // A reader below the floor would be released at its first receive.
+            if (mode == read_mode::lossless)
+                r = (std::max)(r, detail::atomic(h.release_floor).load(std::memory_order_acquire));
+            // The position before the mode: the sender counts an entry once its mode says lossless.
+            detail::atomic(e.position).store(r, std::memory_order_release);
+            if (detail::store_mode(h, e, *owned, mode))
+                break;
+        }
+        if (!claiming)
             continue;
-        detail::atomic(e.owner_pidns).store(detail::current_pidns(), std::memory_order_relaxed);
-        detail::atomic(e.owner_start).store(detail::current_start(), std::memory_order_release);
-        // Before the mode: the sender counts an entry as marked only from the mode on.
-        detail::atomic(e.release_mark).store(detail::current_start(), std::memory_order_release);
-        detail::atomic(e.release_pid).store(pid, std::memory_order_release);
-        const std::uint64_t w = detail::atomic(h.write_pos).load(std::memory_order_acquire);
-        std::uint64_t r = start == start_at::newest ? (w == 0 ? 0 : w - 1) : (w > s.capacity ? w - s.capacity : 0);
-        // A reader below the floor would be released at its first receive.
-        if (mode == read_mode::lossless)
-            r = (std::max)(r, detail::atomic(h.release_floor).load(std::memory_order_acquire));
-        // The position before the mode: the sender counts an entry once its mode says lossless.
-        detail::atomic(e.position).store(r, std::memory_order_release);
-        // The count first: a claimer killed in between leaves it too high, never too low.
-        if (mode == read_mode::lossless)
-            detail::atomic(h.lossless_readers).fetch_add(1, std::memory_order_seq_cst);
-        detail::atomic(e.mode).store(static_cast<std::uint32_t>(mode), std::memory_order_release);
         detail::atomic(h.readers_epoch).fetch_add(1, std::memory_order_seq_cst);
         // With the fence the sender issues after each send, the sender's next gate sees this reader
         // before it can overwrite a slot this reader has read; see send_with.
         std::atomic_thread_fence(std::memory_order_seq_cst);
         stream_reader out;
         out.s_ = s_;
-        out.pid_ = pid;
+        out.pid_ = owned->pid();
+        out.gen_ = owned->gen();
         out.entry_ = i;
         out.slot_ = *slot;
         out.mode_ = mode;
@@ -962,12 +1033,14 @@ inline std::size_t stream::readers(std::span<reader_info> out) const noexcept {
     std::size_t open = 0;
     for (std::uint32_t i = 0; i < s_->max_readers; ++i) {
         reader_entry &e = s_->readers[i];
-        const std::uint32_t mode = detail::atomic(e.mode).load(std::memory_order_acquire);
-        if (mode == 0)
+        const detail::guard_word mode =
+            detail::guard_word::from_bits(detail::atomic(e.mode).load(std::memory_order_acquire));
+        if (mode.bits() == 0)
             continue;
         if (open < out.size())
-            out[open] = {detail::atomic(e.position).load(std::memory_order_acquire), static_cast<read_mode>(mode),
-                         detail::atomic(e.owner_pid).load(std::memory_order_acquire)};
+            out[open] = {
+                detail::atomic(e.position).load(std::memory_order_acquire), static_cast<read_mode>(mode.value()),
+                detail::owner_word::from_bits(detail::atomic(e.owner).load(std::memory_order_acquire)).pid()};
         ++open;
     }
     return open;
@@ -1026,21 +1099,17 @@ inline result<std::uint64_t> stream_reader::metadata_version_at(std::uint64_t po
                                        position);
 }
 
-// The smallest position a lossless reader still has to read, leaving out marked readers below floor; p
-// when there is none.
+// The smallest position a lossless reader still has to read, leaving out readers below floor; p when
+// there is none.
 inline std::uint64_t stream_sender::lossless_min(std::uint64_t p, std::uint64_t floor) const noexcept {
     std::uint64_t least = p;
     for (std::uint32_t i = 0; i < s_->max_readers; ++i) {
         reader_entry &e = s_->readers[i];
-        if (detail::atomic(e.mode).load(std::memory_order_seq_cst) !=
-            static_cast<std::uint32_t>(read_mode::lossless))
+        if (detail::guard_word::from_bits(detail::atomic(e.mode).load(std::memory_order_seq_cst)).value() !=
+            static_cast<std::uint8_t>(read_mode::lossless))
             continue;
         const std::uint64_t position = detail::atomic(e.position).load(std::memory_order_seq_cst);
-        if (position < floor &&
-            detail::atomic(e.release_mark).load(std::memory_order_acquire) ==
-                detail::atomic(e.owner_start).load(std::memory_order_acquire) &&
-            detail::atomic(e.release_pid).load(std::memory_order_acquire) ==
-                detail::atomic(e.owner_pid).load(std::memory_order_acquire))
+        if (position < floor)
             continue;
         least = (std::min)(least, position);
     }
@@ -1050,7 +1119,7 @@ inline std::uint64_t stream_sender::lossless_min(std::uint64_t p, std::uint64_t 
 // Returns once the slot of position p holds nothing a lossless reader still needs. The table is read
 // only when a lossless reader is open, and rescanned only when the cached minimum would stop p or a
 // reader joined or left. Under on_full::release a wait that times out raises the floor to release the
-// readers a full ring behind p, unless an unmarked reader still holds p back.
+// readers a full ring behind p.
 inline result<void> stream_sender::gate(std::uint64_t p, seconds timeout, on_full policy) {
     detail::stream_state &s = *s_;
     stream_header &h = *s.hdr;
@@ -1065,8 +1134,6 @@ inline result<void> stream_sender::gate(std::uint64_t p, seconds timeout, on_ful
         const std::uint64_t raised = p - s.capacity + 1;
         epoch_ = detail::atomic(h.readers_epoch).load(std::memory_order_seq_cst);
         const std::uint64_t m = lossless_min(p, raised);
-        if (p >= m + s.capacity)
-            return unexpected(status::timeout);
         // A floor left above raised stays, so the floor only grows.
         detail::atomic(h.release_floor).store((std::max)(raised, floor), std::memory_order_relaxed);
         // Orders the floor before the odd seq begin stores next, so a reader whose copy fails on that seq
@@ -1187,14 +1254,10 @@ inline void stream_sender::close() noexcept {
     if (s_ == nullptr)
         return;
     detail::stream_state &s = *s_;
-    stream_header &h = *s.hdr;
     // A child of fork leaves its parent's sender alone.
     if (detail::current_pid() == pid_) {
-        detail::atomic(h.state).store(stream_ended, std::memory_order_seq_cst);
-        detail::atomic(h.sender_start).store(0, std::memory_order_release);
-        detail::atomic(h.sender_pidns).store(0, std::memory_order_relaxed);
-        detail::atomic(h.sender_pid).store(0, std::memory_order_release);
-        detail::notify_all(s.waiters, h.data_word);
+        // A sender judged dead and ended by another process leaves the stream as it is.
+        detail::free_sender(s, detail::owner_word::pack(pid_, gen_, detail::owner_state::owned));
         detail::release_slot(s.waiters, slot_);
     }
     reserved_ = nullptr;
@@ -1203,7 +1266,7 @@ inline void stream_sender::close() noexcept {
 
 inline result<void> stream_reader::wait_for_data(std::uint64_t position, detail::clock::time_point deadline) {
     stream_header &h = *s_->hdr;
-    if (detail::atomic(h.state).load(std::memory_order_acquire) == stream_ended &&
+    if (detail::sender_ended(h, std::memory_order_acquire) &&
         detail::atomic(h.write_pos).load(std::memory_order_acquire) <= position)
         return unexpected(status::ended);
     if (deadline > detail::clock::now()) {
@@ -1214,8 +1277,8 @@ inline result<void> stream_reader::wait_for_data(std::uint64_t position, detail:
         }
     }
     for (;;) {
-        // write_pos is read after state: the sender stores state after its last write_pos.
-        if (detail::atomic(h.state).load(std::memory_order_acquire) == stream_ended &&
+        // write_pos is read after the sender's word, which ends after the last write_pos.
+        if (detail::sender_ended(h, std::memory_order_acquire) &&
             detail::atomic(h.write_pos).load(std::memory_order_acquire) <= position)
             return unexpected(status::ended);
         const detail::clock::duration left = deadline - detail::clock::now();
@@ -1225,7 +1288,7 @@ inline result<void> stream_reader::wait_for_data(std::uint64_t position, detail:
             s_->waiters, slot_, h.data_word,
             [&]() noexcept {
                 return detail::atomic(h.write_pos).load(std::memory_order_seq_cst) > position ||
-                       detail::atomic(h.state).load(std::memory_order_seq_cst) == stream_ended;
+                       detail::sender_ended(h, std::memory_order_seq_cst);
             },
             (std::min)(std::chrono::duration_cast<seconds>(left), seconds(liveness_delay)), h.data_waiting);
         if (woken)
@@ -1409,17 +1472,11 @@ inline void stream_reader::close() noexcept {
         return;
     detail::stream_state &s = *s_;
     stream_header &h = *s.hdr;
-    reader_entry &e = s.readers[entry_];
     // A child of fork, or an entry freed under this reader and claimed again, is left to its owner.
-    if (detail::current_pid() == pid_ && detail::atomic(e.owner_pid).load(std::memory_order_acquire) == pid_ &&
-        detail::atomic(e.owner_start).load(std::memory_order_acquire) == detail::current_start()) {
-        detail::atomic(e.mode).store(0, std::memory_order_seq_cst);
-        if (mode_ == read_mode::lossless)
-            detail::atomic(h.lossless_readers).fetch_sub(1, std::memory_order_seq_cst);
+    if (detail::current_pid() == pid_ &&
+        detail::free_entry(h, s.readers[entry_],
+                           detail::owner_word::pack(pid_, gen_, detail::owner_state::owned))) {
         detail::atomic(h.readers_epoch).fetch_add(1, std::memory_order_seq_cst);
-        detail::atomic(e.owner_start).store(0, std::memory_order_release);
-        detail::atomic(e.owner_pidns).store(0, std::memory_order_relaxed);
-        detail::atomic(e.owner_pid).store(0, std::memory_order_release);
         // Only a lossless reader leaving can unblock a sender waiting for space.
         if (mode_ == read_mode::lossless)
             detail::notify_all(s.waiters, h.space_word);
@@ -1428,7 +1485,7 @@ inline void stream_reader::close() noexcept {
     s_ = nullptr;
 }
 
-} // namespace v3
+} // namespace v4
 } // namespace sharedbox
 
 #endif

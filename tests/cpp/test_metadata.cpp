@@ -3,6 +3,7 @@
 #include <doctest/doctest.h>
 #include <sharedbox/sharedbox.hpp>
 
+#include "stream_shape.hpp"
 #include "table_builder.hpp"
 #include "unique.hpp"
 
@@ -902,10 +903,10 @@ TEST_CASE("a forged stream metadata offset is refused") {
     const std::uint32_t used = h.metadata_size;
     CHECK(stream_open_status(name) == status::ok);
     CHECK(area % 64 == 0);
-    CHECK(area >= h.types + h.types_size);
+    CHECK(area >= shape_of(h).types + h.types_size);
     CHECK(forged(h.metadata, h.common.size) == status::corrupt);
     CHECK(forged(h.metadata, area + 4096) == status::corrupt);
-    CHECK(forged(h.metadata, h.types - 64) == status::corrupt);
+    CHECK(forged(h.metadata, shape_of(h).types - 64) == status::corrupt);
     CHECK(forged(h.metadata, area + 64) == status::corrupt);
     CHECK(forged(h.metadata, area + 8) == status::corrupt);
     CHECK(forged(h.metadata, UINT64_MAX - 63) == status::corrupt);

@@ -99,14 +99,8 @@ void release_stream_capsule(PyObject *capsule) {
     case status::kind_mismatch:
         throw KindMismatch("'" + name + "' is a " + std::string(detail::kind_name(e.found)) + ", not a stream");
     case status::foreign:
-        throw SchemaMismatch("segment '" + name +
-                             "' was made by another version of sharedbox or is not a sharedbox segment");
     case status::layout:
-        throw SchemaMismatch("stream '" + name + "' uses core version " + std::to_string(e.found >> 48) + "." +
-                             std::to_string(e.found >> 32 & 0xFFFF) + " and stream layout " +
-                             std::to_string(e.found >> 16 & 0xFFFF) + "." + std::to_string(e.found & 0xFFFF) +
-                             "; this sharedbox reads core version " + std::to_string(core_major) +
-                             " and stream layout " + std::to_string(stream_layout_major));
+        throw_format(e, name, "stream");
     case status::corrupt:
         throw SchemaMismatch("stream '" + name + "' has a corrupt header");
     case status::unsupported:
@@ -168,7 +162,7 @@ std::span<const std::byte> value_bytes(const detail::type_ref &t, std::span<cons
         return item;
     std::uint32_t length = 0;
     std::memcpy(&length, item.data(), sizeof length);
-    if (length > item.size() - sizeof length)
+    if (length > t.capacity)
         throw SchemaMismatch("stream '" + name + "' holds an item with a corrupt length");
     return item.subspan(sizeof length, length);
 }
@@ -724,24 +718,25 @@ private:
 
 class Stream {
 public:
-    static Stream create(const std::string &name, nb::handle types, std::uint32_t entry, std::uint64_t schema_hash,
+    static Stream create(const std::string &name, nb::handle types, std::uint64_t schema_hash,
                          std::uint64_t capacity, std::uint32_t max_readers,
                          const std::optional<nb::bytes> &metadata, std::uint64_t metadata_capacity,
                          std::uint32_t metadata_versions) {
-        const std::string &table = nb::cast<const Types &>(types).table();
+        const Types &item_types = nb::cast<const Types &>(types);
+        const std::string &table = item_types.table();
         const metadata_spec spec{metadata ? bytes_of(*metadata) : std::span<const std::byte>(), metadata_capacity,
                                  metadata_versions};
         check_metadata_spec("stream '" + name + "'", spec);
         result<stream> made =
-            stream::create(name, {reinterpret_cast<const std::byte *>(table.data()), table.size()}, entry,
-                           capacity, max_readers, schema_hash, spec);
+            stream::create(name, {reinterpret_cast<const std::byte *>(table.data()), table.size()},
+                           item_types.entry(0), capacity, max_readers, schema_hash, spec);
         if (!made)
             throw_stream(made.error(), name);
         return Stream(make_core(std::move(*made)), types);
     }
 
-    static Stream attach(const std::string &name, nb::handle types, std::uint32_t entry,
-                         std::uint64_t schema_hash) {
+    static Stream attach(const std::string &name, nb::handle types, std::uint64_t schema_hash) {
+        const Types &item_types = nb::cast<const Types &>(types);
         std::optional<result<stream>> opened;
         {
             nb::gil_scoped_release unlocked;
@@ -750,12 +745,16 @@ public:
         }
         if (!*opened)
             throw_stream(opened->error(), name);
-        const std::string &table = nb::cast<const Types &>(types).table();
+        // The header opens an item that is, or holds, a kind it does not know, which this module cannot convert.
+        if (const std::uint8_t kind = unknown_member((*opened)->item_type()); kind != 0)
+            throw_stream({status::unsupported, 0, kind}, name);
+        const std::string &table = item_types.table();
         const std::span<const std::byte> stored = (*opened)->types_table();
         const bool same_table =
             stored.size() == table.size() && std::memcmp(stored.data(), table.data(), table.size()) == 0;
         if ((*opened)->schema_hash() != schema_hash || !same_table ||
-            static_cast<const stream_header *>((*opened)->base())->item_entry != entry)
+            std::memcmp(&static_cast<const stream_header *>((*opened)->base())->item, &item_types.entry(0),
+                        sizeof(stored_field)) != 0)
             throw SchemaMismatch("stream '" + name + "' holds another item type");
         return Stream(make_core(std::move(**opened)), types);
     }
@@ -927,10 +926,9 @@ void bind_stream(nb::module_ &m) {
         .def("_after_fork", &Reader::after_fork)
         .def_prop_ro("closed", &Reader::closed);
     nb::class_<Stream>(m, "Stream", nb::type_slots(gc_slots<Stream>))
-        .def_static("create", &Stream::create, "name"_a, "types"_a, "entry"_a, "schema_hash"_a, "capacity"_a,
-                    "max_readers"_a, "metadata"_a = nb::none(), "metadata_capacity"_a = 0,
-                    "metadata_versions"_a = 64)
-        .def_static("attach", &Stream::attach, "name"_a, "types"_a, "entry"_a, "schema_hash"_a)
+        .def_static("create", &Stream::create, "name"_a, "types"_a, "schema_hash"_a, "capacity"_a, "max_readers"_a,
+                    "metadata"_a = nb::none(), "metadata_capacity"_a = 0, "metadata_versions"_a = 64)
+        .def_static("attach", &Stream::attach, "name"_a, "types"_a, "schema_hash"_a)
         .def_prop_ro("name", &Stream::name, nb::lock_self())
         .def_prop_ro("capacity", &Stream::capacity, nb::lock_self())
         .def_prop_ro("max_readers", &Stream::max_readers, nb::lock_self())

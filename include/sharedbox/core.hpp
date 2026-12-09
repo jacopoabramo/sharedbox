@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <complex>
@@ -25,6 +26,7 @@
 #include <limits>
 #include <memory>
 #include <new>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <thread>
@@ -82,7 +84,7 @@ namespace sharedbox {
 // Renamed when this header's C++ interface changes incompatibly, so code built against headers with
 // different inline namespaces can be linked into one program without their names colliding. Names in
 // detail may change without a rename, so a shared library should build with hidden visibility.
-inline namespace v3 {
+inline namespace v4 {
 
 inline constexpr std::size_t name_max = 240;
 inline constexpr std::uint32_t max_fields = 256;
@@ -93,10 +95,8 @@ inline constexpr std::uint32_t page_size = 4096;
 inline constexpr double max_timeout = 86400.0;
 // The version of sbx_handle that to_capsule writes, for every kind of segment.
 inline constexpr std::uint32_t handle_version = 1;
-inline constexpr std::uint32_t kind_shift = 24;
-inline constexpr std::uint32_t capacity_mask = (std::uint32_t{1} << kind_shift) - 1;
-// A description's offset is the low 24 bits of a field entry, so the table holds at most 16 MiB.
-inline constexpr std::uint32_t max_types_size = capacity_mask + 1;
+// The most bytes a description table holds.
+inline constexpr std::uint32_t max_types_size = std::uint32_t{1} << 24;
 inline constexpr std::uint32_t max_type_depth = 16;
 
 inline constexpr std::uint8_t kind_bool = 0;
@@ -123,7 +123,7 @@ inline constexpr std::uint8_t kind_float16 = 20;
 inline constexpr std::uint8_t kind_float32 = 21;
 inline constexpr std::uint8_t kind_complex64 = 22;
 inline constexpr std::uint8_t kind_datetime64 = 23;
-// From here on a field entry's low 24 bits are the offset of the field's description, not a size.
+// From here on an entry's extra is the offset of the type's description.
 inline constexpr std::uint8_t first_described_kind = 64;
 inline constexpr std::uint8_t kind_enum = 64;
 inline constexpr std::uint8_t kind_flag = 65;
@@ -141,9 +141,8 @@ inline constexpr std::uint8_t kind_max_array = 75;
 // An attribute: up to a request part (a request line, a server's identity and a ring of answers), a value part
 // and a setpoint, as the flags say. A box field only.
 inline constexpr std::uint8_t kind_attr = 76;
-// The bits of an attr description's flags: the value carries a timestamp, the attribute has a setpoint, and it
-// takes requests.
-inline constexpr std::uint8_t attr_timed = 1;
+// The bits of an attr description's flags: the attribute has a setpoint, and it takes requests. Bit 0 is
+// unused and a description that sets it is corrupt.
 inline constexpr std::uint8_t attr_settable = 2;
 inline constexpr std::uint8_t attr_request = 4;
 // The bits of the parts attr_publish writes.
@@ -203,15 +202,15 @@ using seconds = std::chrono::duration<double>;
 
 enum class wake { changed, interrupted };
 
+// A waiter slot. owner holds a detail::owner_word; start and pidns are its owner's stamps: start is 0 until
+// stamped and after a free, and pidns keeps the previous owner's value until a claimer stamps its own. asleep_on
+// holds a detail::guard_word naming the sleeper count the current wait in the slot added 1 to, 0 for none.
 struct waiter_slot {
-    std::uint64_t owner_start;
-    std::uint64_t owner_pidns;
-    std::uint32_t owner_pid;
-    std::uint32_t interrupt;
-    // The offset from the mapping's start of the count the current wait in this slot added 1 to; 0 when
-    // none.
+    std::uint64_t owner;
+    std::uint64_t start;
+    std::uint64_t pidns;
     std::uint32_t asleep_on;
-    std::uint32_t reserved;
+    std::uint32_t interrupt;
 };
 
 // The stored value of a kind_ref field: which box it refers to. All zero when empty; create never gives
@@ -221,6 +220,25 @@ struct box_ref {
     std::uint64_t schema_hash;
     char name[name_max];
 };
+
+// An entry of a box's field table, of a description body or of a stream's item: where the value starts in
+// its parent, its span (the bytes it takes and its alignment, 1 << align_log2), its kind, and extra: the
+// capacity of a str, bytes or decimal, the offset of the description from kind 64 on, else 0. A reader
+// that does not know the kind keeps the value as opaque bytes of that span.
+struct stored_field {
+    std::uint32_t offset;
+    std::uint32_t size;
+    std::uint8_t kind;
+    std::uint8_t align_log2;
+    std::uint16_t reserved;
+    std::uint32_t extra;
+};
+
+static_assert(std::is_standard_layout_v<stored_field> && std::is_trivially_copyable_v<stored_field>);
+static_assert(sizeof(stored_field) == 16 && alignof(stored_field) == 4);
+static_assert(offsetof(stored_field, offset) == 0 && offsetof(stored_field, size) == 4 &&
+              offsetof(stored_field, kind) == 8 && offsetof(stored_field, align_log2) == 9 &&
+              offsetof(stored_field, reserved) == 10 && offsetof(stored_field, extra) == 12);
 
 // The head of one description in the table of a box segment. A description is this head, a body
 // that depends on kind, and zero padding to a multiple of 8 bytes.
@@ -261,11 +279,9 @@ static_assert(sizeof(dl_dtype) == 4);
 static_assert(std::is_standard_layout_v<waiter_slot> && std::is_trivially_copyable_v<waiter_slot>);
 static_assert(std::is_standard_layout_v<box_ref> && std::is_trivially_copyable_v<box_ref>);
 static_assert(sizeof(waiter_slot) == 32 && alignof(waiter_slot) == 8);
-static_assert(offsetof(waiter_slot, owner_start) == 0);
-static_assert(offsetof(waiter_slot, owner_pidns) == 8);
-static_assert(offsetof(waiter_slot, owner_pid) == 16);
-static_assert(offsetof(waiter_slot, interrupt) == 20);
-static_assert(offsetof(waiter_slot, asleep_on) == 24 && offsetof(waiter_slot, reserved) == 28);
+static_assert(offsetof(waiter_slot, owner) == 0 && offsetof(waiter_slot, start) == 8 &&
+              offsetof(waiter_slot, pidns) == 16 && offsetof(waiter_slot, asleep_on) == 24 &&
+              offsetof(waiter_slot, interrupt) == 28);
 static_assert(sizeof(box_ref) == 256 && alignof(box_ref) == 8);
 static_assert(offsetof(box_ref, create_id) == 0);
 static_assert(offsetof(box_ref, schema_hash) == 8);
@@ -278,11 +294,11 @@ namespace detail {
 inline constexpr std::size_t align32 = std::atomic_ref<std::uint32_t>::required_alignment;
 inline constexpr std::size_t align64 = std::atomic_ref<std::uint64_t>::required_alignment;
 } // namespace detail
-static_assert(offsetof(waiter_slot, owner_start) % detail::align64 == 0 &&
-              offsetof(waiter_slot, owner_pidns) % detail::align64 == 0);
-static_assert(offsetof(waiter_slot, owner_pid) % detail::align32 == 0 &&
-              offsetof(waiter_slot, interrupt) % detail::align32 == 0 &&
-              offsetof(waiter_slot, asleep_on) % detail::align32 == 0);
+static_assert(offsetof(waiter_slot, owner) % detail::align64 == 0 &&
+              offsetof(waiter_slot, start) % detail::align64 == 0 &&
+              offsetof(waiter_slot, pidns) % detail::align64 == 0);
+static_assert(offsetof(waiter_slot, asleep_on) % detail::align32 == 0 &&
+              offsetof(waiter_slot, interrupt) % detail::align32 == 0);
 
 static_assert(SBX_OK == int(status::ok) && SBX_E_EXISTS == int(status::exists));
 static_assert(SBX_E_NOT_FOUND == int(status::not_found) && SBX_E_LAYOUT == int(status::layout));
@@ -297,7 +313,7 @@ static_assert(SBX_E_METADATA_FULL == int(status::metadata_full) && SBX_E_UNSUPPO
 
 // Why a call failed: the status, the OS error (errno or GetLastError()) read where the OS call failed,
 // and what the call found when that is the reason: the magic for kind_mismatch and foreign, for layout
-// core_major << 48 | core_minor << 32 | kind_major << 16 | kind_minor of the segment's first line, for
+// layout_major << 16 | layout_minor of the segment's first line, for
 // unsupported the kind this header does not know.
 struct error {
     status code = status::ok;
@@ -488,8 +504,8 @@ template <class T> SHAREDBOX_HOT std::atomic_ref<T> atomic(T &word) noexcept { r
 
 } // namespace detail
 
-inline constexpr std::uint16_t core_major = 1;
-inline constexpr std::uint16_t core_minor = 0;
+inline constexpr std::uint16_t layout_major = 2;
+inline constexpr std::uint16_t layout_minor = 0;
 // One magic per kind of segment, "SBX_BOX_" and "SBX_STRM" read as little-endian u64. The magic is
 // stored last when a segment is created, so a nonzero magic also means it is published.
 inline constexpr std::uint64_t box_magic = 0x5F584F425F584253;
@@ -498,28 +514,26 @@ inline constexpr std::uint64_t stream_magic = 0x4D5254535F584253;
 // Line 0 of every segment, whatever its kind, written once by the creator.
 struct common_header {
     std::uint64_t magic;
-    std::uint16_t core_major;
-    std::uint16_t core_minor;
-    std::uint16_t kind_major;
-    std::uint16_t kind_minor;
+    std::uint16_t layout_major;
+    std::uint16_t layout_minor;
+    std::uint32_t reserved0;
     std::uint64_t schema_hash;
     std::uint64_t create_id;
     std::uint64_t creator_start;
     std::uint64_t creator_pidns;
     std::uint32_t creator_pid;
     std::uint16_t waiter_slots;
-    std::uint16_t reserved0;
+    std::uint16_t reserved1;
     std::uint64_t size;
 };
 static_assert(std::is_standard_layout_v<common_header> && std::is_trivially_copyable_v<common_header>);
 static_assert(sizeof(common_header) == 64 && alignof(common_header) == 8);
-static_assert(offsetof(common_header, magic) == 0 && offsetof(common_header, core_major) == 8 &&
-              offsetof(common_header, core_minor) == 10 && offsetof(common_header, kind_major) == 12 &&
-              offsetof(common_header, kind_minor) == 14 && offsetof(common_header, schema_hash) == 16 &&
-              offsetof(common_header, create_id) == 24 && offsetof(common_header, creator_start) == 32 &&
-              offsetof(common_header, creator_pidns) == 40 && offsetof(common_header, creator_pid) == 48 &&
-              offsetof(common_header, waiter_slots) == 52 && offsetof(common_header, reserved0) == 54 &&
-              offsetof(common_header, size) == 56);
+static_assert(offsetof(common_header, magic) == 0 && offsetof(common_header, layout_major) == 8 &&
+              offsetof(common_header, layout_minor) == 10 && offsetof(common_header, reserved0) == 12 &&
+              offsetof(common_header, schema_hash) == 16 && offsetof(common_header, create_id) == 24 &&
+              offsetof(common_header, creator_start) == 32 && offsetof(common_header, creator_pidns) == 40 &&
+              offsetof(common_header, creator_pid) == 48 && offsetof(common_header, waiter_slots) == 52 &&
+              offsetof(common_header, reserved1) == 54 && offsetof(common_header, size) == 56);
 static_assert(offsetof(common_header, magic) % detail::align64 == 0);
 
 namespace detail {
@@ -539,13 +553,11 @@ inline std::string_view kind_name(std::uint64_t magic) noexcept {
 } // namespace detail
 
 // What a segment layout gives the core's open step: its header type, which starts with the common line,
-// its magic, the kind major versions it reads, a copy of the header that leaves out the words other
+// its magic, a copy of the header that leaves out the words other
 // processes change, and a check of the kind's own geometry once the common line passed.
 template <class L>
 concept segment_layout = requires(const typename L::header_type &h, const void *base, std::uint64_t mapped) {
     { L::magic } -> std::convertible_to<std::uint64_t>;
-    { L::oldest_major } -> std::convertible_to<std::uint16_t>;
-    { L::newest_major } -> std::convertible_to<std::uint16_t>;
     { h.common } -> std::convertible_to<const common_header &>;
     { L::copy_header(base) } -> std::same_as<typename L::header_type>;
     { L::check_geometry(h, mapped) } -> std::same_as<status>;
@@ -560,23 +572,24 @@ inline common_header copy_common(const void *base) noexcept {
     return line0;
 }
 
-inline std::uint64_t layout_found(const common_header &line0) noexcept {
-    return std::uint64_t{line0.core_major} << 48 | std::uint64_t{line0.core_minor} << 32 |
-           std::uint64_t{line0.kind_major} << 16 | line0.kind_minor;
+// Refuses a segment of a format major this header does not read, with the segment's version in found as
+// major << 16 | minor.
+inline result<void> check_format(const common_header &line0) noexcept {
+    if (line0.layout_major != layout_major)
+        return unexpected(error{status::layout, 0, std::uint64_t{line0.layout_major} << 16 | line0.layout_minor});
+    return {};
 }
 
 // Checks the copy h of the header of a published segment of mapped bytes as a segment of kind L: the
-// kind, the core version, the kind's version, then the kind's geometry. Fills found with what refused it.
+// kind, the format version, then the kind's geometry. Fills found with what refused it.
 template <segment_layout L>
 result<void> open_check(const typename L::header_type &h, std::uint64_t mapped) noexcept {
     const common_header &line0 = h.common;
     if (line0.magic != L::magic)
         return unexpected(
             error{kind_name(line0.magic).empty() ? status::foreign : status::kind_mismatch, 0, line0.magic});
-    if (line0.core_major != core_major)
-        return unexpected(error{status::layout, 0, layout_found(line0)});
-    if (line0.kind_major < L::oldest_major || line0.kind_major > L::newest_major)
-        return unexpected(error{status::layout, 0, layout_found(line0)});
+    if (result<void> format = check_format(line0); !format)
+        return format;
     if (line0.size != mapped || line0.waiter_slots == 0 || line0.waiter_slots > max_waiter_slots)
         return unexpected(status::corrupt);
     if (const status rc = L::check_geometry(h, mapped); rc != status::ok)
@@ -1022,8 +1035,14 @@ inline std::uint32_t fixed_capacity(std::uint32_t kind) noexcept {
     }
 }
 
-inline std::uint64_t round_up(std::uint64_t value, std::uint64_t unit) noexcept {
+inline constexpr std::uint64_t round_up(std::uint64_t value, std::uint64_t unit) noexcept {
     return (value + unit - 1) / unit * unit;
+}
+
+// The bytes a str, bytes or decimal of the given capacity takes: its u32 length, then the capacity, rounded up
+// to 4.
+inline constexpr std::uint64_t text_size(std::uint32_t capacity) noexcept {
+    return round_up(4 + std::uint64_t{capacity}, 4);
 }
 
 inline constexpr std::uint32_t no_node = UINT32_MAX;
@@ -1031,20 +1050,25 @@ inline constexpr std::uint32_t no_node = UINT32_MAX;
 inline constexpr std::uint32_t attr_absent = UINT32_MAX;
 
 // The type of a field or member: its kind, the bytes and alignment it takes in the record, a length prefix
-// included, and for a described kind the node holding the rest.
+// included, the declared capacity of a str, bytes or decimal (else 0), and for a described kind the node
+// holding the rest. A kind this header does not know has no node.
 struct type_ref {
     std::uint8_t kind = 0;
     std::uint32_t size = 0;
     std::uint32_t alignment = 1;
+    std::uint32_t capacity = 0;
     std::uint32_t node = no_node;
 };
+
+// The capacity a field of type t holds: the declared capacity of a str, bytes or decimal, else the size.
+inline std::uint32_t field_capacity(const type_ref &t) noexcept { return prefixed(t.kind) ? t.capacity : t.size; }
 
 struct type_member {
     std::uint32_t offset = 0;
     type_ref type;
 };
 
-// Where the timestamp of a timed attr starts, from the field's start: it follows the value, padded to 8.
+// Where the timestamp of an attr's value starts, from the field's start: it follows the value, padded to 8.
 inline std::uint32_t attr_timestamp_at(const type_member &value) noexcept {
     return value.offset + static_cast<std::uint32_t>(round_up(value.type.size, 8));
 }
@@ -1072,6 +1096,8 @@ struct type_node {
     std::uint8_t ndim = 0;
     // A timed, or a type with a member that has one: the walk that replaces marks goes only where this is set.
     bool timed = false;
+    // A type with a member, at any depth, of a kind this header does not know.
+    bool holds_unknown = false;
 };
 
 struct type_counts {
@@ -1114,36 +1140,43 @@ class type_parser;
 // fixed once parse returns. Movable, not copyable; copy() parses the same bytes into another table.
 class type_table {
 public:
-    // Copies table and checks it with the field entries, capacity_and_kind as stored. max_arrays lets a
-    // max_array be an entry's type, or a member reached from one through records and tuples alone, as a
-    // stream item's or a box's table may hold it. On failure the table is left empty.
-    status parse(std::span<const std::byte> table, std::span<const std::uint32_t> entries,
-                 bool max_arrays = false) noexcept;
-    status copy(type_table &out) const noexcept {
-        return out.parse(bytes(), {entries_.get(), field_count_}, max_arrays_);
-    }
+    // Copies table and checks it with the entries as stored: every entry, top-level and member, against what
+    // its kind's encoding gives. A kind this header does not know is kept as opaque bytes of its span, at any
+    // depth. On failure the table is left empty.
+    status parse(std::span<const std::byte> table, std::span<const stored_field> entries) noexcept;
+    // As parse, for a creator: sets the span of each top-level entry of a known kind from its kind, extra and
+    // description, then checks as parse. A size the entry already holds is checked, not replaced.
+    status parse_filling(std::span<const std::byte> table, std::span<stored_field> entries) noexcept;
+    status copy(type_table &out) const noexcept { return out.parse(bytes(), {entries_.get(), field_count_}); }
 
     std::span<const std::byte> bytes() const noexcept { return {bytes_.get(), size_}; }
     std::uint32_t node_count() const noexcept { return node_count_; }
     const type_ref &field(std::uint16_t i) const noexcept { return fields_[i]; }
+    // Field i's entry as parse checked it, its span set if parse_filling read it.
+    const stored_field &entry(std::uint16_t i) const noexcept { return entries_[i]; }
     const type_node &node(std::uint32_t i) const noexcept { return nodes_[i]; }
     const type_member &member(std::uint32_t i) const noexcept { return members_[i]; }
     std::string_view name(std::uint32_t i) const noexcept { return names_[i]; }
     std::uint64_t number(std::uint32_t i) const noexcept { return numbers_[i]; }
     const std::uint64_t &numbers_view(std::uint32_t i) const noexcept { return numbers_[i]; }
     const literal_value &literal(std::uint32_t i) const noexcept { return literals_[i]; }
-    // The last kind this header does not know that parse met, kept as opaque bytes or refused with
-    // status::unsupported, even when parse failed; 0 for none.
+    // The last kind this header does not know that parse met, kept as opaque bytes, even when parse failed; 0
+    // for none.
     std::uint8_t unknown_kind() const noexcept { return unknown_kind_; }
+    // Whether the value of type t, or a member of it at any depth, is of a kind this header does not know.
+    bool holds_unknown(const type_ref &t) const noexcept {
+        return !kind_known(t.kind) || (t.node != no_node && nodes_[t.node].holds_unknown);
+    }
 
 private:
     friend class type_parser;
+    status parse_entries(std::span<const std::byte> table, std::span<const stored_field> entries,
+                         bool fill) noexcept;
     std::uint8_t unknown_kind_ = 0;
     std::unique_ptr<std::byte[]> bytes_;
     std::uint32_t size_ = 0;
-    std::unique_ptr<std::uint32_t[]> entries_;
+    std::unique_ptr<stored_field[]> entries_;
     std::uint16_t field_count_ = 0;
-    bool max_arrays_ = false;
     std::uint32_t node_count_ = 0;
     std::unique_ptr<type_ref[]> fields_;
     std::unique_ptr<type_node[]> nodes_;
@@ -1155,21 +1188,18 @@ private:
 
 // Walks the descriptions the field entries reach and checks each. With out null it only counts, so the
 // table's arrays can be sized; the second walk, in the same order, fills them and checks the layout of
-// members, which needs their types.
+// members and every entry's span, which need their types. With fill, a top-level entry's span is not
+// checked, except a size it holds, since the creator has not set it yet.
 class type_parser {
 public:
-    type_parser(std::span<const std::byte> table, std::uint64_t *seen, type_table *out, bool max_arrays) noexcept
-        : table_(table), seen_(seen), out_(out), max_arrays_(max_arrays) {}
+    type_parser(std::span<const std::byte> table, std::uint64_t *seen, type_table *out, bool fill) noexcept
+        : table_(table), seen_(seen), out_(out), fill_(fill) {}
 
     type_counts counts;
     std::uint8_t unknown_kind = 0;
 
-    status field(std::uint32_t entry, type_ref &out) noexcept {
-        const auto kind = static_cast<std::uint8_t>(entry >> kind_shift);
-        const std::uint32_t low = entry & capacity_mask;
-        if (!described(kind))
-            return fixed(kind, low, true, out);
-        return describe(kind, low, no_parent, 1, true, true, max_arrays_, out);
+    status field(const stored_field &e, type_ref &out) noexcept {
+        return entry(e, no_parent, 0, true, true, true, out);
     }
 
 private:
@@ -1203,29 +1233,42 @@ private:
         void skip(std::size_t n) noexcept { static_cast<void>(text(n)); }
     };
 
-    status fixed(std::uint8_t kind, std::uint32_t low, bool top, type_ref &out) noexcept {
-        if (!kind_known(kind) || described(kind)) {
-            unknown_kind = kind;
-            // A field of a kind this header does not know keeps its bytes; a member cannot, since nothing
-            // says where the next one starts.
-            if (!top)
-                return status::unsupported;
-            if (low == 0 || low > max_capacity)
+    // Reads the type of entry e, at depth below the description at parent, and checks e's span against it. A
+    // kind this header does not know is the span alone: an alignment up to 64, which the offset is a multiple
+    // of, and at least one byte; whether it fits its parent apart from its siblings is the parent's check.
+    status entry(const stored_field &e, std::uint32_t parent, std::uint32_t depth, bool top, bool array_ok,
+                 bool max_ok, type_ref &out) noexcept {
+        if (e.reserved != 0 || e.align_log2 > 6)
+            return status::corrupt;
+        const std::uint32_t alignment = std::uint32_t{1} << e.align_log2;
+        if (!kind_known(e.kind)) {
+            unknown_kind = e.kind;
+            if (e.size == 0 || e.offset % alignment != 0)
                 return status::corrupt;
-            out = {kind, low, 1, no_node};
+            out = {e.kind, e.size, alignment, 0, no_node};
             return status::ok;
         }
+        const status rc = described(e.kind)
+                              ? describe(e.kind, e.extra, parent, depth + 1, top, array_ok, max_ok, out)
+                              : fixed(e.kind, e.extra, top, out);
+        if (rc != status::ok || out_ == nullptr)
+            return rc;
+        const bool size_ok = e.size == out.size || (fill_ && top && e.size == 0);
+        return size_ok && (alignment == out.alignment || (fill_ && top)) ? status::ok : status::corrupt;
+    }
+
+    status fixed(std::uint8_t kind, std::uint32_t extra, bool top, type_ref &out) noexcept {
         if (kind == kind_ref && !top)
             return status::corrupt;
         if (prefixed(kind)) {
-            if (low == 0 || low > max_capacity)
+            if (extra == 0 || extra > max_capacity)
                 return status::corrupt;
-            out = {kind, 4 + low, 4, no_node};
+            out = {kind, static_cast<std::uint32_t>(text_size(extra)), 4, extra, no_node};
             return status::ok;
         }
-        if (low != fixed_capacity(kind))
+        if (extra != 0)
             return status::corrupt;
-        out = {kind, low, kind_alignment(kind), no_node};
+        out = {kind, fixed_capacity(kind), kind_alignment(kind), 0, no_node};
         return status::ok;
     }
 
@@ -1291,16 +1334,12 @@ private:
         return true;
     }
 
-    status member(const std::byte *entry, std::uint32_t parent, std::uint32_t depth, bool array_ok, bool max_ok,
+    status member(const std::byte *at, std::uint32_t parent, std::uint32_t depth, bool array_ok, bool max_ok,
                   type_member &out) noexcept {
-        std::uint32_t value = 0;
-        std::memcpy(&out.offset, entry, sizeof out.offset);
-        std::memcpy(&value, entry + 4, sizeof value);
-        const auto kind = static_cast<std::uint8_t>(value >> kind_shift);
-        const std::uint32_t low = value & capacity_mask;
-        if (!described(kind))
-            return fixed(kind, low, false, out.type);
-        return describe(kind, low, parent, depth + 1, false, array_ok, max_ok, out.type);
+        stored_field e;
+        std::memcpy(&e, at, sizeof e);
+        out.offset = e.offset;
+        return entry(e, parent, depth, false, array_ok, max_ok, out.type);
     }
 
     status describe(std::uint8_t kind, std::uint32_t at, std::uint32_t parent, std::uint32_t depth, bool top,
@@ -1311,7 +1350,7 @@ private:
     std::span<const std::byte> table_;
     std::uint64_t *seen_;
     type_table *out_;
-    bool max_arrays_;
+    bool fill_;
 };
 
 inline status type_parser::describe(std::uint8_t kind, std::uint32_t at, std::uint32_t parent, std::uint32_t depth,
@@ -1326,15 +1365,6 @@ inline status type_parser::describe(std::uint8_t kind, std::uint32_t at, std::ui
     std::memcpy(&head, start, sizeof head);
     if (head.kind != kind || head.size == 0)
         return status::corrupt;
-    if (!kind_known(kind)) {
-        unknown_kind = kind;
-        if (!top)
-            return status::unsupported;
-        if (!mark(at, 8))
-            return status::corrupt;
-        out = {kind, head.size, 1, no_node};
-        return status::ok;
-    }
     if ((head.flags != 0 && kind != kind_attr) || (kind == kind_array && !array_ok) ||
         (kind == kind_max_array && !max_ok))
         return status::corrupt;
@@ -1343,7 +1373,7 @@ inline status type_parser::describe(std::uint8_t kind, std::uint32_t at, std::ui
     type_node node{};
     node.at = at;
     node.count = head.count;
-    out = {kind, head.size, 1, index};
+    out = {kind, head.size, 1, 0, index};
     const std::byte *entries = nullptr;
     std::uint32_t entry_count = 0;
     bool members_take_arrays = false;
@@ -1386,7 +1416,7 @@ inline status type_parser::describe(std::uint8_t kind, std::uint32_t at, std::ui
             ok = head.count > 0 && head.count <= max_fields;
         entries = c.at;
         entry_count = head.count;
-        c.skip(std::size_t{head.count} * 8);
+        c.skip(std::size_t{head.count} * sizeof(stored_field));
         members_take_arrays = kind == kind_record || kind == kind_tuple || kind == kind_optional;
         if (ok && kind == kind_record)
             ok = names(c, head.count, node.names);
@@ -1395,24 +1425,23 @@ inline status type_parser::describe(std::uint8_t kind, std::uint32_t at, std::ui
         ok = head.count == 1;
         entries = c.at;
         entry_count = 1;
-        c.skip(8);
+        c.skip(sizeof(stored_field));
         members_take_arrays = true;
         break;
     case kind_attr: {
         node.capacity = c.take<std::uint16_t>();
         node.flags = head.flags;
         const std::string_view padding = c.text(6);
-        const bool timed = (head.flags & attr_timed) != 0, settable = (head.flags & attr_settable) != 0,
-                   request = (head.flags & attr_request) != 0;
+        const bool settable = (head.flags & attr_settable) != 0, request = (head.flags & attr_request) != 0;
         const bool value = head.count > node.capacity;
-        ok = top && c.ok && (head.flags & ~(attr_timed | attr_settable | attr_request)) == 0 &&
-             head.count <= max_fields && head.count - node.capacity <= 1 && head.count >= node.capacity &&
+        ok = top && c.ok && (head.flags & ~(attr_settable | attr_request)) == 0 && head.count <= max_fields &&
+             head.count - node.capacity <= 1 && head.count >= node.capacity &&
              std::all_of(padding.begin(), padding.end(), [](char x) { return x == '\0'; }) && (value || request) &&
-             (value || (!timed && !settable)) && (request || node.capacity == 0) &&
+             (value || !settable) && (request || node.capacity == 0) &&
              (!settable || (request && node.capacity == 1));
         entries = c.at;
         entry_count = head.count;
-        c.skip(std::size_t{head.count} * 8);
+        c.skip(std::size_t{head.count} * sizeof(stored_field));
         members_take_arrays = true;
         break;
     }
@@ -1421,10 +1450,11 @@ inline status type_parser::describe(std::uint8_t kind, std::uint32_t at, std::ui
     case kind_dict:
         ok = head.count == (kind == kind_dict ? 2 : 1);
         node.capacity = c.take<std::uint32_t>();
-        ok = ok && node.capacity > 0 && node.capacity <= max_capacity;
+        // The capacity is padded to 8 bytes, so the entries after it stay 8-aligned.
+        ok = ok && node.capacity > 0 && node.capacity <= max_capacity && c.take<std::uint32_t>() == 0;
         entries = c.at;
         entry_count = head.count;
-        c.skip(std::size_t{head.count} * 8);
+        c.skip(std::size_t{head.count} * sizeof(stored_field));
         break;
     case kind_array:
     case kind_max_array: {
@@ -1447,8 +1477,8 @@ inline status type_parser::describe(std::uint8_t kind, std::uint32_t at, std::ui
             if (ok && out_ != nullptr)
                 out_->numbers_[node.numbers + i] = dim;
         }
-        // A max_array's data starts with the 64-byte line of its stored shape.
-        ok = ok && total + (kind == kind_max_array ? 64 : 0) == head.size;
+        // A max_array's data starts with the 64-byte line of its stored shape, and the whole is padded to 64.
+        ok = ok && (kind == kind_max_array ? round_up(total + 64, 64) : total) == head.size;
         out.alignment = 64;
         break;
     }
@@ -1465,13 +1495,16 @@ inline status type_parser::describe(std::uint8_t kind, std::uint32_t at, std::ui
     counts.members += entry_count;
     for (std::uint32_t i = 0; i < entry_count; ++i) {
         type_member m;
-        if (const status rc =
-                member(entries + std::size_t{i} * 8, at, depth, members_take_arrays, members_take_max_arrays, m);
+        if (const status rc = member(entries + std::size_t{i} * sizeof(stored_field), at, depth,
+                                     members_take_arrays, members_take_max_arrays, m);
             rc != status::ok)
             return rc;
         if (out_ != nullptr) {
             out_->members_[node.members + i] = m;
-            node.timed = node.timed || (m.type.node != no_node && out_->nodes_[m.type.node].timed);
+            const type_node *inner = m.type.node != no_node ? &out_->nodes_[m.type.node] : nullptr;
+            node.timed = node.timed || (inner != nullptr && inner->timed);
+            node.holds_unknown =
+                node.holds_unknown || !kind_known(m.type.kind) || (inner != nullptr && inner->holds_unknown);
         }
     }
     if (out_ == nullptr)
@@ -1607,10 +1640,7 @@ inline status type_parser::place(std::uint8_t kind, const type_head &head, type_
         node.value_at = node.setpoint_at = attr_absent;
         if (value != nullptr) {
             const std::uint64_t value_at = round_up(request_end, result_alignment);
-            const std::uint64_t value_end = round_up(value_at + 8, value->alignment) + value->size;
-            const std::uint64_t timestamp_end =
-                round_up(value_at + 8, value->alignment) + round_up(value->size, 8) + 8;
-            last_end = (node.flags & attr_timed) != 0 ? timestamp_end : value_end;
+            last_end = round_up(value_at + 8, value->alignment) + round_up(value->size, 8) + 8;
             if (m[0].offset != round_up(value_at + 8, value->alignment))
                 return status::corrupt;
             node.value_at = static_cast<std::uint32_t>(value_at);
@@ -1663,8 +1693,26 @@ inline status type_parser::place(std::uint8_t kind, const type_head &head, type_
     }
 }
 
-inline status type_table::parse(std::span<const std::byte> table, std::span<const std::uint32_t> entries,
-                                bool max_arrays) noexcept {
+inline status type_table::parse(std::span<const std::byte> table, std::span<const stored_field> entries) noexcept {
+    return parse_entries(table, entries, false);
+}
+
+inline status type_table::parse_filling(std::span<const std::byte> table,
+                                        std::span<stored_field> entries) noexcept {
+    if (const status rc = parse_entries(table, entries, true); rc != status::ok)
+        return rc;
+    for (std::uint16_t i = 0; i < field_count_; ++i) {
+        if (!kind_known(fields_[i].kind))
+            continue;
+        entries[i].size = entries_[i].size = fields_[i].size;
+        entries[i].align_log2 = entries_[i].align_log2 =
+            static_cast<std::uint8_t>(std::countr_zero(fields_[i].alignment));
+    }
+    return status::ok;
+}
+
+inline status type_table::parse_entries(std::span<const std::byte> table, std::span<const stored_field> entries,
+                                        bool fill) noexcept {
     *this = type_table{};
     if (table.size() % 8 != 0 || table.size() > max_types_size || entries.size() > max_fields)
         return status::corrupt;
@@ -1672,7 +1720,7 @@ inline status type_table::parse(std::span<const std::byte> table, std::span<cons
     const auto count = static_cast<std::uint16_t>(entries.size());
     const std::size_t words = (std::size_t{size} / 8 + 63) / 64 + 1;
     bytes_.reset(new (std::nothrow) std::byte[size + 1]);
-    entries_.reset(new (std::nothrow) std::uint32_t[count + 1u]);
+    entries_.reset(new (std::nothrow) stored_field[count + 1u]);
     fields_.reset(new (std::nothrow) type_ref[count + 1u]);
     std::unique_ptr<std::uint64_t[]> seen(new (std::nothrow) std::uint64_t[words]());
     if (bytes_ == nullptr || entries_ == nullptr || fields_ == nullptr || seen == nullptr) {
@@ -1684,9 +1732,8 @@ inline status type_table::parse(std::span<const std::byte> table, std::span<cons
     std::copy(entries.begin(), entries.end(), entries_.get());
     size_ = size;
     field_count_ = count;
-    max_arrays_ = max_arrays;
     const std::span<const std::byte> copy(bytes_.get(), size);
-    type_parser counter(copy, seen.get(), nullptr, max_arrays);
+    type_parser counter(copy, seen.get(), nullptr, fill);
     for (std::uint16_t i = 0; i < count; ++i) {
         type_ref ignored;
         if (const status rc = counter.field(entries[i], ignored); rc != status::ok) {
@@ -1709,7 +1756,7 @@ inline status type_table::parse(std::span<const std::byte> table, std::span<cons
     }
     node_count_ = n.nodes;
     std::fill_n(seen.get(), words, std::uint64_t{0});
-    type_parser filler(copy, seen.get(), this, max_arrays);
+    type_parser filler(copy, seen.get(), this, fill);
     for (std::uint16_t i = 0; i < count; ++i)
         if (const status rc = filler.field(entries[i], fields_[i]); rc != status::ok) {
             *this = type_table{};
@@ -2112,13 +2159,176 @@ inline bool wait_published(void *base, backoff &wait) noexcept {
     return true;
 }
 
-// One process's view of a segment's waiter slot table: the slots and the count of claimed ones, both in
-// the mapping; the mapping's start and the offsets from it of the counts a slot's asleep_on may name, 0
-// marking an unused entry; which slots this process claimed; and on Windows each slot's event. The owner
-// sets the pointers and offsets once the segment is mapped and calls release_owned_slots before unmapping it.
+// The state of a record that has an owner, such as a waiter slot. ended is for a stream's sender only.
+enum class owner_state : std::uint8_t { free = 0, claiming = 1, owned = 2, freeing = 3, ended = 4 };
+
+// The largest generation; generations count a record's claims from 1, skipping 0 when they wrap.
+inline constexpr std::uint32_t max_gen = (std::uint32_t{1} << 24) - 1;
+
+// The owner word of a record: the owner's pid, the record's generation and its state, stored as
+// pid << 32 | gen << 8 | state. A free record keeps the generation of its last owner.
+class owner_word {
+public:
+    static constexpr owner_word pack(std::uint32_t pid, std::uint32_t gen, owner_state state) noexcept {
+        return owner_word(std::uint64_t{pid} << 32 | std::uint64_t{gen & max_gen} << 8 |
+                          static_cast<std::uint8_t>(state));
+    }
+    static constexpr owner_word from_bits(std::uint64_t bits) noexcept { return owner_word(bits); }
+    constexpr std::uint64_t bits() const noexcept { return bits_; }
+    constexpr std::uint32_t pid() const noexcept { return static_cast<std::uint32_t>(bits_ >> 32); }
+    constexpr std::uint32_t gen() const noexcept { return static_cast<std::uint32_t>(bits_ >> 8) & max_gen; }
+    constexpr owner_state state() const noexcept { return static_cast<owner_state>(bits_ & 0xff); }
+    // Whether the word records a claim: claiming or owned.
+    constexpr bool holds_claim() const noexcept {
+        return state() == owner_state::claiming || state() == owner_state::owned;
+    }
+
+private:
+    explicit constexpr owner_word(std::uint64_t bits) noexcept : bits_(bits) {}
+    std::uint64_t bits_;
+};
+
+// A guard word: what an owner added to a count, tagged with the generation of the owner's claim, stored
+// as gen << 8 | value; 0 for none, since no generation is 0.
+class guard_word {
+public:
+    static constexpr guard_word pack(std::uint32_t gen, std::uint8_t value) noexcept {
+        return guard_word((gen & max_gen) << 8 | value);
+    }
+    static constexpr guard_word from_bits(std::uint32_t bits) noexcept { return guard_word(bits); }
+    constexpr std::uint32_t bits() const noexcept { return bits_; }
+    constexpr std::uint32_t gen() const noexcept { return bits_ >> 8; }
+    constexpr std::uint8_t value() const noexcept { return static_cast<std::uint8_t>(bits_ & 0xff); }
+
+private:
+    explicit constexpr guard_word(std::uint32_t bits) noexcept : bits_(bits) {}
+    std::uint32_t bits_;
+};
+
+constexpr std::uint32_t next_gen(std::uint32_t gen) noexcept { return gen >= max_gen ? 1 : gen + 1; }
+
+// The words of one owned record, all inside the mapping.
+struct owned_record {
+    std::uint64_t &owner;
+    std::uint64_t &start;
+    std::uint64_t &pidns;
+};
+
+// A consistent read: the owner word, then the stamps, then the owner word again; nullopt if it changed.
+// The generation makes the second read exact: two claims by one pid differ in it.
+inline std::optional<owner_word> read_owner(owned_record r, std::uint64_t &start, std::uint64_t &pidns) noexcept {
+    const std::uint64_t seen = atomic(r.owner).load(std::memory_order_acquire);
+    start = atomic(r.start).load(std::memory_order_acquire);
+    pidns = atomic(r.pidns).load(std::memory_order_acquire);
+    if (atomic(r.owner).load(std::memory_order_acquire) != seen)
+        return std::nullopt;
+    return owner_word::from_bits(seen);
+}
+
+// Whether the recorded owner has exited: owned by pid and stamps, claiming by the stamps written so far. A
+// claiming record's start is never a previous owner's, but until the claimer stores its own pidns the
+// record holds the previous owner's, or 0 on a record never claimed. On Linux a pidns of 0 counts as alive.
+inline bool owner_dead(owner_word w, std::uint64_t start, std::uint64_t pidns) noexcept {
+    return w.holds_claim() && owner_exited(w.pid(), start, pidns);
+}
+
+// free(g) -> claiming(pid, next_gen(g)); the new word, or nullopt if the word was not free.
+inline std::optional<owner_word> claim_free(owned_record r) noexcept {
+    std::uint64_t seen = atomic(r.owner).load(std::memory_order_relaxed);
+    const owner_word was = owner_word::from_bits(seen);
+    if (was.state() != owner_state::free)
+        return std::nullopt;
+    const owner_word claiming = owner_word::pack(current_pid(), next_gen(was.gen()), owner_state::claiming);
+    if (!atomic(r.owner).compare_exchange_strong(seen, claiming.bits(), std::memory_order_acq_rel,
+                                                 std::memory_order_relaxed))
+        return std::nullopt;
+    return claiming;
+}
+
+// Stores pidns then start, then claiming -> owned; the owned word, or nullopt if the record was freed in
+// between, when the caller claims again.
+inline std::optional<owner_word> seal(owned_record r, owner_word claiming) noexcept {
+    atomic(r.pidns).store(current_pidns(), std::memory_order_release);
+    atomic(r.start).store(current_start(), std::memory_order_release);
+    const owner_word owned = owner_word::pack(claiming.pid(), claiming.gen(), owner_state::owned);
+    std::uint64_t expected = claiming.bits();
+    if (!atomic(r.owner).compare_exchange_strong(expected, owned.bits(), std::memory_order_acq_rel,
+                                                 std::memory_order_relaxed))
+        return std::nullopt;
+    return owned;
+}
+
+// owned or claiming -> freeing with the same pid and gen; the freeing word, or nullopt if the word changed.
+inline std::optional<owner_word> begin_free(owned_record r, owner_word seen) noexcept {
+    if (!seen.holds_claim())
+        return std::nullopt;
+    const owner_word freeing = owner_word::pack(seen.pid(), seen.gen(), owner_state::freeing);
+    std::uint64_t expected = seen.bits();
+    if (!atomic(r.owner).compare_exchange_strong(expected, freeing.bits(), std::memory_order_acq_rel,
+                                                 std::memory_order_relaxed))
+        return std::nullopt;
+    return freeing;
+}
+
+// Changes word from a guard word of generation gen to 0; the guard taken, or nullopt when word holds no
+// guard of gen or another process took it first.
+inline std::optional<guard_word> take_guard(std::uint32_t &word, std::uint32_t gen) noexcept {
+    std::uint32_t seen = atomic(word).load(std::memory_order_seq_cst);
+    const guard_word guard = guard_word::from_bits(seen);
+    if (guard.gen() != gen ||
+        !atomic(word).compare_exchange_strong(seen, 0, std::memory_order_seq_cst, std::memory_order_relaxed))
+        return std::nullopt;
+    return guard;
+}
+
+// The hook of a free that never stops it.
+struct no_stop {
+    constexpr bool operator()(int) const noexcept { return true; }
+};
+
+// Runs the free's steps for a record in freeing(pid, g), whether the freer before this one died, stalled or
+// still runs:
+//
+// 1. undo(g) takes back what the owner added to a count: it changes the record's guard word of generation g
+//    to 0 by compare-and-swap and returns the count to subtract 1 from, or nullptr for none, as when
+//    another freer took the guard word first;
+// 2. when the start read under the freeing word is not 0, start goes to 0 by compare-and-swap from that
+//    value. pidns is never written by a free: every process of one namespace stores the same value, so no
+//    compare-and-swap of it can tell a late freer from a new claimer's store. The next claimer overwrites
+//    it before it stores start;
+// 3. freeing -> last, last being free(g) or ended.
+//
+// A freer that runs late, after the record went free and was claimed again, changes nothing: the owner
+// word and the guard words carry the new generation, and the start a new owner wrote differs unless it
+// started in the same clock tick. Hook is called with the step number after each step
+// and stops the free when it returns false, for tests.
+template <class Undo, class Hook = no_stop>
+void finish_free(owned_record r, owner_word freeing, Undo undo, owner_state last, Hook hook = {}) noexcept {
+    std::uint64_t start = atomic(r.start).load(std::memory_order_acquire);
+    if (atomic(r.owner).load(std::memory_order_acquire) != freeing.bits())
+        return;
+    std::uint32_t *count = undo(freeing.gen());
+    if (!hook(1))
+        return;
+    if (count != nullptr)
+        atomic(*count).fetch_sub(1, std::memory_order_seq_cst);
+    if (!hook(2))
+        return;
+    if (start != 0)
+        atomic(r.start).compare_exchange_strong(start, 0, std::memory_order_acq_rel, std::memory_order_relaxed);
+    if (!hook(3))
+        return;
+    std::uint64_t expected = freeing.bits();
+    atomic(r.owner).compare_exchange_strong(expected, owner_word::pack(0, freeing.gen(), last).bits(),
+                                            std::memory_order_acq_rel, std::memory_order_relaxed);
+}
+
+// One process's view of a segment's waiter slot table: the slots, in the mapping; the mapping's start and
+// the offsets from it of the sleeper counts a slot's guard word may name by index, 0 marking an unused
+// entry; which slots this process claimed; and on Windows each slot's event. The owner sets the pointers
+// and offsets once the segment is mapped and calls release_owned_slots before unmapping it.
 struct waiter_table {
     waiter_slot *slots = nullptr;
-    std::uint32_t *claimed = nullptr;
     std::byte *base = nullptr;
     std::array<std::uint32_t, 2> sleeper_counts{};
     std::uint16_t count = 0;
@@ -2173,137 +2383,102 @@ inline bool owned_clear(waiter_table &t, std::uint16_t i) noexcept {
     return (t.owned[i / 64].fetch_and(~bit, std::memory_order_acq_rel) & bit) != 0;
 }
 
-// Whether slot i still records this process: a slot freed by mistake and claimed by another process
-// is left to its new owner.
-inline bool slot_is_mine(const waiter_table &t, std::uint16_t i) noexcept {
+inline owned_record slot_record(const waiter_table &t, std::uint16_t i) noexcept {
     waiter_slot &w = t.slots[i];
-    return atomic(w.owner_pid).load(std::memory_order_acquire) == current_pid() &&
-           atomic(w.owner_start).load(std::memory_order_acquire) == current_start() &&
-           atomic(w.owner_pidns).load(std::memory_order_acquire) == current_pidns();
+    return {w.owner, w.start, w.pidns};
 }
 
-// owner_start while another process frees a dead owner's slot; no real start time has this value.
-inline constexpr std::uint64_t start_freeing = UINT64_MAX - 1;
-
-// Frees slot i, which this process claimed and stamped. owner_start goes first, so a process killed at a
-// later step leaves no stamped slot for a freer to decrement again. Killed before the pidns store, it leaves an
-// unstamped slot of an exited process, which a freer frees without a decrement (the count stays one too high
-// if the kill came before the fetch_sub). Killed between the pidns and pid stores, it leaves namespace 0,
-// which on Linux counts as alive: the slot is never freed, and the count stays correct. A claimer killed
-// between its pid compare-and-swap and its pidns store also leaves namespace 0 and a slot never freed on
-// Linux, counted once too many if it had already added itself to the count.
-inline void free_slot(const waiter_table &t, std::uint16_t i) noexcept {
-    waiter_slot &w = t.slots[i];
-    atomic(w.owner_start).store(0, std::memory_order_release);
-    atomic(*t.claimed).fetch_sub(1, std::memory_order_seq_cst);
-    atomic(w.owner_pidns).store(0, std::memory_order_relaxed);
-    atomic(w.owner_pid).store(0, std::memory_order_release);
+// Step 1 of the free of slot w: changes asleep_on from a guard word of generation gen to 0 and returns
+// the sleeper count the guard named, or nullptr when asleep_on holds no guard of gen. A guard whose index
+// names no count is cleared without a subtraction, so a corrupt slot cannot make a freer write anywhere else.
+inline std::uint32_t *take_back_sleeper(const waiter_table &t, waiter_slot &w, std::uint32_t gen) noexcept {
+    const std::optional<guard_word> guard = take_guard(w.asleep_on, gen);
+    if (!guard || guard->value() >= t.sleeper_counts.size() || t.sleeper_counts[guard->value()] == 0)
+        return nullptr;
+    return reinterpret_cast<std::uint32_t *>(t.base + t.sleeper_counts[guard->value()]);
 }
 
-// Does nothing; free_dead_slot calls it after each store so a test can run other steps in between.
-struct no_pause {
-    void operator()() const noexcept {}
-};
-
-// Frees slot w of the exited process pid, seen with owner_start start. Only the process whose compare-and-swap
-// sets owner_start to start_freeing goes on, and scanners skip the slot while it holds that value, which it
-// keeps until owner_pid is 0; a new claimer's stamp may replace it after that. A start of 0 is a claimer that
-// died before stamping: it may or may not have counted itself in the count, so the slot is freed without a
-// decrement and the count can only be too high, which costs a spurious wake-up.
-//
-// Known limits: a freer killed before its owner_pid store leaves the slot unusable until the segment is created
-// again, and counted once too many if it was stamped and the freer was killed before its fetch_sub; a freer killed
-// after it won the slot and before its subtraction of the sleeper count leaves that count one too high and the
-// slot stuck with the freeing marker; an owner killed between its exit exchange of asleep_on and its fetch_sub
-// leaves the count one too high. The
-// check that owner_pid is still pid cannot tell an unstamped claimer from another one with the same pid, which
-// needs the pid to be reused within a few instructions.
-template <class Pause = no_pause>
-inline void free_dead_slot(const waiter_table &t, waiter_slot &w, std::uint32_t pid, std::uint64_t start,
-                           Pause pause = {}) noexcept {
-    if (!atomic(w.owner_start)
-             .compare_exchange_strong(start, start_freeing, std::memory_order_acq_rel, std::memory_order_relaxed))
-        return;
-    // The slot changed hands after the caller read pid. Mainly a stale read, start being the new owner's,
-    // which free_dead_waiters's second read of owner_pid narrows; otherwise a new owner with the same start
-    // time or none stamped yet. The slot is that owner's.
-    if (atomic(w.owner_pid).load(std::memory_order_acquire) != pid) {
-        std::uint64_t freeing = start_freeing;
-        atomic(w.owner_start)
-            .compare_exchange_strong(freeing, start, std::memory_order_release, std::memory_order_relaxed);
-        return;
-    }
-    if (start != 0) {
-        atomic(*t.claimed).fetch_sub(1, std::memory_order_seq_cst);
-        pause();
-    }
-    // The owner died inside a wait: take back the 1 it added. An offset the kind never names is left alone,
-    // so a corrupt slot cannot make this write anywhere else.
-    if (const std::uint32_t off = atomic(w.asleep_on).exchange(0, std::memory_order_seq_cst);
-        off != 0 && (off == t.sleeper_counts[0] || off == t.sleeper_counts[1]))
-        atomic(*reinterpret_cast<std::uint32_t *>(t.base + off)).fetch_sub(1, std::memory_order_seq_cst);
-    atomic(w.owner_pidns).store(0, std::memory_order_relaxed);
-    pause();
-    atomic(w.owner_pid).store(0, std::memory_order_release);
-    pause();
-    // Fails, harmlessly, once a new claimer has stamped its own start.
-    std::uint64_t freeing = start_freeing;
-    atomic(w.owner_start)
-        .compare_exchange_strong(freeing, 0, std::memory_order_release, std::memory_order_relaxed);
-    pause();
+// Runs the steps of the free of slot i, which is in freeing.
+template <class Hook = no_stop>
+void finish_slot_free(const waiter_table &t, std::uint16_t i, owner_word freeing, Hook hook = {}) noexcept {
+    finish_free(
+        slot_record(t, i), freeing,
+        [&](std::uint32_t gen) noexcept { return take_back_sleeper(t, t.slots[i], gen); }, owner_state::free,
+        hook);
 }
 
-// Frees every slot whose owner has exited.
+// Frees slot i, whose owner word was seen as w, unless the word changed since.
+inline void free_slot(const waiter_table &t, std::uint16_t i, owner_word w) noexcept {
+    if (const std::optional<owner_word> freeing = begin_free(slot_record(t, i), w))
+        finish_slot_free(t, i, *freeing);
+}
+
+// Finishes every free that stalled and frees every slot whose owner has exited.
 inline void free_dead_waiters(const waiter_table &t) noexcept {
     for (std::uint16_t i = 0; i < t.count; ++i) {
-        waiter_slot &w = t.slots[i];
-        const std::uint32_t pid = atomic(w.owner_pid).load(std::memory_order_acquire);
-        if (pid == 0)
+        std::uint64_t start = 0;
+        std::uint64_t pidns = 0;
+        const std::optional<owner_word> w = read_owner(slot_record(t, i), start, pidns);
+        if (!w)
             continue;
-        const std::uint64_t start = atomic(w.owner_start).load(std::memory_order_acquire);
-        const std::uint64_t pidns = atomic(w.owner_pidns).load(std::memory_order_acquire);
-        // The slot changed hands between the reads: start and pidns may be the new owner's, not pid's.
-        if (atomic(w.owner_pid).load(std::memory_order_acquire) != pid)
-            continue;
-        if (start == start_freeing || !owner_exited(pid, start, pidns))
-            continue;
-        free_dead_slot(t, w, pid, start);
+        if (w->state() == owner_state::freeing)
+            finish_slot_free(t, i, *w);
+        else if (owner_dead(*w, start, pidns))
+            free_slot(t, i, *w);
     }
+}
+
+// The owner word of slot i while it is owned by this process, stamps and namespace included; nullopt
+// otherwise. A slot freed by mistake and claimed by another process is left to its new owner, and a child
+// created by fork owns none of its parent's slots.
+inline std::optional<owner_word> slot_is_mine(const waiter_table &t, std::uint16_t i) noexcept {
+    std::uint64_t start = 0;
+    std::uint64_t pidns = 0;
+    const std::optional<owner_word> w = read_owner(slot_record(t, i), start, pidns);
+    if (!w || w->state() != owner_state::owned || w->pid() != current_pid() || start != current_start() ||
+        pidns != current_pidns())
+        return std::nullopt;
+    return w;
+}
+
+// Frees slot i if this process owns it.
+inline void free_own_slot(const waiter_table &t, std::uint16_t i) noexcept {
+    if (const std::optional<owner_word> w = slot_is_mine(t, i))
+        free_slot(t, i, *w);
+}
+
+// Frees slot if this table claimed it and this process still owns it.
+inline void release_slot(waiter_table &t, std::uint16_t slot) noexcept {
+    if (slot < t.count && owned_clear(t, slot))
+        free_own_slot(t, slot);
 }
 
 // Frees the slots this process claimed through t and still holds; a child created by fork inherits its
 // parent's bits, and those slots stay the parent's.
 inline void release_owned_slots(waiter_table &t) noexcept {
     for (std::uint16_t i = 0; i < t.count; ++i)
-        if (owned_clear(t, i) && slot_is_mine(t, i))
-            free_slot(t, i);
+        release_slot(t, i);
 }
 
 // Claims a free slot for this process, first freeing the slots of processes that have exited.
 inline result<std::uint16_t> claim_slot(waiter_table &t) {
-    const std::uint32_t pid = current_pid();
-    const std::uint64_t start = current_start();
-    const std::uint64_t pidns = current_pidns();
     free_dead_waiters(t);
     for (std::uint16_t i = 0; i < t.count; ++i) {
-        waiter_slot &w = t.slots[i];
-        std::uint32_t none = 0;
-        if (!atomic(w.owner_pid)
-                 .compare_exchange_strong(none, pid, std::memory_order_acq_rel, std::memory_order_relaxed))
+        std::optional<owner_word> claiming;
+        // A claimer judged dead and freed between its claim and its seal claims again.
+        do {
+            claiming = claim_free(slot_record(t, i));
+            if (claiming)
+                atomic(t.slots[i].interrupt).store(0, std::memory_order_relaxed);
+        } while (claiming && !seal(slot_record(t, i), *claiming));
+        if (!claiming)
             continue;
-        // Counted before owner_start is stamped: a freer decrements only for a stamped slot, so a claimer
-        // killed in between leaves the count too high, never too low.
-        atomic(*t.claimed).fetch_add(1, std::memory_order_seq_cst);
-        atomic(w.interrupt).store(0, std::memory_order_relaxed);
-        atomic(w.owner_pidns).store(pidns, std::memory_order_relaxed);
-        atomic(w.owner_start).store(start, std::memory_order_release);
         owned_set(t, i);
 #ifdef _WIN32
         HANDLE e = event(t, i);
         if (e == nullptr) {
             const unexpected failed = os_failure();
-            owned_clear(t, i);
-            free_slot(t, i);
+            release_slot(t, i);
             return failed;
         }
         // Drops a wake-up meant for an earlier owner of the slot.
@@ -2314,13 +2489,23 @@ inline result<std::uint16_t> claim_slot(waiter_table &t) {
     return unexpected(status::no_slot);
 }
 
-inline void release_slot(waiter_table &t, std::uint16_t slot) noexcept {
-    if (slot < t.count && owned_clear(t, slot) && slot_is_mine(t, slot))
-        free_slot(t, slot);
+// The owner word of slot when this table claimed it and it still records this process.
+inline std::optional<owner_word> held_word(const waiter_table &t, std::uint16_t slot) noexcept {
+    return slot < t.count && owned_test(t, slot) ? slot_is_mine(t, slot) : std::nullopt;
 }
 
 inline bool slot_held(const waiter_table &t, std::uint16_t slot) noexcept {
-    return slot < t.count && owned_test(t, slot) && slot_is_mine(t, slot);
+    return held_word(t, slot).has_value();
+}
+
+// The slots in claiming or owned, by scanning.
+inline std::uint32_t claimed_slots(const waiter_table &t) noexcept {
+    std::uint32_t n = 0;
+    for (std::uint16_t i = 0; i < t.count; ++i) {
+        if (owner_word::from_bits(atomic(t.slots[i].owner).load(std::memory_order_acquire)).holds_claim())
+            ++n;
+    }
+    return n;
 }
 
 // Wakes every process waiting on word. The caller changes word first and decides whether anyone waits.
@@ -2362,27 +2547,33 @@ template <class Changed>
     requires std::predicate<Changed &>
 result<wake> wait_on(const waiter_table &t, std::uint16_t slot, std::uint32_t &word, Changed changed,
                      seconds timeout, std::uint32_t &sleepers) {
-    if (!slot_held(t, slot) || !timeout_ok(timeout, true))
+    const std::optional<owner_word> mine = held_word(t, slot);
+    const auto offset = static_cast<std::uint32_t>(reinterpret_cast<std::byte *>(&sleepers) - t.base);
+    const auto index = static_cast<std::size_t>(
+        std::find(t.sleeper_counts.begin(), t.sleeper_counts.end(), offset) - t.sleeper_counts.begin());
+    if (!mine || index == t.sleeper_counts.size() || !timeout_ok(timeout, true))
         return unexpected(status::range);
-    // The slot names the count only after the increment, and the exit subtracts only if it takes the name
+    // The guard word is stored only after the increment, and the exit subtracts only if it takes its guard
     // back, so a freer of a dead owner's slot subtracts at most what was added: a kill between the two
     // steps leaves the count one too high, which costs wake calls and never loses a wake.
     struct counted {
         std::uint32_t &n;
         std::uint32_t &mark;
-        counted(std::uint32_t &count, std::uint32_t &asleep_on, std::uint32_t offset) noexcept
-            : n(count), mark(asleep_on) {
+        std::uint32_t guard;
+        counted(std::uint32_t &count, std::uint32_t &asleep_on, guard_word g) noexcept
+            : n(count), mark(asleep_on), guard(g.bits()) {
             atomic(n).fetch_add(1, std::memory_order_seq_cst);
-            atomic(mark).store(offset, std::memory_order_seq_cst);
+            atomic(mark).store(guard, std::memory_order_seq_cst);
         }
         ~counted() {
-            if (atomic(mark).exchange(0, std::memory_order_seq_cst) != 0)
+            std::uint32_t expected = guard;
+            if (atomic(mark).compare_exchange_strong(expected, 0, std::memory_order_seq_cst,
+                                                     std::memory_order_relaxed))
                 atomic(n).fetch_sub(1, std::memory_order_seq_cst);
         }
         counted(const counted &) = delete;
         counted &operator=(const counted &) = delete;
-    } asleep(sleepers, t.slots[slot].asleep_on,
-             static_cast<std::uint32_t>(reinterpret_cast<std::byte *>(&sleepers) - t.base));
+    } asleep(sleepers, t.slots[slot].asleep_on, guard_word::pack(mine->gen(), static_cast<std::uint8_t>(index)));
     const clock::time_point deadline = clock::now() + std::chrono::duration_cast<clock::duration>(timeout);
     for (;;) {
         const std::uint32_t seen = atomic(word).load(std::memory_order_seq_cst);
@@ -2917,8 +3108,8 @@ enum class segment_state { missing, running, creator_exited };
     if (!detail::wait_published(map->base(), waited))
         return segment_state::missing;
     const common_header line0 = detail::copy_common(map->base());
-    if (line0.core_major != core_major)
-        return unexpected(error{status::layout, 0, detail::layout_found(line0)});
+    if (const result<void> format = detail::check_format(line0); !format)
+        return unexpected(format.error());
     return detail::owner_exited(line0.creator_pid, line0.creator_start, line0.creator_pidns)
                ? segment_state::creator_exited
                : segment_state::running;
@@ -2943,13 +3134,18 @@ public:
     std::uint32_t size() const noexcept { return ref_.size; }
     std::uint32_t alignment() const noexcept { return ref_.alignment; }
     bool described() const noexcept { return ref_.node != detail::no_node; }
+    // Whether the value, or a member of it at any depth, is of a kind this header does not know, so the value is
+    // opaque bytes.
+    bool holds_unknown() const noexcept {
+        return described() ? table_->holds_unknown(ref_) : !detail::kind_known(ref_.kind);
+    }
     // enum, flag, literal: values; optional, list, set, timed 1; union, record, tuple: members; dict 2; attr:
     // the value type if it has one, plus the arguments; else 0.
     std::uint16_t count() const noexcept { return described() ? node().count : 0; }
     // str, bytes, decimal: bytes; list, set, dict: elements; else 0.
     std::uint32_t capacity() const noexcept {
         if (detail::prefixed(ref_.kind))
-            return ref_.size - 4;
+            return ref_.capacity;
         return described() ? node().capacity : 0;
     }
     // list, set, dict: where the first slot starts and how many bytes each takes.
@@ -2965,15 +3161,13 @@ public:
     std::uint32_t member_offset(std::uint16_t i) const noexcept {
         return has_member(i) ? table_->member(node().members + i).offset : 0;
     }
-    // attr: the flags (attr_timed, attr_settable, attr_request); another kind gives 0.
+    // attr: the flags (attr_settable, attr_request); another kind gives 0.
     std::uint8_t attr_flags() const noexcept { return is_attr() ? node().flags : 0; }
-    // attr: where the value starts, the timestamp of a timed attr and the setpoint of a settable one, each from
-    // the field's start; 0 for another kind or a part the attr lacks.
+    // attr: where the value starts, its timestamp and the setpoint of a settable one, each from the field's start;
+    // 0 for another kind or a part the attr lacks.
     std::uint32_t value_offset() const noexcept { return has_value() ? member_offset(0) : 0; }
     std::uint32_t timestamp_offset() const noexcept {
-        return has_value() && (node().flags & attr_timed) != 0
-                   ? detail::attr_timestamp_at(table_->member(node().members))
-                   : 0;
+        return has_value() ? detail::attr_timestamp_at(table_->member(node().members)) : 0;
     }
     std::uint32_t setpoint_offset() const noexcept {
         return is_attr() && node().setpoint_at != detail::attr_absent ? node().setpoint_at : 0;
@@ -3350,7 +3544,7 @@ inline bool wall_ok(std::int64_t micros, std::int16_t offset, bool naive) noexce
     return length;
 }
 
-} // namespace v3
+} // namespace v4
 } // namespace sharedbox
 
 #endif

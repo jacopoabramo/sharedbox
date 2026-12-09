@@ -1,16 +1,16 @@
-// box.hpp: layout 3.3 of a box segment and the protocols that use it.
+// box.hpp: the box segment and the protocols that use it.
 #ifndef SHAREDBOX_BOX_HPP
 #define SHAREDBOX_BOX_HPP
 
 #include <sharedbox/core.hpp>
 
 namespace sharedbox {
-inline namespace v3 {
+inline namespace v4 {
 
-inline constexpr std::uint16_t layout_major = 3;
-inline constexpr std::uint16_t layout_minor = 3;
 inline constexpr std::uint32_t header_size = 128;
 inline constexpr std::uint32_t record_alignment = 64;
+// Each field's write count has a line of this size to itself.
+inline constexpr std::uint32_t count_line = 64;
 inline constexpr double default_lock_timeout = 5.0;
 // A box keeps its page-rounded mapping below 4 GiB, so every offset in its header is 32 bits.
 inline constexpr std::uint64_t max_mapping_size = (std::uint64_t{1} << 32) - page_size;
@@ -54,14 +54,14 @@ struct header {
     std::uint64_t seq;
     std::uint32_t writer_pid;
     std::uint32_t wake_word;
-    std::uint32_t waiters;
+    std::uint32_t reserved0;
     // Threads inside a wait on this box.
     std::uint32_t sleepers;
     std::uint16_t field_count;
     std::uint16_t reserved1;
     std::uint32_t record_size;
     std::uint32_t record;
-    std::uint32_t tail;
+    std::uint32_t reserved2;
     // Bytes of the description table after the waiter slots.
     std::uint32_t types_size;
     // Bytes of the metadata area, 0 for none.
@@ -72,27 +72,18 @@ struct header {
     std::uint64_t metadata_head;
 };
 
-struct stored_field {
-    std::uint32_t offset;
-    std::uint32_t capacity_and_kind;
-};
-
 static_assert(std::is_standard_layout_v<header> && std::is_trivially_copyable_v<header>);
-static_assert(std::is_standard_layout_v<stored_field> && std::is_trivially_copyable_v<stored_field>);
 static_assert(std::is_standard_layout_v<sbx_handle> && std::is_trivially_copyable_v<sbx_handle>);
 static_assert(sizeof(header) == 128 && alignof(header) == 8);
 static_assert(offsetof(header, common) == 0);
 static_assert(offsetof(header, seq) == 64 && offsetof(header, writer_pid) == 72 &&
-              offsetof(header, wake_word) == 76 && offsetof(header, waiters) == 80 &&
+              offsetof(header, wake_word) == 76 && offsetof(header, reserved0) == 80 &&
               offsetof(header, sleepers) == 84);
 static_assert(offsetof(header, field_count) == 88 && offsetof(header, reserved1) == 90 &&
               offsetof(header, record_size) == 92 && offsetof(header, record) == 96 &&
-              offsetof(header, tail) == 100 && offsetof(header, types_size) == 104 &&
+              offsetof(header, reserved2) == 100 && offsetof(header, types_size) == 104 &&
               offsetof(header, metadata_size) == 108 && offsetof(header, metadata) == 112 &&
               offsetof(header, metadata_head) == 120);
-static_assert(sizeof(stored_field) == 8 && alignof(stored_field) == 4);
-static_assert(offsetof(stored_field, offset) == 0);
-static_assert(offsetof(stored_field, capacity_and_kind) == 4);
 static_assert(sizeof(sbx_handle) == 48 && alignof(sbx_handle) == 8);
 static_assert(offsetof(sbx_handle, layout_major) == 0);
 static_assert(offsetof(sbx_handle, layout_minor) == 2);
@@ -106,16 +97,25 @@ static_assert(offsetof(sbx_handle, private_data) == 40);
 static_assert(offsetof(header, seq) % detail::align64 == 0);
 static_assert(offsetof(header, writer_pid) % detail::align32 == 0 &&
               offsetof(header, wake_word) % detail::align32 == 0 &&
-              offsetof(header, waiters) % detail::align32 == 0 &&
               offsetof(header, sleepers) % detail::align32 == 0);
-// The write counts start at header_size + field_count * sizeof(stored_field), the slots after them.
+// The write counts start at the first multiple of count_line after the field table, one line each, the slots
+// after them.
 static_assert(header_size % detail::align64 == 0 && sizeof(stored_field) % detail::align64 == 0);
 static_assert(sizeof(waiter_slot) % detail::align64 == 0 && page_size % alignof(header) == 0);
 namespace detail {
 
-// Bytes the field occupies in the record, the length prefix of str, bytes and decimal included.
+// Bytes the field occupies in the record: for str, bytes and decimal the length prefix and the capacity,
+// rounded up to 4.
 inline std::uint64_t field_span(const field_spec &f) noexcept {
-    return (prefixed(f.kind) ? 4u : 0u) + std::uint64_t{f.capacity};
+    return prefixed(f.kind) ? text_size(f.capacity) : std::uint64_t{f.capacity};
+}
+
+// The field table entry of f before parse_filling sets its span: extra is the capacity of a str, bytes or
+// decimal and the description's offset of a described kind; a fixed kind's capacity is its size, which the
+// parse checks.
+inline stored_field stored_entry(const field_spec &f) noexcept {
+    const bool extra = prefixed(f.kind) || described(f.kind);
+    return {f.offset, extra ? 0u : f.capacity, f.kind, 0, 0, extra ? f.capacity : 0u};
 }
 
 // Whether any two fields share a byte of the record; at most max_fields, so pairs are compared.
@@ -127,23 +127,40 @@ inline bool fields_overlap(std::span<const field_spec> fields) noexcept {
                 return true;
     return false;
 }
+// Where the write counts start: the first multiple of count_line after the field table.
+inline std::uint64_t counts_offset(std::uint32_t field_count) noexcept {
+    return round_up(header_size + std::uint64_t{field_count} * sizeof(stored_field), count_line);
+}
+// Where the write counts end and the waiter slots start.
+inline std::uint64_t slots_offset(std::uint32_t field_count) noexcept {
+    return counts_offset(field_count) + std::uint64_t{field_count} * count_line;
+}
 // Where the waiter slots end and the padding before the record starts.
 inline std::uint64_t tail_end(std::uint32_t field_count, std::uint32_t waiter_slots) noexcept {
-    return header_size + std::uint64_t{field_count} * (sizeof(stored_field) + sizeof(std::uint64_t)) +
-           std::uint64_t{waiter_slots} * sizeof(waiter_slot);
+    return slots_offset(field_count) + std::uint64_t{waiter_slots} * sizeof(waiter_slot);
+}
+
+// Points t at the waiter slots and the sleeper count of the box mapped at bytes.
+inline void bind_waiters(waiter_table &t, std::byte *bytes, std::uint32_t field_count,
+                         std::uint16_t waiter_slots) noexcept {
+    t.slots = reinterpret_cast<waiter_slot *>(bytes + slots_offset(field_count));
+    t.base = bytes;
+    t.sleeper_counts = {offsetof(header, sleepers), 0};
+    t.count = waiter_slots;
 }
 
 // Sets each field's kind and capacity from its type, then checks the fields lie inside the record,
-// aligned, without sharing a byte. create refuses a kind this header does not know; open keeps it opaque.
+// aligned, without sharing a byte. create refuses a kind this header does not know, at any depth; open keeps
+// it opaque.
 inline status place_fields(field_spec *fields, std::uint16_t count, const type_table &types,
                            std::uint32_t record_size, bool unknown_ok) noexcept {
     for (std::uint16_t i = 0; i < count; ++i) {
         const type_ref &t = types.field(i);
         field_spec &f = fields[i];
-        if (!unknown_ok && !kind_known(t.kind))
+        if (!unknown_ok && types.holds_unknown(t))
             return status::corrupt;
         f.kind = t.kind;
-        f.capacity = prefixed(t.kind) ? t.size - 4 : t.size;
+        f.capacity = field_capacity(t);
         if (f.offset % t.alignment != 0 || f.offset > record_size || t.size > record_size - f.offset)
             return status::corrupt;
     }
@@ -151,8 +168,6 @@ inline status place_fields(field_spec *fields, std::uint16_t count, const type_t
 }
 struct box_layout {
     static constexpr std::uint64_t magic = box_magic;
-    static constexpr std::uint16_t oldest_major = layout_major;
-    static constexpr std::uint16_t newest_major = layout_major;
     using header_type = header;
     // The header at base without seq, writer_pid, wake_word, waiters, sleepers and metadata_head, which
     // other processes change while they are open: line 0 and the bytes of line 1 written once. Only the
@@ -171,7 +186,7 @@ struct box_layout {
             return status::corrupt;
         if (h.field_count == 0 || h.field_count > max_fields)
             return status::corrupt;
-        if (h.tail != header_size || h.record % record_alignment != 0)
+        if (h.record % record_alignment != 0)
             return status::corrupt;
         const std::uint64_t slots_end = tail_end(h.field_count, h.common.waiter_slots);
         const std::uint64_t record_end = std::uint64_t{h.record} + h.record_size;
@@ -261,7 +276,7 @@ public:
     std::uint16_t waiter_slots() const noexcept;
     // The segment's minor version, or this header's if that is lower.
     std::uint16_t minor_version() const noexcept;
-    // The segment's major version, which is 3: open refuses any other.
+    // The segment's major version, which is 2: open refuses any other.
     std::uint16_t major_version() const noexcept;
     void *base() const noexcept;
     std::uint64_t size() const noexcept;
@@ -309,9 +324,9 @@ public:
     // The stored bytes of field inside a copy made by read_record.
     std::span<const std::byte> payload(std::uint16_t field, std::span<const std::byte> record) const noexcept;
     // Writes every value under one lock, so readers see all of them or none, then wakes waiters.
-    // status::range for a field of a kind this header does not know. A max_array value is its 64-byte shape
-    // line and the elements that shape holds, no more. A timestamp equal to timed_mark in a value is stored as
-    // the time of the write, taken once after the lock.
+    // status::range for a field of a kind this header does not know, or holding one. A max_array value is its
+    // 64-byte shape line and the elements that shape holds, no more. A timestamp equal to timed_mark in a value is
+    // stored as the time of the write, taken once after the lock.
     [[nodiscard]] result<void> write(std::span<const value> values, seconds lock_timeout);
     // As write, and add doc as the next metadata version in the same write, as add_metadata does: one
     // generation, readers seeing the values and the version together. Returns the version.
@@ -342,8 +357,8 @@ public:
     // Takes the write lock for several stores. Readers in every process retry until end_record_write or
     // abort_record_write.
     [[nodiscard]] result<record_write> begin_record_write(seconds lock_timeout);
-    // The whole slot of a field in the record, the length prefix included: 4 + capacity bytes for a field
-    // with one, capacity otherwise. Empty for a field past field_count().
+    // The whole slot of a field in the record, the length prefix and padding included: 4 + capacity rounded
+    // up to 4 bytes for a field with one, capacity otherwise. Empty for a field past field_count().
     [[nodiscard]] std::span<std::byte> held_bytes(const record_write &w, std::uint16_t field) const;
     // Stores the values while the lock is held, counting no write. status::range, with nothing stored, when a
     // value does not fit its field.
@@ -361,8 +376,6 @@ public:
     // Whether this handle claimed slot and the slot still records this process; false once it was freed
     // under it, when the caller releases it and claims another.
     bool waiter_held(std::uint16_t slot) const noexcept;
-    // Occupied waiter slots.
-    std::uint32_t waiters() const noexcept;
     // Threads inside wait on this box now, in any process.
     std::uint32_t sleepers() const noexcept;
     // Blocks in a slot this handle holds until the generation differs from last_generation, the slot is
@@ -423,7 +436,7 @@ public:
     // publish_timestamp and publish_setpoint each) under the write lock, adds one to its published count,
     // counts one write of the field and wakes waiters. bytes holds the whole value part, [value_at, size) of
     // the field, with each part at its own offset; the parts it does not name, and the published count in it,
-    // are ignored. A value named without a timestamp on a timed attr, or with the timestamp timed_mark, is
+    // are ignored. A value named without a timestamp, or with the timestamp timed_mark, is
     // stamped with the time after the lock is taken. status::range, writing nothing, for a field that is not an
     // attr, a part the attr lacks, a timestamp named without the value, no part at all or a span of the wrong
     // size.
@@ -484,7 +497,7 @@ struct state {
     std::uint64_t schema_hash = 0;
     std::uint64_t create_id = 0;
     header *hdr = nullptr;
-    std::uint64_t *counts = nullptr;
+    std::byte *counts = nullptr;
     std::byte *record = nullptr;
     // The metadata area, nullptr for none, and the copy of its first line that open checked.
     std::byte *metadata = nullptr;
@@ -506,6 +519,21 @@ struct state {
 
     ~state();
 };
+
+// The write count of a field, alone on its line.
+inline std::uint64_t &count_word(const state &s, std::uint16_t field) noexcept {
+    return *reinterpret_cast<std::uint64_t *>(s.counts + std::size_t{field} * count_line);
+}
+
+// Counts one write of a field. Only the lock holder changes a count, so a plain store of the sum is enough.
+SHAREDBOX_HOT void bump_count(const state &s, std::uint16_t field) noexcept {
+    auto count = atomic(count_word(s, field));
+    count.store(count.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+}
+
+SHAREDBOX_HOT std::uint64_t load_count(const state &s, std::uint16_t field, std::memory_order order) noexcept {
+    return atomic(count_word(s, field)).load(order);
+}
 
 SHAREDBOX_HOT void wake_waiters(const state &s) noexcept;
 
@@ -542,15 +570,9 @@ inline std::unique_ptr<state> make_state(std::string_view name, std::uint16_t fi
 inline void bind(state &s, void *base, std::uint64_t size, std::uint16_t segment_major,
                  std::uint16_t segment_minor) noexcept {
     auto *bytes = static_cast<std::byte *>(base);
-    const std::size_t table = header_size + std::size_t{s.field_count} * sizeof(stored_field);
     s.hdr = static_cast<header *>(base);
-    s.counts = reinterpret_cast<std::uint64_t *>(bytes + table);
-    s.waiters.slots =
-        reinterpret_cast<waiter_slot *>(bytes + table + std::size_t{s.field_count} * sizeof(std::uint64_t));
-    s.waiters.claimed = &s.hdr->waiters;
-    s.waiters.base = bytes;
-    s.waiters.sleeper_counts = {offsetof(header, sleepers), 0};
-    s.waiters.count = s.waiter_slots;
+    s.counts = bytes + counts_offset(s.field_count);
+    bind_waiters(s.waiters, bytes, s.field_count, s.waiter_slots);
     s.record = bytes + s.record_offset;
     s.size = size;
     s.layout_major = segment_major;
@@ -588,17 +610,14 @@ inline status find_stamps(state &s) noexcept {
 // header, which passed open_check.
 inline status copy_fields(state &s, const void *base, const header &h) noexcept {
     const auto *bytes = static_cast<const std::byte *>(base);
-    std::unique_ptr<std::uint32_t[]> entries(new (std::nothrow) std::uint32_t[s.field_count]);
+    std::unique_ptr<stored_field[]> entries(new (std::nothrow) stored_field[s.field_count]);
     if (entries == nullptr)
         return status::os;
-    for (std::uint16_t i = 0; i < s.field_count; ++i) {
-        stored_field stored;
-        std::memcpy(&stored, bytes + header_size + std::size_t{i} * sizeof stored, sizeof stored);
-        s.fields[i].offset = stored.offset;
-        entries[i] = stored.capacity_and_kind;
-    }
+    std::memcpy(entries.get(), bytes + header_size, std::size_t{s.field_count} * sizeof(stored_field));
+    for (std::uint16_t i = 0; i < s.field_count; ++i)
+        s.fields[i].offset = entries[i].offset;
     const std::span<const std::byte> table(bytes + tail_end(s.field_count, s.waiter_slots), h.types_size);
-    if (const status rc = s.types.parse(table, {entries.get(), s.field_count}, true); rc != status::ok)
+    if (const status rc = s.types.parse(table, {entries.get(), s.field_count}); rc != status::ok)
         return rc;
     if (const status rc = place_fields(s.fields.get(), s.field_count, s.types, s.record_size, true);
         rc != status::ok)
@@ -630,7 +649,8 @@ SHAREDBOX_HOT bool values_ok(const state &s, std::span<const value> values) noex
         if (v.field >= s.field_count)
             return false;
         const field_spec &f = s.fields[v.field];
-        if (!kind_known(f.kind))
+        // Only a described or unknown kind can hold one, so a plain scalar loads no type.
+        if ((!kind_known(f.kind) || described(f.kind)) && s.types.holds_unknown(s.types.field(v.field)))
             return false;
         if (prefixed(f.kind)) {
             if (v.bytes.size() > f.capacity)
@@ -685,20 +705,21 @@ inline result<handle> create_impl(std::string_view name, std::span<const field_s
     if (std::uint64_t{record_size} > max_mapping_size)
         return unexpected(status::range);
     const auto count = static_cast<std::uint16_t>(fields.size());
-    std::unique_ptr<std::uint32_t[]> entries(new (std::nothrow) std::uint32_t[fields.size()]);
+    std::unique_ptr<stored_field[]> entries(new (std::nothrow) stored_field[fields.size()]);
     if (entries == nullptr)
         return unexpected(status::os);
     for (std::size_t i = 0; i < fields.size(); ++i) {
-        if (fields[i].capacity > capacity_mask)
+        // parse_filling fills a size of 0, which a field_spec of a fixed kind must not give.
+        if (fields[i].capacity == 0 && !described(fields[i].kind))
             return unexpected(status::range);
-        entries[i] = fields[i].capacity | std::uint32_t{fields[i].kind} << kind_shift;
+        entries[i] = stored_entry(fields[i]);
     }
     std::unique_ptr<state> s = make_state(name, count, waiter_slots);
     if (s == nullptr)
         return unexpected(status::os);
     std::copy(fields.begin(), fields.end(), s->fields.get());
     // A table the caller built wrong is its mistake, status::range; running out of memory is not.
-    if (const status rc = s->types.parse(types, {entries.get(), count}, true); rc != status::ok)
+    if (const status rc = s->types.parse_filling(types, {entries.get(), count}); rc != status::ok)
         return unexpected(rc == status::os ? status::os : status::range);
     if (place_fields(s->fields.get(), count, s->types, record_size, false) != status::ok ||
         !values_ok(*s, initial))
@@ -730,10 +751,8 @@ inline result<handle> create_impl(std::string_view name, std::span<const field_s
     s->map = std::move(*map);
     auto *base = s->map.base();
     header &h = *static_cast<header *>(base);
-    h.common.core_major = core_major;
-    h.common.core_minor = core_minor;
-    h.common.kind_major = layout_major;
-    h.common.kind_minor = layout_minor;
+    h.common.layout_major = layout_major;
+    h.common.layout_minor = layout_minor;
     h.common.waiter_slots = waiter_slots;
     h.common.schema_hash = schema_hash;
     h.common.size = size;
@@ -744,15 +763,11 @@ inline result<handle> create_impl(std::string_view name, std::span<const field_s
     h.field_count = count;
     h.record_size = record_size;
     h.record = record;
-    h.tail = header_size;
     h.types_size = static_cast<std::uint32_t>(types.size());
     h.metadata_size = static_cast<std::uint32_t>(area_size);
     h.metadata = area_at;
-    for (std::uint16_t i = 0; i < count; ++i) {
-        const stored_field stored{fields[i].offset, entries[i]};
-        std::memcpy(static_cast<std::byte *>(base) + header_size + std::size_t{i} * sizeof stored, &stored,
-                    sizeof stored);
-    }
+    std::memcpy(static_cast<std::byte *>(base) + header_size, entries.get(),
+                std::size_t{count} * sizeof(stored_field));
     if (!types.empty())
         std::memcpy(static_cast<std::byte *>(base) + tail_end(count, waiter_slots), types.data(), types.size());
     s->record_size = record_size;
@@ -842,7 +857,7 @@ inline result<handle> handle::open(std::string_view name, seconds timeout) {
     s->schema_hash = h.common.schema_hash;
     s->create_id = h.common.create_id;
     s->map = std::move(*map);
-    detail::bind(*s, s->map.base(), s->map.size(), h.common.kind_major, h.common.kind_minor);
+    detail::bind(*s, s->map.base(), s->map.size(), h.common.layout_major, h.common.layout_minor);
     detail::free_dead_waiters(s->waiters);
     return handle(s.release());
 }
@@ -1021,7 +1036,7 @@ SHAREDBOX_HOT result<read_value> read_field(const state &s, std::uint16_t field,
         if (!src.empty() && src.size() <= buf.size() &&
             !seq_copy<Large>(buf.data(), src.data(), src.size(), seq, before))
             return false;
-        out = {src.size(), atomic(s.counts[field]).load(std::memory_order_relaxed)};
+        out = {src.size(), load_count(s, field, std::memory_order_relaxed)};
         return true;
     });
     if (!done)
@@ -1128,8 +1143,9 @@ inline std::size_t used_head(const field_spec &f) noexcept {
 // max_array, all of any other field. Never less than the head nor more than the field, whatever at holds.
 inline std::size_t used_bytes(const state &s, std::uint16_t i, const std::byte *at) noexcept {
     const field_spec &f = s.fields[i];
-    const auto size = static_cast<std::size_t>(field_span(f));
     const std::size_t head = used_head(f);
+    // A str, bytes or decimal ends at its capacity, not at the padding after it.
+    const auto size = static_cast<std::size_t>(prefixed(f.kind) ? head + f.capacity : field_span(f));
     std::uint64_t used = size;
     if (f.kind == kind_max_array) {
         // A shape above its maximum, which only a torn copy or a forged segment shows, has no elements.
@@ -1160,7 +1176,7 @@ result<read_value> read_used_impl(const state &s, std::uint16_t field, std::span
         const std::size_t used = used_bytes(s, field, src);
         if (used <= buf.size() && !seq_copy<Large>(buf.data(), src, used, seq, before))
             return false;
-        out = {used, atomic(s.counts[field]).load(std::memory_order_relaxed)};
+        out = {used, load_count(s, field, std::memory_order_relaxed)};
         return true;
     });
     if (!done)
@@ -1223,7 +1239,7 @@ result<read_value> read_used_split(const state &s, std::uint16_t field, std::spa
         const std::size_t tail = used_bytes(s, field, head.data()) - head.size();
         if (tail <= rest.size() && !seq_copy<Large>(rest.data(), src + head.size(), tail, seq, before))
             return false;
-        out = {head.size() + tail, atomic(s.counts[field]).load(std::memory_order_relaxed)};
+        out = {head.size() + tail, load_count(s, field, std::memory_order_relaxed)};
         return true;
     });
     if (!done)
@@ -1320,9 +1336,7 @@ inline result<field_write> handle::begin_write(std::uint16_t field, seconds lock
 
 inline void handle::end_write(const field_write &w) noexcept {
     detail::state &s = *s_;
-    // Only the lock holder changes a count, so a plain store of the sum is enough.
-    auto count = detail::atomic(s.counts[w.field]);
-    count.store(count.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+    detail::bump_count(s, w.field);
     unlock(w.locked);
 }
 
@@ -1356,9 +1370,7 @@ inline void handle::end_record_write(const record_write &w, std::span<const std:
     for (const std::uint16_t field : changed) {
         if (field >= s.field_count)
             continue;
-        // Only the lock holder changes a count, so a plain store of the sum is enough.
-        auto count = detail::atomic(s.counts[field]);
-        count.store(count.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+        detail::bump_count(s, field);
     }
     unlock(w.locked);
 }
@@ -1367,14 +1379,12 @@ inline void handle::abort_record_write(const record_write &w) noexcept { unlock(
 
 namespace detail {
 
-// Stores each value and counts one write of its field. Only the lock holder changes a count, so a plain
-// store of the sum is enough.
+// Stores each value and counts one write of its field.
 SHAREDBOX_HOT void store_counted(const state &s, std::span<const value> values) noexcept {
     std::int64_t now = 0;
     for (const value &v : values) {
         store(s, v, now);
-        auto count = atomic(s.counts[v.field]);
-        count.store(count.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+        bump_count(s, v.field);
     }
 }
 
@@ -1502,7 +1512,7 @@ inline bool request_field_of(const state &s, std::uint16_t field, request_field 
     if (field >= s.field_count || s.fields[field].kind != kind_attr)
         return false;
     const type_node &node = s.types.node(s.types.field(field).node);
-    if ((node.flags & attr_request) == 0)
+    if ((node.flags & attr_request) == 0 || node.holds_unknown)
         return false;
     const type_ref *result = node.count > node.capacity ? &s.types.member(node.members).type : nullptr;
     out = {s.record + s.fields[field].offset, node.slots, node.stride,
@@ -1717,12 +1727,13 @@ inline result<void> handle::attr_publish(std::uint16_t field, std::uint8_t parts
     if (field >= s.field_count || s.fields[field].kind != kind_attr)
         return unexpected(status::range);
     const detail::type_node &node = s.types.node(s.types.field(field).node);
-    const bool timed = (node.flags & attr_timed) != 0;
+    if (node.holds_unknown)
+        return unexpected(status::range);
     const bool names_value = (parts & publish_value) != 0;
     const bool names_timestamp = (parts & publish_timestamp) != 0;
     const bool names_setpoint = (parts & publish_setpoint) != 0;
     if (parts == 0 || (parts & ~(publish_value | publish_timestamp | publish_setpoint)) != 0 ||
-        node.value_at == detail::attr_absent || (names_timestamp && (!timed || !names_value)) ||
+        node.value_at == detail::attr_absent || (names_timestamp && !names_value) ||
         (names_setpoint && node.setpoint_at == detail::attr_absent) ||
         bytes.size() != s.fields[field].capacity - node.value_at)
         return unexpected(status::range);
@@ -1744,7 +1755,7 @@ inline result<void> handle::attr_publish(std::uint16_t field, std::uint8_t parts
             copy(value.offset, value.type.size);
         if (names_timestamp)
             copy(timestamp_at, sizeof(std::int64_t));
-        if (names_value && timed) {
+        if (names_value) {
             std::int64_t stamp = 0;
             std::memcpy(&stamp, room + timestamp_at, sizeof stamp);
             if (!names_timestamp || stamp == timed_mark) {
@@ -1808,7 +1819,7 @@ inline std::uint64_t handle::generation() const noexcept {
 }
 
 inline std::uint64_t handle::version(std::uint16_t field) const noexcept {
-    return detail::atomic(s_->counts[field]).load(std::memory_order_acquire);
+    return detail::load_count(*s_, field, std::memory_order_acquire);
 }
 
 inline std::uint32_t handle::writer_pid() const noexcept {
@@ -1829,10 +1840,6 @@ inline result<std::uint16_t> handle::register_waiter() { return detail::claim_sl
 inline void handle::release_waiter(std::uint16_t slot) noexcept { detail::release_slot(s_->waiters, slot); }
 
 inline bool handle::waiter_held(std::uint16_t slot) const noexcept { return detail::slot_held(s_->waiters, slot); }
-
-inline std::uint32_t handle::waiters() const noexcept {
-    return detail::atomic(s_->hdr->waiters).load(std::memory_order_acquire);
-}
 
 inline std::uint32_t handle::sleepers() const noexcept {
     return detail::atomic(s_->hdr->sleepers).load(std::memory_order_acquire);
@@ -1924,7 +1931,7 @@ inline result<handle> handle::from_capsule(sbx_handle *capsule) {
     s->create_id = h.common.create_id;
     s->foreign = *capsule;
     capsule->release = nullptr;
-    detail::bind(*s, s->foreign.base, s->foreign.size, h.common.kind_major, h.common.kind_minor);
+    detail::bind(*s, s->foreign.base, s->foreign.size, h.common.layout_major, h.common.layout_minor);
     return handle(s.release());
 }
 
@@ -1965,7 +1972,7 @@ inline sbx_handle *handle::to_capsule() && {
     return out.release();
 }
 
-} // namespace v3
+} // namespace v4
 } // namespace sharedbox
 
 #endif

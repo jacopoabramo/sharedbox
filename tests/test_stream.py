@@ -771,13 +771,17 @@ def test_a_max_shape_array_crosses_a_stream_in_its_own_shape(unique_name: str) -
             assert item.counts.dtype == np.uint32
             assert item.counts.shape == shape
             assert np.array_equal(item.counts, counts(*shape))
-    with SharedStream.create(Counts, f"{unique_name}-bare", capacity=2) as stream:
-        bare = stream.reader()
-        with stream.sender() as sender:
-            sender.send(counts(3, 2))
-        got = bare.receive(timeout=5)
-        assert got.shape == (3, 2)
-        assert np.array_equal(got, counts(3, 2))
+    bare_name = f"{unique_name}-bare"
+    try:
+        with SharedStream.create(Counts, bare_name, capacity=2) as stream:
+            bare = stream.reader()
+            with stream.sender() as sender:
+                sender.send(counts(3, 2))
+            got = bare.receive(timeout=5)
+            assert got.shape == (3, 2)
+            assert np.array_equal(got, counts(3, 2))
+    finally:
+        SharedStream.unlink(bare_name)
 
 
 def test_send_gathers_a_strided_max_shape_array(unique_name: str) -> None:
@@ -1111,3 +1115,35 @@ def test_sender_refuses_an_unknown_policy(unique_name: str) -> None:
         pytest.raises(ValueError, match="drop"),
     ):
         stream.sender(on_full="drop")  # type: ignore[arg-type]
+
+
+def test_item_of_exactly_the_capacity_is_sent_and_one_more_byte_is_refused(
+    unique_name: str,
+) -> None:
+    """Send a bytes item of its capacity in a ring of 2 slots and refuse one byte more with ValueError."""
+    item = Annotated[bytes, Capacity(4096)]
+    with (
+        SharedStream.create(item, unique_name, capacity=2) as stream,
+        stream.reader() as reader,
+        stream.sender() as sender,
+    ):
+        sender.send(b"x" * 4096)
+        assert reader.receive(timeout=1) == b"x" * 4096
+        with pytest.raises(ValueError):
+            sender.send(b"x" * 4097)
+
+
+def test_item_of_capacity_one_is_sent_and_two_bytes_are_refused(
+    unique_name: str,
+) -> None:
+    """Send a 1-byte item whose size is rounded to 8 and refuse a 2-byte item with ValueError."""
+    item = Annotated[bytes, Capacity(1)]
+    with (
+        SharedStream.create(item, unique_name, capacity=2) as stream,
+        stream.reader() as reader,
+        stream.sender() as sender,
+    ):
+        sender.send(b"x")
+        assert reader.receive(timeout=1) == b"x"
+        with pytest.raises(ValueError):
+            sender.send(b"xy")

@@ -8,12 +8,14 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Generator
-from multiprocessing.shared_memory import SharedMemory
+from dataclasses import dataclass
 from multiprocessing.synchronize import Event
 from typing import Any, cast
 
 import pytest
 from attr_boxes import Camera
+from forged_open import raw_bytes
+from forged_types import member_kind_offset, regions
 from namespaces import own_pidns
 from os_names import os_name
 
@@ -48,24 +50,6 @@ def attach(name: str, timeout: float = 1.0) -> Segment:
 
 MAGIC = b"SBX_BOX_"
 STREAM_MAGIC = b"SBX_STRM"
-
-
-@contextlib.contextmanager
-def raw_bytes(name: str) -> Generator[memoryview, None, None]:
-    if sys.platform == "win32":
-        shm = SharedMemory(os_name(name))
-        try:
-            assert shm.buf is not None
-            yield shm.buf
-        finally:
-            shm.close()
-    else:
-        with (
-            open(f"/dev/shm/{os_name(name)}", "r+b") as file,
-            mmap.mmap(file.fileno(), 0) as mapping,
-            memoryview(mapping) as view,
-        ):
-            yield view
 
 
 def patch_header(name: str, offset: int, fmt: str, value: int) -> None:
@@ -366,8 +350,8 @@ def test_raw_bytes_follow_the_layout(unique_name: str) -> None:
     segment.close()
     assert len(raw) == 4096
     assert raw[0:8] == MAGIC
-    assert struct.unpack_from("<HH", raw, 8) == (1, 0)
-    assert struct.unpack_from("<HH", raw, 12) == LAYOUT_VERSION
+    assert struct.unpack_from("<HH", raw, 8) == LAYOUT_VERSION
+    assert struct.unpack_from("<I", raw, 12) == (0,)
     assert struct.unpack_from("<Q", raw, 16) == (0x1122334455667788,)
     create_id, creator_start, creator_pidns, creator_pid = struct.unpack_from(
         "<QQQI", raw, 24
@@ -379,21 +363,25 @@ def test_raw_bytes_follow_the_layout(unique_name: str) -> None:
     assert struct.unpack_from("<HHQ", raw, 52) == (64, 0, 4096)
     # seq, writer_pid, wake_word, waiters and sleepers after one write, with no one waiting.
     assert struct.unpack_from("<QIIII", raw, 64) == (2, 0, 0, 0, 0)
-    # field_count and its reserved word, then record_size, record, tail and types_size.
-    assert struct.unpack_from("<HHIIII", raw, 88) == (3, 0, 24, 2240, 128, 0)
+    # field_count and its reserved word, then record_size, record, a reserved word and types_size.
+    assert struct.unpack_from("<HHIIII", raw, 88) == (3, 0, 24, 2432, 0, 0)
     assert raw[108:128] == bytes(20)
-    assert struct.unpack_from("<6I", raw, 128) == (
-        0,
-        8 | INT << 24,
-        8,
-        8 | FLOAT << 24,
-        16,
-        1 | BOOL << 24,
+    # Each entry: offset, size, kind, the log2 of the alignment, a reserved word and extra.
+    assert struct.unpack_from("<" + "IIBBHI" * 3, raw, 128) == (
+        *(0, 8, INT, 3, 0, 0),
+        *(8, 8, FLOAT, 3, 0, 0),
+        *(16, 1, BOOL, 0, 0, 0),
     )
-    assert struct.unpack_from("<3Q", raw, 152) == (0, 1, 0)
-    assert raw[176:2240] == bytes(2064)
-    assert struct.unpack_from("<qd?", raw, 2240) == (7, 0.5, True)
-    assert raw[2257:] == bytes(4096 - 2257)
+    assert raw[176:192] == bytes(16)
+    # Each write count has a 64-byte line to itself: field 1 was written once.
+    assert struct.unpack_from("<Q", raw, 192) == (0,)
+    assert struct.unpack_from("<Q", raw, 256) == (1,)
+    assert struct.unpack_from("<Q", raw, 320) == (0,)
+    assert raw[200:256] == bytes(56)
+    assert raw[264:320] == bytes(56)
+    assert raw[328:2432] == bytes(2104)
+    assert struct.unpack_from("<qd?", raw, 2432) == (7, 0.5, True)
+    assert raw[2449:] == bytes(4096 - 2449)
 
 
 @pytest.mark.parametrize(
@@ -407,7 +395,6 @@ def test_raw_bytes_follow_the_layout(unique_name: str) -> None:
         pytest.param(96, "<I", 0xFFFF_FFC0, id="record-outside"),
         pytest.param(96, "<I", 128, id="record-over-the-table"),
         pytest.param(96, "<I", 2248, id="record-unaligned"),
-        pytest.param(100, "<I", 136, id="tail-moved"),
         pytest.param(56, "<I", 8192, id="size-differs"),
         pytest.param(128, "<I", 32, id="field-past-the-record"),
     ],
@@ -427,29 +414,49 @@ class Pair(SharedBox):
     pair: tuple[int, int] = (0, 0)
 
 
-def test_a_member_of_a_kind_this_version_does_not_know_is_named(
-    unique_name: str,
+@dataclass
+class Point:
+    x: int = 0
+    y: int = 0
+
+
+class Located(SharedBox):
+    where: Point = Point()
+
+
+@pytest.mark.parametrize("box", [Pair, Located])
+def test_refuse_a_box_whose_record_member_has_an_unknown_kind(
+    unique_name: str, box: type[Pair] | type[Located]
 ) -> None:
-    """Check that attach names the kind of a member this sharedbox does not read."""
-    owner = Pair.create(unique_name)
+    """Refuse a box whose tuple or record member has an unknown kind, naming the kind."""
+    owner = box.create(unique_name)
     with raw_bytes(unique_name) as view:
-        (slots,) = struct.unpack_from("<H", view, 52)
-        # The tuple's description opens the table; its first member's kind word follows the 8-byte head.
-        table = 128 + 16 + slots * 32
-        struct.pack_into("<I", view, table + 12, 8 | 30 << 24)
+        (table, _), _ = regions(view)
+        # The description of the tuple or record opens the table.
+        view[member_kind_offset(table, 1)] = 30
     with pytest.raises(SchemaMismatchError, match="holds a value of kind 30, which"):
-        Pair.attach(unique_name)
+        box.attach(unique_name)
     owner.close()
 
 
 def test_another_major_version_is_refused(unique_name: str) -> None:
     """Check that attach raises SchemaMismatchError for a different major layout version."""
     segment = create(unique_name)
-    patch_header(unique_name, 12, "<H", 4)
+    patch_header(unique_name, 8, "<H", 3)
     with pytest.raises(
         SchemaMismatchError,
-        match=rf"uses core version 1\.0 and box layout 4\.{LAYOUT_VERSION[1]}",
+        match=r"has format 3\.0; this sharedbox reads format 2",
     ):
+        attach(unique_name)
+    segment.close()
+
+
+def test_a_segment_of_0_12_names_its_release(unique_name: str) -> None:
+    """Refuse a segment whose offset 8 holds core major 1 and name sharedbox 0.12 as its maker."""
+    segment = create(unique_name)
+    # core 1.0, box layout 3.3: the words 0.12 wrote at offsets 8 to 15
+    patch_header(unique_name, 8, "<Q", 1 | 3 << 32 | 3 << 48)
+    with pytest.raises(SchemaMismatchError, match="sharedbox 0.12 or earlier"):
         attach(unique_name)
     segment.close()
 
@@ -472,7 +479,7 @@ def test_a_magic_this_version_does_not_know_is_refused(
 def test_a_higher_minor_version_opens(unique_name: str) -> None:
     """Check that attach accepts a higher minor layout version."""
     owner = create(unique_name)
-    patch_header(unique_name, 14, "<H", 7)
+    patch_header(unique_name, 10, "<H", 7)
     other = attach(unique_name)
     owner._write([(1, b"minor")])
     assert other._read(1) == b"minor"
@@ -764,11 +771,9 @@ def test_an_unpublished_segment_is_attached_only_after_publish(
 def test_attach_refuses_a_field_of_a_kind_it_cannot_read(unique_name: str) -> None:
     """Check that attach refuses a segment with a field of an unknown kind, naming the kind."""
     owner = create(unique_name)
-    # Field 0 becomes kind 24, which sharedbox.hpp opens as opaque bytes.
-    patch_header(unique_name, 132, "<I", 8 | 24 << 24)
-    with pytest.raises(
-        SchemaMismatchError, match="kind 24, which this version cannot read"
-    ):
+    # Field 0 becomes kind 24, which sharedbox.hpp opens as opaque bytes of the same span.
+    patch_header(unique_name, 136, "<B", 24)
+    with pytest.raises(SchemaMismatchError, match="holds a value of kind 24, which"):
         attach(unique_name)
     owner.close()
 

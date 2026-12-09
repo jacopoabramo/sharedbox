@@ -35,8 +35,8 @@ TEST_CASE("create open and unlink") {
     const std::string name = unique("basic");
     auto owner = create(name);
     REQUIRE(owner.has_value());
-    CHECK((owner->size() == 4096 && owner->minor_version() == 3));
-    CHECK(header_of(*owner).record == 2240);
+    CHECK((owner->size() == 4096 && owner->minor_version() == sharedbox::layout_minor));
+    CHECK(header_of(*owner).record == 2368);
     CHECK(create(name).error().code == status::exists);
     auto other = handle::open(name, seconds(1.0));
     CHECK(other.has_value());
@@ -45,7 +45,7 @@ TEST_CASE("create open and unlink") {
         CHECK((other->create_id() == owner->create_id() && owner->create_id() != 0));
         CHECK((other->field(1).offset == 8 && other->field(1).capacity == 16));
         std::int64_t stored = 0;
-        std::memcpy(&stored, static_cast<const std::byte *>(other->base()) + 2240, sizeof stored);
+        std::memcpy(&stored, static_cast<const std::byte *>(other->base()) + 2368, sizeof stored);
         CHECK(stored == 42);
     }
     CHECK(sharedbox::unlink(name).has_value());
@@ -89,14 +89,13 @@ TEST_CASE("checks on open") {
         field = saved;
         return rc;
     };
-    CHECK(forged(h.tail, 136u) == status::corrupt);
     // Not 64-byte aligned.
     CHECK(forged(h.record, 2248u) == status::corrupt);
     // Aligned, but the record starts where the mapping ends.
     CHECK(forged(h.record, 4096u) == status::corrupt);
-    // 64-byte aligned, but inside the waiter slots, which end at 2208.
+    // 64-byte aligned, but inside the waiter slots, which end at 2224.
     CHECK(forged(h.record, 2176u) == status::corrupt);
-    CHECK(forged(h.record_size, 4096u - 2240u + 1u) == status::corrupt);
+    CHECK(forged(h.record_size, 4096u - 2368u + 1u) == status::corrupt);
     CHECK(forged(h.common.size, std::uint64_t{8192}) == status::corrupt);
     CHECK(forged(h.field_count, std::uint16_t{0}) == status::corrupt);
     CHECK(forged(h.common.waiter_slots, std::uint16_t{0}) == status::corrupt);
@@ -106,17 +105,17 @@ TEST_CASE("checks on open") {
     CHECK(forged(table[1].offset, 16u) == status::corrupt);
     // Moved to 4: aligned for bytes, but it overlaps the int field.
     CHECK(forged(table[1].offset, 4u) == status::corrupt);
-    // Kind 5 is a reference, which holds 256 bytes; a capacity of 0 is refused.
-    CHECK(forged(table[1].capacity_and_kind, 16u | 5u << 24) == status::corrupt);
-    CHECK(forged(table[1].capacity_and_kind, 0u | 4u << 24) == status::corrupt);
+    // Kind 5 is a reference, which holds 256 bytes and no capacity; a capacity of 0 is refused.
+    CHECK(forged(table[1].kind, std::uint8_t{5}) == status::corrupt);
+    CHECK(forged(table[1].extra, 0u) == status::corrupt);
     CHECK(open_status(name) == status::ok);
-    h.common.kind_minor = 7;
+    h.common.layout_minor = 7;
     auto newer = handle::open(name, seconds(1.0));
-    CHECK((newer && newer->minor_version() == 3));
-    CHECK(forged(h.common.kind_major, std::uint16_t{4}) == status::layout);
+    CHECK((newer && newer->minor_version() == sharedbox::layout_minor));
+    CHECK(forged(h.common.layout_major, std::uint16_t{3}) == status::layout);
     const auto seen = sharedbox::inspect(name);
-    CHECK((seen && seen->kind_minor == 7));
-    h.common.kind_minor = 3;
+    CHECK((seen && seen->layout_minor == 7));
+    h.common.layout_minor = sharedbox::layout_minor;
     static_cast<void>(sharedbox::unlink(name));
 }
 
@@ -126,11 +125,9 @@ TEST_CASE("geometry limits") {
     header h{};
     h.field_count = 1;
     h.common.waiter_slots = 1;
-    h.tail = sharedbox::header_size;
     h.common.size = mapped;
     h.common.magic = sharedbox::box_magic;
-    h.common.core_major = sharedbox::core_major;
-    h.common.kind_major = sharedbox::layout_major;
+    h.common.layout_major = sharedbox::layout_major;
     h.record = std::uint32_t{1} << 20;
     h.record_size = 64;
     const auto with = [&](auto &field, auto bad) {
@@ -234,10 +231,12 @@ TEST_CASE("open accepts a kind it does not know") {
     REQUIRE(owner.has_value());
     auto *table = reinterpret_cast<sharedbox::stored_field *>(static_cast<std::byte *>(owner->base()) + 128);
     // Kind 24 at offset 9: open asks no alignment of a kind it does not know.
-    table[1] = {9u, 16u | 24u << 24};
+    table[1] = {9u, 16u, 24, 0, 0, 0};
     auto opened = handle::open(name, seconds(1.0));
     REQUIRE(opened.has_value());
     CHECK((opened->field(1).kind == 24 && opened->field(1).offset == 9 && opened->field(1).capacity == 16));
+    CHECK(opened->field_type(1).holds_unknown());
+    CHECK_FALSE(opened->field_type(0).holds_unknown());
     const char text[16] = "opaque bytes";
     const sharedbox::value value{1, std::as_bytes(std::span(text))};
     const auto written = opened->write({&value, 1}, seconds(1.0));
@@ -260,7 +259,7 @@ TEST_CASE("open accepts a kind it does not know") {
     }
     delete capsule;
     // 17 bytes from offset 16 end past the 32-byte record.
-    table[1] = {16u, 17u | 9u << 24};
+    table[1] = {16u, 17u, 24, 0, 0, 0};
     CHECK(open_status(name) == status::corrupt);
     static_cast<void>(sharedbox::unlink(name));
 }
@@ -326,7 +325,7 @@ TEST_CASE("create_unpublished is opened only after publish") {
     REQUIRE(other.has_value());
     CHECK(other->publish().error().code == status::range);
     std::int64_t stored = 0;
-    std::memcpy(&stored, static_cast<const std::byte *>(other->base()) + 2240, sizeof stored);
+    std::memcpy(&stored, static_cast<const std::byte *>(other->base()) + 2368, sizeof stored);
     CHECK(stored == 42);
     static_cast<void>(sharedbox::unlink(name));
 }

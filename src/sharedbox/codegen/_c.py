@@ -9,7 +9,7 @@ from pathlib import PurePath
 from typing import Protocol
 
 from .._arrays import DLPACK
-from .._types import round_up
+from .._types import PREFIXED, round_up
 from . import _c_choices as choices
 from . import _c_collections as collections
 from . import _c_encoded as encoded
@@ -169,8 +169,8 @@ GLOBALS = frozenset(
 )
 """Names the C++ part of a header uses at global scope, which its namespace must not be."""
 
-PREFIXED = frozenset(["str", "bytes"])
-"""Kinds stored as a 4-byte length before their bytes, which a write of the field passes without it."""
+TEXT_KINDS = frozenset(["str", "bytes"])
+"""The prefixed kinds a header supports, whose write passes the bytes without their 4-byte length."""
 
 ASSERT = """\
 #ifndef SHAREDBOX_LAYOUT_ASSERT
@@ -486,7 +486,9 @@ class Context:
             self.asserts.append(
                 f"SHAREDBOX_LAYOUT_ASSERT(offsetof(struct {cname}, {member_of(declared[0])}) == {m.offset});"
             )
-            at = m.offset + m.type.size
+            at = m.offset + (
+                4 + m.type.capacity if m.type.kind in PREFIXED else m.type.size
+            )
         if size > at:
             lines.append(
                 f"    {self.pad(size - at)} /* offset {at} to the size, {size} */"
@@ -577,7 +579,7 @@ def build(
             if cname not in ctx.defined:
                 ctx.define(cname, members, unit.type.size, comment, unit.name)
         else:
-            if unit.type.kind in PREFIXED:
+            if unit.type.kind in TEXT_KINDS:
                 raise ValueError(
                     f"{unit.name}: a str or bytes stream item has no C struct of its size;"
                     " hold it in a record"
@@ -746,7 +748,7 @@ def box_functions(unit: BoxDesc, cname: str, prefix: str, ctx: Context) -> list[
     lengths = []
     for i, m in enumerate(unit.fields):
         member = f"value.{ctx.member(m.name, i)}"
-        if m.type.kind in PREFIXED:
+        if m.type.kind in TEXT_KINDS:
             lengths.append(f"{member}_len > {m.type.capacity}")
         written = WRITTEN.get(m.type.kind)
         span = (

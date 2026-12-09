@@ -27,6 +27,11 @@ void check_metadata_spec(const std::string &what, const metadata_spec &spec);
 inline constexpr std::size_t small_record = 4096;
 /// The stored bytes of field inside a copy of the record made by Segment::read_record.
 std::string_view payload_view(const field_spec &field, const std::byte *record);
+/// The kind of t, or else of a member of it at any depth, that this header does not know; 0 for none.
+std::uint8_t unknown_member(const type_view &t);
+/// Throws SchemaMismatch for status::foreign or status::layout, which open gives for a segment of another
+/// format; noun, such as "stream", names what name was opened as.
+[[noreturn]] void throw_format(const error &e, const std::string &name, const std::string &noun);
 /// "missing", "running" or "creator_exited": whether a segment is called name and its creator still runs.
 std::string segment_status_of(const std::string &name);
 
@@ -219,8 +224,8 @@ public:
     void interrupt(std::uint16_t slot);
     /// Whether slot is still this process's; false once it was freed under it.
     bool waiter_held(std::uint16_t slot) const;
-    /// Occupied waiter slots; for tests.
-    std::uint32_t waiters() const;
+    /// Waiter slots claimed or being claimed, counted by scanning the slots; for tests.
+    std::uint32_t claimed_slots() const;
     /// Random at creation; a box made again under the same name has another.
     std::uint64_t create_id() const;
     /// The newest metadata version, 0 for none.

@@ -34,12 +34,33 @@ FIELDS = [
 NAMES = ["a", "b", "c", "d", "e"]
 SCHEMA = 0xF0F0
 SLOTS = 4
+
+
+def slots_offset(field_count: int) -> int:
+    """Where a box's waiter slots start: after the header, the field table and the write counts."""
+    counts = (128 + field_count * 16 + 63) // 64 * 64
+    return counts + field_count * 64
+
+
+CLAIMING = 1
+
+
+def owner_word(pid: int, gen: int, state: int) -> int:
+    """Return an owner word as a waiter slot, a reader entry or the sender stores it."""
+    return pid << 32 | gen << 8 | state
+
+
+def with_pid(word: int, pid: int) -> int:
+    """Return the owner word `word` with its pid replaced by `pid`."""
+    return pid << 32 | word & 0xFFFFFFFF
+
+
 # (start, length) of header lines 0 and 1, the field table and the waiter slot table.
 REGIONS = [
     (0, 64),
     (64, 64),
-    (128, len(FIELDS) * 8),
-    (128 + len(FIELDS) * 16, SLOTS * 32),
+    (128, len(FIELDS) * 16),
+    (slots_offset(len(FIELDS)), SLOTS * 32),
 ]
 
 

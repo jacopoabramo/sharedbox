@@ -14,8 +14,8 @@ the layout and the native module converts values.
 sharedbox/
 |-- include/sharedbox/
 |   |-- core.hpp               what every segment kind uses: result and error, liveness, names, mappings, the open step, waiter slots, the type codec, the metadata area and its CBOR check
-|   |-- box.hpp                box layout 3.3 and its protocols: create, publish, open, lock, read, write, record write, metadata, capsule handle
-|   |-- stream.hpp             stream layout 1.5: create, open, the capsule handle, the sender, readers, the gate, dead ends, metadata
+|   |-- box.hpp                the box layout and its protocols: create, publish, open, lock, read, write, record write, metadata, capsule handle
+|   |-- stream.hpp             the stream layout: create, open, the capsule handle, the sender, readers, the gate, dead ends, metadata
 |   |-- bounded.hpp            the one stored form of a set element or dict key, and the set and dict helpers: set_add, set_contains, set_erase, dict_put, dict_find, dict_erase
 |   |-- sharedbox.hpp          includes every kind; the header consumers include
 |   |-- codegen.h              what every generated header includes, C99: sbx_bool (sharedbox::boolean in C++), sbx_float16, sbx_bfloat16, sbx_datetime64, SBX_NAT, SBX_TIMED_MARK, SBX_TIME_NAIVE, SBX_TIME_FOLD, sbx_utf8_valid, and sharedbox::update_record and sharedbox::text_bytes
@@ -139,7 +139,7 @@ sharedbox/
 |   |-- examples/              one script per how-to guide, included by the guide
 |   |-- javascripts/charts.js  draws each div of class sbx-chart from a plotly figure JSON file
 |   |-- assets/benchmarks/     the figure JSON files of the performance page, from benchbox plot
-|   `-- reference/segment-layout.md  core 1.0, box layout 3.3, stream layout 1.5, names and protocols
+|   `-- reference/segment-layout.md  format 2.0, names and protocols
 |-- includes/abbreviations.md  acronym tooltips appended to every page
 |-- zensical.toml              site configuration and navigation
 |-- .github/workflows/ci.yaml  lint, docs check, C++ tests, cibuildwheel wheels, tests, the example
@@ -182,35 +182,43 @@ class's identity (the `identity` class keyword, by default
 `module.qualname`, with `__mp_main__` counted as `__main__`). Creating
 always asks for a new name and raises `SegmentExistsError` if it is taken.
 
-Every segment starts with the same 64-byte line, whatever its kind. Core
-version 1.0, box layout 3.3, from offset 0:
+Every segment starts with the same 64-byte line, whatever its kind. Format
+version 2.0, from offset 0:
 
 - Common line 0, written once at creation: `magic` (`SBX_BOX_` for a box,
-  `SBX_STRM` for a stream), `core_major` 1, `core_minor` 0, `kind_major` 3,
-  `kind_minor` 3, `schema_hash`, `create_id`, `creator_start`,
+  `SBX_STRM` for a stream), `layout_major` 2, `layout_minor` 0, a zero
+  `u32`, `schema_hash`, `create_id`, `creator_start`,
   `creator_pidns`, `creator_pid`, `waiter_slots`, `size`.
 - Box line 1, at offset 64: `seq` (sequence lock; the generation is
-  `seq >> 1`, there is no generation field), `writer_pid`, `wake_word`,
-  `waiters` and `sleepers`, which writes and waits change; then written
-  once at creation `field_count`, `record_size`, `record`, `tail` (always
-  128), `types_size`, `metadata_size` and `metadata` (the offset of the
+  `seq >> 1`, there is no generation field), `writer_pid`, `wake_word`, a
+  reserved word and `sleepers`, which writes and waits change; then written
+  once at creation `field_count`, `record_size`, `record`,
+  `types_size`, `metadata_size` and `metadata` (the offset of the
   metadata area, 0 for none); last `metadata_head`, the newest metadata
   version, 0 for none, which each add changes. The header is 128 bytes.
-- The tail: `field_count` field table entries of 8 bytes (`u32 offset`,
-  `u32 capacity_and_kind`: top 8 bits the kind code, the low 24 the
-  capacity or size, or for kinds 64 and up the offset of the field's
-  description), one `u64` write count per field, then `waiter_slots` slots
-  of 32 bytes (`owner_start`, `owner_pidns`, `owner_pid`, `interrupt`,
-  `asleep_on`: the offset of the count the slot's current wait added 1 to,
-  which freeing a dead owner's slot takes back), then the description
-  table of `types_size` bytes. Kinds are 0 to 5, 6 to 12 (fixed-size
+- The tail: `field_count` field table entries of 16 bytes
+  (`stored_field`: `u32 offset`, `u32 size`, `u8 kind`, `u8 align_log2`,
+  `u16 reserved`, `u32 extra`; size and alignment are the span, `extra`
+  the capacity of a `str`, `bytes` or `decimal`, the description's offset
+  for kinds 64 and up, else 0; entries inside descriptions have the same
+  shape), then the write counts, each a `u64` at the start of its own
+  64-byte line, the first line at the first multiple of 64 after the table,
+  then `waiter_slots` slots of 32 bytes (`owner`, the owner word
+  `pid << 32 | gen << 8 | state`; `start` and `pidns`, the owner's stamps;
+  `asleep_on`, the guard word `gen << 8 | index` of the sleeper count the
+  slot's current wait added 1 to, which freeing a dead owner's slot takes
+  back; `interrupt`), then the description table of `types_size` bytes. Kinds are 0 to 5, 6 to 12 (fixed-size
   scalars), 13 to 23 (fixed-width numbers and `datetime64`), and 64 to 77
   (described types; 75, an array up to a maximum shape, in a stream
   item or a box field, written as its shape line and the elements in use;
   76, an attribute, a box field only, holding the request part, the value
   part with `published` and the setpoint; 77, a value with an
   `i64` timestamp in ns, wherever a record may go, its timestamp `-2**63`
-  replaced by the time of the write).
+  replaced by the time of the write). A kind the reader does not know, as a
+  field, a stream item or a member at any depth, opens as opaque bytes of
+  its entry's span and its description is never read; C++ reads it and
+  refuses to write it (`status::range`, `stream::sender` included), and
+  the Python extension refuses the segment with `SchemaMismatchError`.
 - The record, at a multiple of 64. `record + record_size <= 2**32 - 4096`.
 - The metadata area, when `metadata` is not 0, at the first multiple of 64
   after the record, `metadata + metadata_size <= 2**32 - 4096`: a 64-byte
@@ -223,27 +231,36 @@ version 1.0, box layout 3.3, from offset 0:
 values are in the record; attach waits for it. Attach copies line 0 and the
 bytes of line 1 written once, checks only that copy and uses it. It checks
 the magic (an unknown one is `status::foreign`), the kind
-(`status::kind_mismatch`), the core version, the box layout major, then
-every geometry field against the mapping size, and refuses what fails. It
-copies the field table and uses only the copy. It opens no segment of box
-layout 1.0 or 2.0, which 0.5 and earlier wrote.
+(`status::kind_mismatch`), the format major, then every geometry field
+against the mapping size, and refuses what fails. It copies the field table
+and uses only the copy. It opens no segment of 0.12 or earlier, which carry
+a core major of 1 where the format major now sits.
 `static_assert`s in `core.hpp`, `box.hpp` and `stream.hpp` check every
 `sizeof` and `offsetof`.
 
 A stream's segment starts with a 256-byte header: the common line, a line
-of geometry written once, the sender's line and the readers' line. Then
+of geometry written once (the item's `stored_field` entry at 80, offset 0),
+the sender's line and the readers' line. Then
 come a 64-byte entry per reader, the waiter slots, `capacity` slots each
 holding a `seq` and one item, the description table, and the metadata
-area laid out as a box's. Stream layout 1.5 keeps `metadata_size` and
+area laid out as a box's. The stream layout keeps `metadata_size` and
 `metadata` in the geometry line and `metadata_head` in the sender's line.
-Every offset is 64-bit. The full specification is in
-`docs/reference/segment-layout.md`.
+The sender's line holds the sender's owner word `sender` at 152, whose
+state `ended` (4) marks the end of the stream for good, with its stamps
+`sender_start` and `sender_pidns`; a reader entry has an owner word and
+stamps too, and its `mode` is its guard word.
+The geometry line does not store where the reader table, the slots and the
+description table start; open computes them from `capacity`, `slot_size`,
+`max_readers` and `types_size`. Every offset is 64-bit. The full
+specification is in `docs/reference/segment-layout.md`.
 
 ### Record encoding
 
 Fields and record members are placed in declared order, each starting at
 the next multiple of its own alignment, as a C compiler places a struct's
-members. The native module converts
+members. A `str`, `bytes` or `decimal` takes `round_up(4 + capacity, 4)`
+bytes and a `max_array` `round_up(64 + data, 64)`; the capacity stays the
+write limit and the entry's `extra` holds it. The native module converts
 values to and from these bytes; nothing is pickled. Everything is
 little-endian. `docs/reference/segment-layout.md` gives every kind and its
 bytes.

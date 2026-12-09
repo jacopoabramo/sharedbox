@@ -4,7 +4,7 @@
 # sequence again and discards the copy if it moved. The copy is a data race by design, so the
 # functions that make it are listed here. Nothing else belongs in this file: a report from any
 # other function is a finding.
-# The names carry no namespace: the library's is versioned (sharedbox::v3), and a pattern matches any
+# The names carry no namespace: the library's is versioned (sharedbox::v4), and a pattern matches any
 # part of a frame's function name.
 race:detail::copy_checked
 race:detail::seq_pass

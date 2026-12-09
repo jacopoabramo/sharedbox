@@ -43,8 +43,7 @@ from typing import (
 
 from psygnal import Signal, SignalGroup, SignalInstance
 
-from ._box import METADATA_CAPACITY, check_name
-from ._layout import stream_reader_minor
+from ._box import METADATA_CAPACITY, check_max_version, check_name
 from ._metadata import DocumentCache, M, encode, newest
 from ._native import (
     EndOfStream,
@@ -60,7 +59,13 @@ from ._native import (
     WouldBlock,
     _Interrupted,
 )
-from ._types import MAX_ARRAY_PLACES, Table, TypeSpec, misplaced_max_array, parse
+from ._types import (
+    MAX_ARRAY_PLACES,
+    Table,
+    TypeSpec,
+    misplaced_max_array,
+    parse,
+)
 
 if TYPE_CHECKING:
     if sys.version_info >= (3, 13):
@@ -98,8 +103,6 @@ class Item:
 
     label: str
     types: Types
-    entry: int
-    """The item's `capacity_and_kind` word, as a box field table entry has."""
     schema_hash: int
     spec: TypeSpec
     """The parsed item type, which `receive_into` checks `out` against."""
@@ -125,7 +128,8 @@ def item_of(hint: object, label: str | None = None) -> Item:
     if misplaced_max_array(spec):
         raise TypeError(f"{label}: {MAX_ARRAY_PLACES}")
     table = Table()
-    low = table.describe(spec) if spec.described else spec.entry_low
+    # The field's capacity, as a box field holds it, or the description's offset.
+    low = table.describe(spec) if spec.described else spec.field_capacity
     if spec.bytearray:
         table.bytearrays.append((-1, 0))
     if spec.read_as is not None or spec.write_as is not None:
@@ -142,7 +146,6 @@ def item_of(hint: object, label: str | None = None) -> Item:
     return Item(
         label,
         types,
-        low | spec.code << 24,
         int.from_bytes(digest[:8], "little"),
         spec,
         holds_array(spec),
@@ -431,7 +434,6 @@ class SharedStream(Generic[T, M]):
         native = Stream.create(
             secrets.token_hex(8) if name is None else check_name(name),
             item.types,
-            item.entry,
             item.schema_hash,
             capacity,
             max_readers,
@@ -480,9 +482,7 @@ class SharedStream(Generic[T, M]):
             If the stream holds items of another type.
         """
         item = item_of(item_type)
-        native = Stream.attach(
-            check_name(name), item.types, item.entry, item.schema_hash
-        )
+        native = Stream.attach(check_name(name), item.types, item.schema_hash)
         return cls._wrap(item_type, item, native)
 
     unlink = Unlink()
@@ -715,15 +715,14 @@ class SharedStream(Generic[T, M]):
         Parameters
         ----------
         max_version
-            The `(major, minor)` stream layout version the caller
-            supports; None means the stream's own.
+            The `(major, minor)` format version the caller supports; None
+            means the stream's own. Only the major version is compared.
 
         Raises
         ------
         BufferError
             If the major version of `max_version` differs from the
-            stream's layout, or if its minor version is older than the
-            oldest whose readers open the stream.
+            stream's format.
         NotImplementedError
             If any other keyword is given.
         StreamClosedError
@@ -737,19 +736,9 @@ class SharedStream(Generic[T, M]):
             raise NotImplementedError(
                 f"__sharedbox_stream__ does not support {', '.join(sorted(kwargs))}"
             )
-        major, minor = self._native.layout_version
-        if max_version is not None and max_version[0] != major:
-            raise BufferError(
-                f"stream {self.name!r} has layout {major}.{minor}; "
-                f"the caller supports major version {max_version[0]}"
-            )
-        if max_version is not None and max_version[1] < (
-            needed := stream_reader_minor(self._item.spec)
-        ):
-            raise BufferError(
-                f"stream {self.name!r} has layout {major}.{minor} and an item type that a reader of "
-                f"layout {major}.{max_version[1]} refuses; the caller needs layout {major}.{needed} or newer"
-            )
+        check_max_version(
+            f"stream {self.name!r}", self._native.layout_version, max_version
+        )
         return self._native._export()
 
     def __reduce__(

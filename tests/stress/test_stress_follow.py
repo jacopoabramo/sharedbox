@@ -57,8 +57,8 @@ def chain(stack: contextlib.ExitStack, name: str, depth: int) -> list[Link]:
 
 def slots(boxes: list[Link]) -> int:
     """Waiter slots held in `boxes`, by every handle on them."""
-    # The waiter count is not public; it is how the test sees the slots forwarding holds.
-    return sum(box._segment._waiters for box in boxes)
+    # The count of claimed slots is not public; it is how the test sees the slots forwarding holds.
+    return sum(box._segment._claimed_slots for box in boxes)
 
 
 def moved_to(new: list[Link], old: list[Link]) -> bool:

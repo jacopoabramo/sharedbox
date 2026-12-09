@@ -48,7 +48,6 @@ from ._layout import (
     mixin_value,
     own_annotations,
     own_kw_only,
-    reader_minor,
 )
 from ._layout import (
     attr as attr_specifier,
@@ -122,6 +121,26 @@ def check_name(name: str) -> str:
             f"at most {MAX_NAME} characters; got {name!r}"
         )
     return name
+
+
+def check_max_version(
+    what: str, version: tuple[int, int], max_version: tuple[int, int] | None
+) -> None:
+    """Raise BufferError if `max_version` is given and its major is not that of `version`.
+
+    Parameters
+    ----------
+    what
+        The segment the capsule would hold, such as `"box 'mailbox'"`.
+    version
+        The segment's `(major, minor)` format version.
+    """
+    major, minor = version
+    if max_version is not None and max_version[0] != major:
+        raise BufferError(
+            f"{what} has format {major}.{minor}; "
+            f"the caller supports major version {max_version[0]}"
+        )
 
 
 def int_in(value: object, low: int, high: int) -> bool:
@@ -1677,16 +1696,15 @@ class SharedBox(Generic[M], metaclass=SharedBoxMeta):
         Parameters
         ----------
         max_version
-            The `(major, minor)` layout version the caller supports; None
-            means the box's own.
+            The `(major, minor)` format version the caller supports; None
+            means the box's own. Only the major version is compared.
 
         Raises
         ------
         BufferError
             If the major version of `max_version` differs from the box's
-            layout, if its minor version is older than the oldest whose
-            readers open this box, or if called from `__post_init__`,
-            before the box is published.
+            format, or if called from `__post_init__`, before the box is
+            published.
         NotImplementedError
             If any other keyword is given.
 
@@ -1702,19 +1720,9 @@ class SharedBox(Generic[M], metaclass=SharedBoxMeta):
             raise BufferError(
                 "the box is not published yet; call __sharedbox_box__ after __post_init__ returns"
             )
-        major, minor = self._segment.layout_version
-        if max_version is not None and max_version[0] != major:
-            raise BufferError(
-                f"box {self.name!r} has layout {major}.{minor}; "
-                f"the caller supports major version {max_version[0]}"
-            )
-        if max_version is not None and max_version[1] < (
-            needed := reader_minor(type(self).__layout__)
-        ):
-            raise BufferError(
-                f"box {self.name!r} has layout {major}.{minor} and uses field types that a reader of "
-                f"layout {major}.{max_version[1]} refuses; the caller needs layout {major}.{needed} or newer"
-            )
+        check_max_version(
+            f"box {self.name!r}", self._segment.layout_version, max_version
+        )
         return self._segment._export()
 
     def close(self) -> None:

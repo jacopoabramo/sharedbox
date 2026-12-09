@@ -315,9 +315,9 @@ def test_a_stream_of_a_newer_minor_meets_this_version(unique_name: str) -> None:
     with SharedStream.create(int, unique_name, capacity=2) as stream:
         major, minor = stream._native.layout_version
         capsule = stream.__sharedbox_stream__()
-        # kind_minor of the common line, at offset 14.
+        # layout_minor of the common line, at offset 10.
         ctypes.c_uint16.from_address(
-            handle_of(capsule, b"sharedbox_stream").base + 14
+            handle_of(capsule, b"sharedbox_stream").base + 10
         ).value = minor + 1
         with SharedStream.attach(int, unique_name) as again:
             assert again._native.layout_version == (major, minor)
@@ -325,44 +325,30 @@ def test_a_stream_of_a_newer_minor_meets_this_version(unique_name: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("item", "needed"),
-    [(int, 4), (tuple[int, Timed[int]], 5), (Timed[int], 5)],
-)
-def test_a_minor_older_than_the_stream_needs_is_refused(
-    unique_name: str, item: object, needed: int
-) -> None:
-    """Refuse a max_version minor below the oldest whose readers open the stream, and accept that one."""
-    with SharedStream.create(item, unique_name, capacity=2) as stream:
-        with pytest.raises(BufferError, match=f"needs layout 1.{needed} or newer"):
-            stream.__sharedbox_stream__(max_version=(1, needed - 1))
-        stream.__sharedbox_stream__(max_version=(1, needed))
-
-
-class Bytes(SharedBox):
-    small: Annotated[list[np.uint8], Capacity(4)]
-
-
-class Image(SharedBox):
-    image: Annotated[np.ndarray, MaxShape((4, 4)), DType("uint8")]
-
-
-@pytest.mark.parametrize(
-    ("cls", "values", "needed"),
+    ("kind", "make", "method"),
     [
-        (Frame, (), 0),
-        (Bytes, ([1],), 1),
-        (Image, (np.zeros((2, 2), np.uint8),), 3),
+        ("box", Frame.create, "__sharedbox_box__"),
+        (
+            "stream",
+            lambda name: SharedStream.create(int, name, capacity=2),
+            "__sharedbox_stream__",
+        ),
     ],
 )
-def test_a_minor_older_than_the_box_needs_is_refused(
-    unique_name: str, cls: type[SharedBox], values: tuple[object, ...], needed: int
+def test_max_version_takes_the_format_major(
+    unique_name: str,
+    kind: str,
+    make: Callable[[str], Frame | SharedStream[int, Any]],
+    method: str,
 ) -> None:
-    """Refuse a max_version minor below the oldest whose readers open the box, and accept that one."""
-    with cls.create(unique_name, *values) as box:
-        if needed > 0:
-            with pytest.raises(BufferError, match=f"needs layout 3.{needed} or newer"):
-                box.__sharedbox_box__(max_version=(3, needed - 1))
-        box.__sharedbox_box__(max_version=(3, needed))
+    """Return a box's or a stream's capsule for major 2 and refuse any other major with BufferError."""
+    segment = make(unique_name)
+    take = getattr(segment, method)
+    with segment:
+        take(max_version=(2, 0))
+        take(max_version=(2, 7))
+        with pytest.raises(BufferError, match=f"{kind} .* has format 2.0"):
+            take(max_version=(3, 0))
 
 
 def test_a_c_library_keeps_the_box_after_close_and_unlink(

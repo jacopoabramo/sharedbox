@@ -105,11 +105,11 @@ def test_more_watchers_than_slots_all_deliver(
         # The watchers left claim the freed slots within one step.
         deadline = time.monotonic() + 5
         while (
-            writer._segment._waiters != count - count // 2
+            writer._segment._claimed_slots != count - count // 2
             and time.monotonic() < deadline
         ):
             time.sleep(0.1)
-        waiters_after_close = writer._segment._waiters
+        waiters_after_close = writer._segment._claimed_slots
         for box in boxes[count // 2 :]:
             box.close()
     report(

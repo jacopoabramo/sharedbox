@@ -15,11 +15,10 @@ to understand the ideas first, read
 `include/sharedbox/stream.hpp` implement this contract, and the Python
 extension runs on the first two.
 
-It describes core version 1.0, box layout 3.3 and stream layout 1.5. It
-also opens box layout 3.0 and stream layout 1.0, which `sharedbox` 0.6.0
-writes, box layout 3.1 and stream layout 1.1, which 0.7.0 writes, box
-layout 3.2 and stream layout 1.4, which 0.8.0 writes, and nothing older:
-box layouts 1.0 and 2.0, which 0.5 and earlier wrote, are refused.
+It describes one format version, which every kind of segment carries. It
+opens no segment that `sharedbox` 0.12 or earlier wrote, which carried a
+core version and a layout version for its kind; see
+[Versioning rules](#versioning-rules).
 
 ## Goal
 
@@ -42,7 +41,7 @@ versioned, and a header-only C++20 library implements them.
 | Negotiation | DLPack's `max_version`; the consumer renames the capsule `"used_sharedbox_box"` or `"used_sharedbox_stream"`; other keywords raise `NotImplementedError`, as in Arrow | none |
 | Object names | `SBX:` + box name + suffix, for every object | the bare box name; names stored in the header |
 | Windows scope | `Local\` only | `Global\` (see Out of scope) |
-| Versioning | the core version and the box layout each have a major that refuses and a minor that opens and ignores what it does not know | exact match; flag masks |
+| Versioning | one format version for every kind, with a major that refuses and a minor that opens and ignores what it does not know | a version for each kind; exact match; flag masks |
 | Capsule lifetime | the handle maps the segment again from the box's OS handle | sharing the box's mapping and keeping the box alive |
 | Schema identity | `identity=` class keyword, default `module.qualname`; it enters the schema hash and names the box; `handle::create` is available to other languages | the Python module path written into other languages; open-only for other languages |
 | Distribution | headers in the wheel, `sharedbox.get_include()` and a CMake config | a vcpkg port or a headers-only wheel |
@@ -89,8 +88,9 @@ rest of its mapping. The mapping holds, from offset 0:
 ```text
 offset 0     common line       64 bytes, one cache line (every kind)
 offset 64    box line          64 bytes, one cache line
-offset 128   field table       field_count x 8 bytes
-             write counts      field_count x 8 bytes
+offset 128   field table       field_count x 16 bytes
+             (zero padding up to a multiple of 64)
+             write counts      field_count x 64 bytes, see Write counts below
              waiter slots      waiter_slots x 32 bytes
              description table types_size bytes, 8-aligned
              (zero padding up to a multiple of 64)
@@ -108,17 +108,16 @@ standard-layout and trivially copyable.
 ```cpp
 struct common_header {              // sharedbox::common_header, 64 bytes
     uint64_t magic;                 //  0  one per kind; written last, with release ordering
-    uint16_t core_major;            //  8
-    uint16_t core_minor;            // 10
-    uint16_t kind_major;            // 12  the layout version of this kind
-    uint16_t kind_minor;            // 14
+    uint16_t layout_major;          //  8  the format version, 2
+    uint16_t layout_minor;          // 10  0
+    uint32_t reserved0;             // 12  zero
     uint64_t schema_hash;           // 16
     uint64_t create_id;             // 24  random at create, never 0
     uint64_t creator_start;         // 32  creator's start time, see Liveness
     uint64_t creator_pidns;         // 40  creator's pid namespace; 0 on Windows
     uint32_t creator_pid;           // 48
     uint16_t waiter_slots;          // 52  1 to 4096
-    uint16_t reserved0;             // 54  zero
+    uint16_t reserved1;             // 54  zero
     uint64_t size;                  // 56  mapping size in bytes
 };
 
@@ -128,13 +127,13 @@ struct header {                     // sharedbox::header, 128 bytes
     uint64_t seq;                   // 64  sequence lock: even when free, odd while writing
     uint32_t writer_pid;            // 72  holder of the write lock, 0 if none
     uint32_t wake_word;             // 76  futex word (Linux)
-    uint32_t waiters;               // 80  occupied waiter slots
+    uint32_t reserved0;             // 80  zero
     uint32_t sleepers;              // 84  threads inside a wait on this box
     uint16_t field_count;           // 88  1 to 256
     uint16_t reserved1;             // 90  zero
     uint32_t record_size;           // 92
     uint32_t record;                // 96  offset of the record
-    uint32_t tail;                  // 100 offset of the field table, always 128
+    uint32_t reserved2;             // 100 zero
     uint32_t types_size;            // 104 bytes of the description table
     uint32_t metadata_size;         // 108 bytes of the metadata area, 0 for none
     uint64_t metadata;              // 112 offset of the metadata area, 0 for none
@@ -143,35 +142,51 @@ struct header {                     // sharedbox::header, 128 bytes
 ```
 
 The common line is written once at creation. Line 1 starts with the words
-that writes and waits change (`seq`, `writer_pid`, `wake_word`, `waiters`,
+that writes and waits change (`seq`, `writer_pid`, `wake_word` and
 `sleepers`), so a write touches one header line, then holds geometry
 written once at creation, bytes 88 to 119, and ends with `metadata_head`,
 which each added metadata version changes. Attach copies the common line
 and bytes 88 to 119, never the changing words, and uses only the copy.
 
-Box layout 3.2 uses the last spare bytes of line 1 for the metadata fields, so
-only the two bytes of `reserved1` are left. A reader accepts a mapping larger
-than its geometry needs (see Attach), which lets a later minor version add
-after the metadata area. There is one header per box, and readers and writers
-touch only line 1. The waiter slots, not the header, are the large part of the
-tail, and `max_waiters` sizes them. Worked example, a box with an `int`, a
-`float` and a `bool` and the default 64 waiter slots: header 128, field table
-24, write counts 24, waiter slots 2048, padding 16, record 24 (the Python side
-rounds a record up to a multiple of 8): 2264 bytes used, one 4 KiB page. A box
-with three fields and 64 slots stays in one page up to about 1.8 KB of record
-(4096 - 2240 = 1856).
+The metadata fields use the last spare bytes of line 1, so only `reserved0`
+(four bytes), `reserved1` (two) and `reserved2` (four) are left. A reader
+accepts a mapping larger than its geometry needs (see Attach), which lets
+a later minor version add after the metadata area. There is one header per
+box, and readers and writers touch only line 1. The waiter slots, not the
+header, are the large part of the tail, and `max_waiters` sizes them.
+Worked example, a box with an `int`, a `float` and a `bool` and the
+default 64 waiter slots: header 128, field table 48, padding 16, write
+counts 192 (three lines, as Write counts below says), waiter slots 2048,
+record 24 (the Python side
+rounds a record up to a multiple of 8): 2456 bytes used, one 4 KiB page. A box
+with three fields and 64 slots stays in one page up to about 1.7 KB of record
+(4096 - 2432 = 1664).
 
-- Versions: bytes 8 to 11 are `01 00 00 00` (core 1.0: `core_major` 1,
-  `core_minor` 0) and bytes 12 to 15 are `03 00 03 00` (box layout 3.3:
-  `kind_major` 3, `kind_minor` 3). The two versions count the segment
-  format and are not tied to the package version.
+- Version: bytes 8 to 11 hold the
+  [format version](#versioning-rules), `layout_major` and `layout_minor`,
+  and bytes 12 to 15 are zero. The version counts the
+  segment format and is not tied to the package version.
 - Magic: `SBX_BOX_` for a box and `SBX_STRM` for a stream, each read as a
   little-endian `u64`. The magic names the kind, so attach checks it first.
   A box opens only a box, and a stream only a stream (see Stream layout).
-- Field table entry, 8 bytes: `u32 offset`, `u32 capacity_and_kind`: top 8
-  bits the kind code. For kinds below 64 the low 24 bits are the size or
-  capacity; for kinds 64 and up they are the offset of the field's
-  description in the table.
+- Field table entry, 16 bytes. Every entry has this shape, in the field
+  table, inside a description body and as a stream's item:
+
+  ```cpp
+  struct stored_field {             // sharedbox::stored_field
+      uint32_t offset;              //  0  from the start of the record or of the value holding it
+      uint32_t size;                //  4  bytes the value takes, padding included
+      uint8_t  kind;                //  8  the kind code
+      uint8_t  align_log2;          //  9  the value's alignment is 1 << align_log2, at most 64
+      uint16_t reserved;            // 10  zero
+      uint32_t extra;               // 12  see below
+  };
+  ```
+
+  `extra` is the capacity of a `str`, `bytes` or `decimal`, the offset of
+  the description in the table for a kind from 64 on, and 0 for every other
+  kind. The size and the alignment are the entry's span; Kind codes gives
+  them for each kind.
 - Offsets are the creator's choice. The Python side places fields, and the
   members of a record or tuple, in declared order, each at the first
   multiple of its alignment after the one before it, as a C compiler
@@ -183,7 +198,9 @@ with three fields and 64 slots stays in one page up to about 1.8 KB of record
   of the description table, which Python compares byte for byte with the
   class's, so the members of a described type must sit where Python puts
   them.
-- Write counts: one `u64` per field, incremented under the write lock.
+- Write counts: one `u64` per field, incremented under the write lock. Each
+  count is the first 8 bytes of its own 64-byte line, and the first line
+  starts at the first multiple of 64 after the field table.
 - Metadata: a box created without a metadata area has `metadata` and
   `metadata_size` 0. Otherwise `metadata` is the first multiple of 64 at or
   after the end of the record, `metadata + metadata_size` is at most
@@ -192,12 +209,11 @@ with three fields and 64 slots stays in one page up to about 1.8 KB of record
 
   ```cpp
   struct waiter_slot {              // sharedbox::waiter_slot
-      uint64_t owner_start;         // 0   process start time, see Liveness
-      uint64_t owner_pidns;         // 8   pid namespace, see Liveness; 0 on Windows
-      uint32_t owner_pid;           // 16  0 = free
-      uint32_t interrupt;           // 20  set by interrupt(), cleared by the waiter
-      uint32_t asleep_on;           // 24  offset of the count the current wait added 1 to; 0 = none
-      uint32_t reserved;            // 28  0
+      uint64_t owner;               // 0   owner word: pid << 32 | gen << 8 | state
+      uint64_t start;               // 8   owner's start time, see Liveness; 0 until stamped
+      uint64_t pidns;               // 16  owner's pid namespace, see Liveness; 0 on Windows
+      uint32_t asleep_on;           // 24  guard word: gen << 8 | index of the sleeper count; 0 = none
+      uint32_t interrupt;           // 28  set by interrupt(), cleared by the waiter
   };
   ```
 
@@ -220,32 +236,32 @@ with three fields and 64 slots stays in one page up to about 1.8 KB of record
 
 ### Kind codes
 
-| code | kind | entry's low 24 bits | size, alignment |
+| code | kind | entry's `extra` | size, alignment |
 | --- | --- | --- | --- |
-| 0 | bool | 1 | 1, 1 |
-| 1 | int | 8 | 8, 8 |
-| 2 | float | 8 | 8, 8 |
-| 3 | str | capacity | 4 + capacity, 4 |
-| 4 | bytes | capacity | 4 + capacity, 4 |
-| 5 | ref | 256 | 256, 8 |
-| 6 | complex | 16 | 16, 8 |
-| 7 | date | 4 | 4, 4 |
-| 8 | time | 16 | 16, 8 |
-| 9 | datetime | 16 | 16, 8 |
-| 10 | timedelta | 12 | 12, 4 |
-| 11 | uuid | 16 | 16, 1 |
-| 12 | decimal | capacity | 4 + capacity, 4 |
-| 13 | int8 | 1 | 1, 1 |
-| 14 | int16 | 2 | 2, 2 |
-| 15 | int32 | 4 | 4, 4 |
-| 16 | uint8 | 1 | 1, 1 |
-| 17 | uint16 | 2 | 2, 2 |
-| 18 | uint32 | 4 | 4, 4 |
-| 19 | uint64 | 8 | 8, 8 |
-| 20 | float16 | 2 | 2, 2 |
-| 21 | float32 | 4 | 4, 4 |
-| 22 | complex64 | 8 | 8, 4 |
-| 23 | datetime64 | 8 | 8, 8 |
+| 0 | bool | 0 | 1, 1 |
+| 1 | int | 0 | 8, 8 |
+| 2 | float | 0 | 8, 8 |
+| 3 | str | capacity | `round_up(4 + capacity, 4)`, 4 |
+| 4 | bytes | capacity | `round_up(4 + capacity, 4)`, 4 |
+| 5 | ref | 0 | 256, 8 |
+| 6 | complex | 0 | 16, 8 |
+| 7 | date | 0 | 4, 4 |
+| 8 | time | 0 | 16, 8 |
+| 9 | datetime | 0 | 16, 8 |
+| 10 | timedelta | 0 | 12, 4 |
+| 11 | uuid | 0 | 16, 1 |
+| 12 | decimal | capacity | `round_up(4 + capacity, 4)`, 4 |
+| 13 | int8 | 0 | 1, 1 |
+| 14 | int16 | 0 | 2, 2 |
+| 15 | int32 | 0 | 4, 4 |
+| 16 | uint8 | 0 | 1, 1 |
+| 17 | uint16 | 0 | 2, 2 |
+| 18 | uint32 | 0 | 4, 4 |
+| 19 | uint64 | 0 | 8, 8 |
+| 20 | float16 | 0 | 2, 2 |
+| 21 | float32 | 0 | 4, 4 |
+| 22 | complex64 | 0 | 8, 4 |
+| 23 | datetime64 | 0 | 8, 8 |
 | 64 | enum | description offset | 2, 2 |
 | 65 | flag | description offset | 8, 8 |
 | 66 | literal | description offset | 2, 2 |
@@ -257,20 +273,22 @@ with three fields and 64 slots stays in one page up to about 1.8 KB of record
 | 72 | set | description offset | from the description |
 | 73 | dict | description offset | from the description |
 | 74 | array | description offset | data size, 64 |
-| 75 | max_array | description offset | 64 + data size of the maximum shape, 64 |
+| 75 | max_array | description offset | `round_up(64 + data size of the maximum shape, 64)`, 64 |
 | 76 | attr | description offset | from the description |
 | 77 | timed | description offset | from the description |
 
-A field of a kind the reader does not know is opened as opaque bytes: a
-kind below 64 is sized by its entry, one from 64 by its description's
-head. A member entry inside a description records no size, so a reader
-refuses, with `status::unsupported`, a description that holds a kind it
-does not know. A described size is a multiple of its alignment, except an
-array's and a `max_array`'s: their size is their data, after the 64-byte
-shape line for a `max_array`, and their alignment 64. A `str`, `bytes` or
-`decimal` takes 4 bytes plus its capacity at alignment 4, so its size need
-not be a multiple of 4 either. A field or member that follows one of these
-starts at the next multiple of its own alignment, which may leave no gap.
+A value of a kind the reader does not know, a field or a member at any
+depth, is opened as opaque bytes of its entry's span, and its description,
+if it has one, is never read.
+
+Every size is a multiple of its alignment except an array's, which is its
+data at alignment 64. A `str`, `bytes` or `decimal` takes its 4-byte length
+and its capacity, rounded up to a multiple of 4, and a `max_array` takes its
+64-byte shape line and the data of its maximum shape, rounded up to a
+multiple of 64. The bytes after the capacity of a `str`, `bytes` or
+`decimal`, and after the data of a `max_array`, are padding that no write
+sets. The capacity stays the limit a write checks, and the entry's `extra`
+carries it.
 
 ### Encodings
 
@@ -280,7 +298,7 @@ Little-endian.
 - `int`: 8 bytes, signed.
 - `float`: 8 bytes, IEEE 754 double.
 - `str`, `bytes`: `u32` length, then up to `capacity` bytes (UTF-8 for
-  `str`).
+  `str`), then padding up to the size.
 - `ref`: 256 bytes, as `box_ref` above.
 - `complex`: two `f64`, real then imaginary.
 - `date`: `i32` `date.toordinal()`, 1 to 3652059.
@@ -291,7 +309,8 @@ Little-endian.
   reserved zero bytes.
 - `timedelta`: `i32` days, `i32` seconds, `i32` microseconds.
 - `uuid`: `UUID.bytes`, in network byte order.
-- `decimal`: `u32` length, then the text of `str(value)`.
+- `decimal`: `u32` length, then the text of `str(value)`, then padding up
+  to the size.
 - `int8` to `int32`: signed, two's complement, at their width; `uint8` to
   `uint64`: unsigned, at their width.
 - `float16`: IEEE 754 binary16; `float32`: IEEE 754 binary32.
@@ -313,7 +332,8 @@ Little-endian.
 - `max_array`: a 64-byte line holding the `ndim` `u64` dimensions of the
   stored value, each from 0 to its maximum, then zero bytes; the elements
   follow at offset 64, packed in C order for the stored dimensions. The
-  bytes after them, up to the room for the maximum shape, keep what an older
+  bytes after them, up to the room for the maximum shape and the padding to
+  a multiple of 64, keep what an older
   item or write left there. A reader checks each dimension against its
   maximum before it copies any element. A dimension above it in a torn
   copy is retried like any torn copy; in a stable copy it makes the value
@@ -342,15 +362,15 @@ Little-endian.
      the request part, A_t)`, which is 0 without a request part: a `u64
      published`, the number of `attr_publish` steps since creation, which
      starts at 0; then `T` at `round_up(value_at + 8, alignment of T)`;
-     then, with flag `timed` (1), an `i64` timestamp in nanoseconds since
-     1970-01-01T00:00 UTC at `round_up(size of T, 8)` after `T`.
+     then an `i64` timestamp in nanoseconds since 1970-01-01T00:00 UTC at
+     `round_up(size of T, 8)` after `T`.
   3. The setpoint, with flag `settable` (2), a `T` at `setpoint_at =
      round_up(end of the value part, alignment of T)`.
 
   The field's alignment `A` is the largest of 8, `A_t` and, with a request
   part, every argument's alignment, and its size is the end of the last
-  part rounded up to `A`. An `attr` with a value of `int` takes 16 bytes
-  with no other part, 24 when timed, 1192 with a request part taking one
+  part rounded up to `A`. An `attr` with a value of `int` takes 24 bytes
+  with no other part, 1200 with a request part taking one
   `int`, and 1208 with all three parts; one with a request part only takes
   1136 bytes. A step of the request protocol leaves the value part as it was;
   `attr_publish` leaves the request part as it was.
@@ -360,8 +380,10 @@ Little-endian.
 The description table follows the waiter slots. Each description is an
 8-byte head, `u8 kind`, `u8 flags` (zero, except for an `attr`),
 `u16 count`, `u32 size`, a body, and zero padding to a multiple of 8. An
-entry inside a body has the shape of a field table entry, with the offset
-counted from the start of the value. A name is a `u16` length, then UTF-8.
+entry inside a body is a 16-byte `stored_field`, with the offset counted
+from the start of the value; the bytes before the first entry of a body are
+a multiple of 8, so every entry starts 8-aligned. A name is a `u16` length,
+then UTF-8.
 
 | kind | count | body |
 | --- | --- | --- |
@@ -372,12 +394,12 @@ counted from the start of the value. A name is a `u16` length, then UTF-8.
 | union | 2 to 255 | `count` entries; member `i` has tag `i` |
 | record | 1 to 256 | `count` entries, then `count` member names |
 | tuple | 1 to 256 | `count` entries |
-| list, set | 1 | `u32` capacity, then the element's entry |
-| dict | 2 | `u32` capacity, then the key's entry and the value's |
+| list, set | 1 | `u32` capacity, 4 zero bytes, then the element's entry |
+| dict | 2 | `u32` capacity, 4 zero bytes, then the key's entry and the value's |
 | array | 0 | `u8` DLPack code, `u8` bits, `u16` lanes (1), `u8` ndim (1 to 8), 3 zero bytes, then `ndim` `u64` dimensions |
 | max_array | 0 | as `array`, the dimensions being the maximum ones |
 | timed | 1 | one entry, at offset 0 |
-| attr | value + arguments, 1 to 256 | `u16` argument count, 6 zero bytes, then the entry of `T` if there is one, then the arguments' entries, all with offsets from the field's start. The flags byte holds 1 for timed, 2 for settable and 4 for a request part; the Python side sets the timed flag on every attribute with a value. |
+| attr | value + arguments, 1 to 256 | `u16` argument count, 6 zero bytes, then the entry of `T` if there is one, then the arguments' entries, all with offsets from the field's start. The flags byte holds 2 for settable and 4 for a request part. |
 
 Attach copies the table and checks it before using it: every description
 is 8-aligned, inside the table, read once, after its parent and apart from
@@ -385,9 +407,14 @@ every other; nesting is at most 16 deep; counts are in the ranges above;
 members lie inside their parent, aligned and apart; every size the
 description implies is computed without overflow and matches the head; an
 array's code is one of 0, 1, 2, 4, 5, 6, its bits a multiple of 8 and every
-dimension at least 1. A failure refuses the segment. A reference may only
-be a field, and an array only a field, a record or tuple member, or the
-member of an optional or a `timed`. A `max_array` may only be a box field
+dimension at least 1. Every entry, top-level and member, has a zero
+`reserved` and an `align_log2` of at most 6. An entry of a kind the reader
+knows also has the size and alignment that kind's encoding gives, and an
+`extra` of 0 unless the kind has a capacity or a description; a capacity
+is 1 byte to 1 MiB for a `str`, `bytes` or `decimal`. A failure refuses
+the segment. A reference may only be a field, and an array only a field,
+a record or tuple member, or the member of an optional or a `timed`. A
+`max_array` may only be a box field
 or a stream's item, the value or an argument of an `attr` field, or the
 member of a record, tuple or `timed` reached from one of these through
 records, tuples and `timed` values alone; a `max_array` under any other kind is refused. A `timed` may go wherever a record may.
@@ -397,10 +424,10 @@ reference. A reader recomputes every offset and the size from the encoding
 above and refuses a description that differs, and refuses with
 `status::corrupt`:
 
-- a flag other than the three above;
+- a flag other than the two above, bit 0 included;
 - settable without a request part, or settable with anything but one
   argument whose type is `T`;
-- timed or settable when `T` is absent;
+- settable when `T` is absent;
 - arguments without a request part;
 - an `attr` with neither a `T` nor a request part, or whose head count is
   not the argument count plus 0 or 1;
@@ -563,10 +590,11 @@ attacher agree on it and on the class's meaning.
     - `array(dtype,d1xd2x...)`, as in `array(float32,2x3)`.
     - `max_array(dtype,d1xd2x...)` with the maximum dimensions, as in
       `max_array(uint16,2048x2048)`.
-    - `attr(F;T;A,...)` with `F` the flags that are set, among `timed`,
-      `settable` and `request` in that order, joined by `,`, `T` the
-      value's text or `none`, and `A,...` the argument texts in order, as
-      in `attr(timed,request;float:8;int:8)`.
+    - `attr(F;T;A,...)` with `F` the names `timed`, `settable` and
+      `request` in that order, joined by `,`: `timed` when `T` is a type,
+      `settable` and `request` as the flags say. `T` is the value's text or
+      `none`, and `A,...` the argument texts in order, as in
+      `attr(timed,request;float:8;int:8)`.
 
 - `schema_hash`: the first 8 bytes of SHA-256 over that text, read as a
   little-endian `u64`.
@@ -620,8 +648,8 @@ attacher agree on it and on the class's meaning.
 
 A stream is a ring of `capacity` slots, at least 2, that one sender writes
 and up to `max_readers` readers (1 to 4095) copy out of. Its common line
-holds the magic `SBX_STRM` (`0x4D5254535F584253`), `kind_major` 1 and
-`kind_minor` 5 (stream layout 1.5), and a `waiter_slots` of
+holds the magic `SBX_STRM` (`0x4D5254535F584253`), the
+[format version](#versioning-rules), and a `waiter_slots` of
 `max_readers + 1`, one slot for each reader and one for the sender. Every
 size and offset is 64-bit, so a ring may pass 4 GiB; the slots end at or
 below 2^46 bytes. The mapping holds, from offset 0:
@@ -647,74 +675,75 @@ struct stream_header {              // sharedbox::stream_header, 256 bytes
     // line 1: written once at creation
     uint64_t capacity;              //  64  slots in the ring, at least 2
     uint64_t slot_size;             //  72  bytes per slot, a multiple of 64
-    uint64_t readers;               //  80  offset of the reader table, always 256
-    uint64_t slots;                 //  88  offset of the first slot
-    uint64_t types;                 //  96  offset of the description table
+    stored_field item;              //  80  the item's entry, at offset 0
+    uint8_t  reserved1[8];          //  96  zero
     uint32_t types_size;            // 104  bytes of the description table
-    uint32_t item_entry;            // 108  the item's capacity_and_kind
+    uint32_t reserved2;             // 108  zero
     uint32_t max_readers;           // 112  1 to 4095
     uint32_t metadata_size;         // 116  bytes of the metadata area, 0 for none
     uint64_t metadata;              // 120  offset of the metadata area, 0 for none
     // line 2: the sender's words
     uint64_t write_pos;             // 128  items sent; the next send's position
-    uint64_t sender_start;          // 136  start time of the sender's process
-    uint64_t sender_pidns;          // 144  its pid namespace; 0 on Windows
-    uint32_t sender_pid;            // 152  0 = no sender
-    uint32_t state;                 // 156  0 open, 1 ended
+    uint64_t sender_start;          // 136  the sender's start time, see Liveness
+    uint64_t sender_pidns;          // 144  the sender's pid namespace; 0 on Windows
+    uint64_t sender;                // 152  pid << 32 | gen << 8 | state, see Waiter slots
     uint32_t data_word;             // 160  readers sleep on it (Linux)
     uint32_t readers_epoch;         // 164  changed when a reader joins, leaves or is freed
     uint32_t space_waiting;         // 168  sender threads asleep on space_word
     uint8_t  reserved3a[4];         // 172  zero
-    uint64_t release_floor;         // 176  marked lossless readers below it do not block
+    uint64_t release_floor;         // 176  lossless readers below it do not block
     uint64_t metadata_head;         // 184  the newest metadata version, 0 for none
     // line 3: the readers' words
     uint32_t space_word;            // 192  the sender sleeps on it (Linux)
     uint32_t lossless_readers;      // 196  open lossless readers
     uint32_t data_waiting;          // 200  reader threads asleep on data_word
-    uint32_t waiters;               // 204  claimed waiter slots
-    uint8_t  reserved4[48];         // 208  zero
+    uint8_t  reserved4[52];         // 204  zero
 };
 
 struct reader_entry {               // sharedbox::reader_entry, 64 bytes
     uint64_t position;              //  0  the next position this reader reads
-    uint64_t owner_start;           //  8  process start time, see Liveness
-    uint64_t owner_pidns;           // 16  pid namespace; 0 on Windows
-    uint32_t owner_pid;             // 24  0 = free
-    uint32_t mode;                  // 28  0 until the entry has a position, 1 lossless, 2 lossy, 3 latest
-    uint64_t release_mark;          // 32  owner_start of a reader that can be released
-    uint32_t release_pid;           // 40  owner_pid of a reader that can be released
-    uint8_t  reserved[20];          // 44  zero
+    uint64_t owner;                 //  8  pid << 32 | gen << 8 | state, see Waiter slots
+    uint64_t start;                 // 16  the owner's start time, see Liveness
+    uint64_t pidns;                 // 24  the owner's pid namespace; 0 on Windows
+    uint32_t mode;                  // 32  gen << 8 | mode (1 lossless, 2 lossy, 3 latest); 0 before a position
+    uint8_t  reserved[28];          // 36  zero
 };
 ```
 
-- `waiters` and the waiter slots are the core's; see Waiter slots. A waiter
-  slot's index is not tied to a reader entry's index.
+- The waiter slots are the core's; see Waiter slots. A waiter slot's index
+  is not tied to a reader entry's index.
+- A reader entry's `owner`, `start` and `pidns` follow the rules of a
+  waiter slot's, with the same owner word, states, generations and
+  stamps. Its `mode` is its guard word, `gen << 8 | mode`, where `gen` is
+  the generation of the reader's claim and the low 8 bits hold the mode.
+- The sender's `sender`, `sender_start` and `sender_pidns` are an owner
+  word and its stamps too. The sender has no guard word, and its word has
+  a fifth state, ended (4), which nothing changes: the stream has ended
+  once the word is ended. A new stream's word is 0, free with generation
+  0, and the sender's word is never free again after its first claim.
 - `release_floor` is a position, 0 until a sender first releases a reader.
   Only the sender stores it, and it only grows. A lossless reader whose
-  entry is marked and whose `position` is below it does not hold the sender
-  back; see Send and receive.
-- An entry is marked while its `release_mark` equals its `owner_start` and
-  its `release_pid` equals its `owner_pid`. A reader of stream layout 1.3
-  stores its own start time and pid there when it joins; a reader of an
-  older layout never writes the two fields, so an entry it takes over keeps
-  another process's start and pid and is not marked, even when the two
-  processes started at the same time. The sender
-  never releases a reader whose entry is not marked.
+  `position` is below it does not hold the sender back; see Send and receive.
+- The reader table, the slots and the description table are not stored in
+  the header: their offsets follow from `capacity`, `slot_size`,
+  `max_readers` and `types_size`.
 - Slot `i` starts at `slots + i * slot_size`. It holds an 8-byte `seq` at
   its start and the item at `max(8, item alignment)`, so an item aligned to
   64 bytes (an array, or a record holding one) starts 64 bytes in.
   `slot_size` is the end of the item rounded up to a multiple of 64.
 - The item is the bytes of one value in the encodings above, a length prefix
-  included, described by `item_entry` (a `capacity_and_kind` word, as a
-  field table entry has) and the description table. An item of a kind
-  this build does not know is refused.
+  included, described by `item`, an entry as the field table holds, whose
+  offset is 0, and the description table. An item of a kind this build does
+  not know, or holding one at any depth, is opaque bytes (Versioning
+  rules): readers receive it, and `sender()` refuses it with
+  `status::range`.
 - The item's `seq` for position `p` is `2p + 1` while the sender writes it
   and `2p + 2` once it is published. 0 means the slot was never written.
   Position `p` lives in slot `p % capacity`.
 - Open copies lines 0 and 1, checks only that copy and uses it; lines 2
   and 3 change while the stream is open. It checks the common line as for
-  every kind, with `kind_major` 1. It then requires every offset to be the one the
-  shape gives: the reader table at 256, the waiter slots right after it, the
+  every kind. It then computes the offsets of the fixed parts from the
+  shape: the reader table at 256, the waiter slots right after it, the
   slots at the next multiple of 64, and the description table right after
   the slots. Without a metadata area, `metadata` and `metadata_size` are 0
   and the mapping is at least the description table's end rounded up to
@@ -727,7 +756,7 @@ struct reader_entry {               // sharedbox::reader_entry, 64 bytes
   `types_size` a multiple of 8 and at most 16 MiB. A failed check is
   `status::corrupt`. Last, open parses the item type and requires that
   `slot_size` is what the item needs. An item of a kind open does not
-  know, or holding one, is `status::unsupported`.
+  know, or holding one, opens as opaque bytes.
 
 ## Metadata
 
@@ -743,9 +772,8 @@ of one document each. Three header fields describe it:
 The area starts at the first multiple of 64 after the last part of the
 segment, which is the record for a box and the description table for a
 stream, and the mapping grows to cover it. A segment created without a
-metadata area has `metadata` 0, `metadata_size` 0 and `metadata_head` 0,
-so its bytes are those of box layout 3.1 or stream layout 1.3 apart from
-`kind_minor`. The area holds, from `metadata`:
+metadata area has `metadata` 0, `metadata_size` 0 and `metadata_head` 0.
+The area holds, from `metadata`:
 
 ```text
 offset 0     first line        64 bytes, written once at creation
@@ -819,80 +847,50 @@ canonically, so equal values give equal bytes, and decodes a map as a
 
 ## Versioning rules
 
-A segment carries two versions in its common line: the core version, for
-what every kind shares (the common line, the object names, liveness), and the
-layout version of its kind, for the rest. Each has a major and a minor.
+A segment carries one version in its common line, the format version,
+whatever its kind: `layout_major` at offset 8 and `layout_minor` at offset
+10, each a `u16`. This page describes format 2.0, so bytes 8 to 11 are
+`02 00 00 00`. The magic still names the kind.
 
-- A reader refuses a `core_major` it does not know: this version opens core
-  major 1. It also refuses a `kind_major` its kind does not know: this
-  version opens box layout major 3 and stream layout major 1, so it does not
-  open segments written by 0.5 and earlier, whose magic it does not know.
-- A reader opens a segment whose `core_minor` or `kind_minor` is higher than
-  its own, and ignores what it does not know. A handle reports the lower of
-  the segment's box minor and its own.
+- A reader refuses a `layout_major` it does not know with `status::layout`:
+  this version opens major 2. A segment of `sharedbox` 0.12 or earlier holds
+  its core major, 1, at offset 8 and is refused the same way, and a reader
+  of 0.12 refuses a format 2 segment because it takes the 2 for a core major
+  it does not know.
+- A reader opens a segment whose `layout_minor` is higher than its own, and
+  ignores what it does not know. A handle reports the lower of the
+  segment's minor and its own.
 - A minor version may only add: fields in bytes that are reserved and zero
   in older minors, or features that stay off unless the segment says they
   are on and the reader knows them.
-- That includes field kinds: `handle::open` and `handle::from_capsule`
-  accept a field whose kind code they do not know. Its bytes are otherwise
-  opaque, and the field must lie inside the record without overlapping
-  another. A reader opens and reads a field of a kind it does not know; it
-  never writes one, and `write` returns `status::range` for it. The Python
-  extension, which converts every field, refuses such a segment with
-  `SchemaMismatchError`.
-- For an unknown kind below 64, the entry's low 24 bits are the field's
-  whole span in the record (1 byte to 1 MiB), so a future kind with a length
-  prefix counts the prefix in it, and no alignment is asked. For an unknown
-  kind from 64 on, the low 24 bits are the offset of its description, whose
-  head's `size` is the span, and no alignment is asked either.
-- Box layout 3.0 has the description table and the kinds 6 to 12 and 64 to
-  74. Box layout 3.1 and stream layout 1.1 add the kinds 13 to 23. A minor
-  version may add kinds: a reader of an older minor opens a top-level box
-  field of a kind it does not know as opaque bytes, and refuses, with
-  `status::unsupported`, a segment that uses one inside a described type or
-  as a stream item. Readers from before `status::unsupported` existed
-  refuse it with `status::corrupt`. Box layout 3.1 and stream layout 1.1 also allow an array
-  as the member of an optional, which a reader of box layout 3.0 or stream
-  layout 1.0 refuses with `status::corrupt`. Stream layout 1.2 adds kind
-  75, `max_array`, which a reader of stream layout 1.1 or 1.0 refuses with
-  `status::corrupt` as a stream item or inside one. Stream layout 1.3 adds
-  `release_floor`, `release_mark` and `release_pid` from reserved bytes; a
-  stream that an older version created keeps them at 0, so none of its
-  readers is released until a sender of 1.3 raises the floor.
-- Box layout 3.2 and stream layout 1.4 add `metadata_size`, `metadata` and
-  `metadata_head` from reserved bytes, and the metadata area after the
-  record or the description table. A reader of an older minor ignores
-  them. A box reader of 3.1 or older opens a box with a metadata area,
-  since it accepts a mapping larger than its geometry needs. A stream
-  reader of 1.3 or older requires the mapping to be exactly the size the
-  stream's geometry gives, so it refuses a stream with a metadata area with
-  `status::corrupt`, and opens a stream created without one. A segment that
-  an older version created has `metadata` 0: a reader of 3.2 or 1.4 finds
-  no metadata in it, and an add gives `status::metadata_full`.
-- Box layout 3.3 allows kind 75, `max_array`, as a box field and inside
-  one. A reader of box layout 3.2 refuses a box that has such a field with
-  `status::corrupt`. A reader of 3.1 or older opens a box whose `max_array`
-  is a field, as a field of a kind it does not know, and refuses one inside
-  a record or tuple. Every older reader opens a box of 3.3 that has none.
-- Box layout 3.3 also adds kind 77, `timed`, wherever a record may go. A
-  reader of box layout 3.2 or older opens a box whose `timed` is a field, as
-  a field of a kind it does not know: its C++ `handle` reads the bytes and
-  refuses to write them with `status::range`, and its Python extension
-  refuses the box with `SchemaMismatchError`. It refuses a box with a
-  `timed` inside a described type with `status::corrupt`.
-- Box layout 3.3 also adds kind 76, `attr`, as a box field. A reader of
-  box layout 3.2 or older opens a box with an `attr` field as one with a
-  field of a kind it does not know: its C++ `handle` reads the bytes and
-  refuses to write them with `status::range`, and its Python extension
-  refuses the box with `SchemaMismatchError`.
-- Stream layout 1.5 allows kind 77 in a stream's item. A reader of stream
-  layout 1.4 or older refuses a stream whose item is or holds a `timed`
-  with `status::corrupt`, and opens one whose item holds none.
-- A change to how existing bytes are read or written raises a major: the
-  core's (the common line, the object names, liveness) raises `core_major`,
-  and a kind's own (the sequence lock, field encoding, the slot layout)
-  raises its `kind_major`.
-- The package takes a semver major step whenever a major changes; before
+- That includes kinds: `handle::open` and `handle::from_capsule` accept a
+  field, and `stream::open` and `stream::from_capsule` an item, whose kind
+  code they do not know or that holds a member of such a kind at any
+  depth. The value is the opaque bytes of its entry's span, and its
+  description, if it has one, is never read. The span must have a size of
+  at least 1 byte and an alignment of at most 64, the offset must be a
+  multiple of the alignment, and the value must lie inside its parent, the
+  record or the enclosing value, without overlapping its siblings. A
+  member's parent checks it as it checks a known member: a record's or
+  tuple's lies inside the record and apart from the others, and an
+  optional's, a union's, a list's or a dict's sits where the encoding puts
+  a member of that size and alignment.
+- A reader opens and reads a field or a stream's item of a kind it does
+  not know, or one holding such a member, and `type_view::holds_unknown`
+  reports both. `write`, `write_held`, the steps of an `attr` and the set
+  and dict helpers of `bounded.hpp` return `status::range` for such a
+  field, `sbx_write` returns `SBX_E_RANGE`, and `stream::sender` returns
+  `status::range` for such an item, so none of them converts a value of an
+  unknown kind. `handle::held_bytes` gives raw access to the bytes of any
+  field while a record write is held, an opaque one included, and leaves
+  what goes into them to the caller. `handle::create`,
+  `handle::create_unpublished` and `stream::create` refuse a description
+  table that holds such a kind at any depth, also with `status::range`. No
+  call gives `status::unsupported`, because such a value opens as opaque
+  bytes. The Python extension, which converts every value, refuses such a
+  box or stream with `SchemaMismatchError`, naming the kind.
+- A change to how existing bytes are read or written raises the major.
+- The package takes a semver major step whenever the major changes; before
   1.0, a minor version step does.
 
 ## Protocols
@@ -902,6 +900,11 @@ Every shared word is a plain integer in the mapping, accessed through
 
 ### Create
 
+Before the first step, create checks the field specs and the description
+table. A table that holds a kind this library does not know, at any depth,
+is refused with `status::range` (see
+[Versioning rules](#versioning-rules)).
+
 1. Create the mapping (see Names) at its full size, rounded up to 4096.
    On Linux the size is reserved with `posix_fallocate`, retried on
    `EINTR`, so a `/dev/shm` too small for the box fails here with an OS
@@ -909,9 +912,8 @@ Every shared word is a plain integer in the mapping, accessed through
    the file system does not support it. New pages read as zero on both
    platforms.
 2. Write the field table, the creator fields and the rest of the common
-   line except `magic`, then the box line's geometry. `core_major`,
-   `core_minor`, `kind_major` and `kind_minor` are the versions of this
-   library.
+   line except `magic`, then the box line's geometry. `layout_major` and
+   `layout_minor` are the format version of this library.
    `create_id` comes from the OS random source (`getrandom` on Linux,
    falling back to `/dev/urandom` where it is missing or refused;
    `BCryptGenRandom` on Windows) and is drawn again if 0. The creator
@@ -950,28 +952,27 @@ Every shared word is a plain integer in the mapping, accessed through
        `sharedbox` segment.
     2. The magic is the one of a box, else `status::kind_mismatch`: the
        name holds a segment of another kind.
-    3. `core_major` is 1, else `status::layout`.
-    4. `kind_major` is 3, else `status::layout`.
-    5. `size` equals the mapping size and `waiter_slots` is in 1 to 4096,
+    3. `layout_major` is the major of the
+       [format version](#versioning-rules), else `status::layout`.
+    4. `size` equals the mapping size and `waiter_slots` is in 1 to 4096,
        else `status::corrupt`.
-    6. Every geometry field against the mapping size, before reading
+    5. Every geometry field against the mapping size, before reading
        through it: the mapping is at most 2^32 - 4096 bytes, `field_count` is in range,
-       `tail == 128`, the record is 64-byte aligned, after the waiter
+       the record is 64-byte aligned, after the waiter
        slots and inside the mapping, with `record + record_size` at most
        2^32 - 4096, then the metadata area: `metadata` and
        `metadata_size` both 0, or `metadata` a multiple of 64 at or after
        the record's end, with `metadata_size` at least 64 and the area
-       inside the mapping, then each field table entry (capacity 1 byte to
-       1 MiB, and the sizes of Kind codes for the fixed kinds, alignment
-       for the known kinds, the field inside the record, no two fields
-       overlapping), then the description table (Descriptions). A field
-       of an unknown kind is opaque (Versioning rules), and a description
-       holding one is `status::unsupported`. Any other failed check is
+       inside the mapping, then each field table entry (its span and
+       `extra` as Descriptions checks every entry, the field inside the
+       record, aligned, no two fields overlapping), then the description
+       table (Descriptions). A value of an unknown kind, a field or a
+       member at any depth, is opaque (see
+       [Versioning rules](#versioning-rules)). A failed check is
        `status::corrupt`.
    For `foreign` and `kind_mismatch`, the error's `found` holds the magic
-   that was read. For `layout` it holds both versions:
-   `core_major << 48 | core_minor << 32 | kind_major << 16 | kind_minor`.
-   For `unsupported` it holds the kind.
+   that was read. For `layout` it holds the version:
+   `layout_major << 16 | layout_minor`.
 4. Copy the field table and use only the copy afterwards. If `metadata`
    is not 0, copy the metadata area's first line, check it (see Metadata)
    and use only that copy too.
@@ -1018,78 +1019,101 @@ Every shared word is a plain integer in the mapping, accessed through
 
 - `waiter_slots` is set at creation: the `max_waiters` class keyword,
   default 64, 1 to 4096.
-- Register: first free every slot whose owner is dead (Liveness). Claim a
-  slot with a compare-and-swap of `owner_pid` from 0 to this process's
-  pid, then increment `waiters`, clear `interrupt`, store `owner_pidns` and
-  last `owner_start` (release). A slot with a nonzero `owner_start` has
-  always been counted, so freeing it may decrement `waiters`. A slot whose
-  `owner_start` is still 0 belongs to a claim in progress; if its pid is no
-  longer running, the claimer died mid-claim and the slot is freed without
-  a decrement. A claimer killed between its compare-and-swap and its
-  increment therefore cannot push `waiters` below the true count; one
-  killed after the increment leaves it one too high, which costs a system
-  call on each wake and never loses one. No slot free gives
+- Owner word: a slot's `owner` is `pid << 32 | gen << 8 | state`. The
+  state is free (0), claiming (1), owned (2) or freeing (3); ended (4) is
+  for a stream's sender only. `gen` counts the slot's claims in 24 bits,
+  from 1, and goes from 16,777,215 back to 1, skipping 0. A free slot keeps
+  the generation of its last owner, and a new segment's slots are all
+  zero: free, generation 0. `start` and `pidns` are the owner's stamps.
+  `start` is 0 until an owner stamps it and again after a free. A free
+  never writes `pidns`, so it keeps the previous owner's value until the
+  next claimer stores its own, and is 0 only on a slot never claimed.
+- Guard word: while a wait runs in the slot, `asleep_on` holds
+  `gen << 8 | index`, the generation of the owner's claim and the index of
+  the sleeper count the wait added 1 to. A box has one, `sleepers`, at
+  index 0; a stream has `data_waiting` at index 0 and `space_waiting` at
+  index 1. Since no generation is 0, `asleep_on` is 0 only when no wait
+  runs.
+- Register: first finish every free that stalled and free every slot
+  whose owner is dead (Liveness). Then claim a slot in three steps:
+  1. change `owner` from `free(g)` to `claiming(pid, g + 1)` with a
+     compare-and-swap;
+  2. clear `interrupt`, store `pidns`, then `start` (release);
+  3. change `owner` from `claiming(pid, g + 1)` to `owned(pid, g + 1)`
+     with a compare-and-swap.
+
+  If step 3 fails, another process judged the claimer dead and freed the
+  slot in between, and the claimer claims again. No free slot gives
   `status::no_slot`.
-- Free a dead owner's slot: change `owner_start` with a compare-and-swap
-  from the value read to `UINT64_MAX - 1` (the `start_freeing` marker),
-  which is never a start time on Linux (clock ticks since boot) or Windows
-  (FILETIME). Only the process whose compare-and-swap succeeds goes on,
-  and every scan skips a slot holding the marker. It then checks that
-  `owner_pid` still holds the pid it read; if not, it puts the old
-  `owner_start` back and leaves the slot to its new owner. Otherwise it
-  decrements `waiters` if the value it read was nonzero, then exchanges
-  `asleep_on` for 0. If the old value is the offset of a count this kind
-  keeps (a box's `sleepers` at 84; a stream's `space_waiting` at 168 or
-  `data_waiting` at 200), the owner died inside a wait and the freer
-  subtracts 1 from that count; any other value is ignored, so a corrupt
-  slot cannot make the freer write elsewhere. It then stores
-  `owner_pidns = 0`, then `owner_pid = 0` (release), and last changes
-  `owner_start` from the marker to 0 with a compare-and-swap, which fails
-  harmlessly once a new claimer has stored its own.
-- A scan reads `owner_pid`, then `owner_start` and `owner_pidns`, then
-  `owner_pid` again, and skips the slot if the pid changed: otherwise a
-  slot freed and claimed between the first two reads would pair the dead
-  pid with the new owner's start, and the compare-and-swap would mark a
-  live slot.
-- Release: store `owner_start = 0` (release), decrement `waiters`, store
-  `owner_pidns = 0`, then `owner_pid = 0` (release). A handle frees only a
-  slot it claimed that still records its own `(pid, start, pidns)`; a
-  child created by `fork` inherits its parent's claims but leaves them to
-  the parent.
+- A scan reads `owner`, then the stamps, then `owner` again, and skips the
+  slot if the word changed. The generation makes this exact: two claims by
+  the same pid differ in it. An owned slot's owner is judged by its pid
+  and stamps, a claiming slot's by the stamps written so far. A claiming
+  slot's `start` never belongs to a previous owner, but until the claimer
+  stores its own `pidns` the slot holds the previous owner's.
+  [Liveness](#liveness) decides from these values whether the owner has
+  exited.
+- Free: a compare-and-swap changes `owner` from `owned(pid, g)`, or from a
+  dead `claiming(pid, g)`, to `freeing(pid, g)`. The freer then reads the
+  stamps, checks that `owner` still holds `freeing(pid, g)`, and runs
+  three steps. Each is a compare-and-swap keyed on `g` or on a value read
+  under the freeing word, so a step that runs twice changes nothing the
+  second time:
+  1. change `asleep_on` from a guard word of generation `g` to 0, and only
+     if that succeeds subtract 1 from the count its index names. An index
+     that names no count this kind keeps is cleared without a
+     subtraction, so a corrupt slot cannot make the freer write elsewhere;
+  2. if the `start` read is not 0, change `start` from that value to 0.
+     A free never writes `pidns`: every process of one namespace stores
+     the same value, so no compare-and-swap of it can tell a late freer
+     from a new claimer's store. The next claimer overwrites it before it
+     stores `start`;
+  3. change `owner` from `freeing(pid, g)` to `free(g)`.
+- Any process that finds a slot in freeing runs the same steps, whether the
+  freer before it died, stalled or still runs, so a free that stopped part
+  way always finishes. A freer that runs late, after the slot went free and
+  was claimed again, changes nothing: the owner word and the guard word
+  carry the new generation, and the new owner's `start` differs from the
+  value the freer read.
+- Release: the owner's own release takes the same path from its own
+  `owned` word. A handle frees only a slot it claimed that is owned under
+  its own `(pid, start, pidns)`; a child created by `fork` inherits its
+  parent's claims but leaves them to the parent.
 - A thread waits in a slot it holds, one thread at a time, and a slot is
   not released while a wait in it runs. The Python watcher registers one slot
   for its lifetime, and a one-off `Segment.wait()` without a slot claims
   one for the call.
 - The slot table and the protocol above are the core's, shared by every
-  kind. A box's `waiters` is the count of claimed slots in its header; a
-  stream's is `waiters` in its line 3, and the stream sizes its table at
-  `max_readers + 1`.
+  kind; a stream sizes its table at `max_readers + 1`. No count of claimed
+  slots is stored: a program that needs one reads the owner words.
 
-Known limits, each after a process is killed at one specific step:
+Known limits:
 
-- A freer killed while holding the marker, before it clears `owner_pid`,
-  leaves the slot unusable until the segment is created again, and
-  `waiters` one too high if it was killed before its decrement. Killed
-  after it won the slot and before its subtraction of the sleeper count, it
-  leaves that count one too high and the slot stuck with the marker.
-- An owner killed between its exit exchange of `asleep_on` and its
-  subtraction of the sleeper count leaves that count one too high.
-- An owner killed partway through a release leaves a slot with no start,
-  which is freed without a decrement, so `waiters` stays one too high if
-  the kill came before the decrement. On Linux, a kill after
-  `owner_pidns = 0` leaves a namespace of 0, which is never freed (see
-  Liveness); the count stays correct.
-- A claimer killed on Linux before it stores `owner_pidns` leaves the slot
-  stuck the same way, and counted once too many if it had already
-  incremented `waiters`.
-- The check that `owner_pid` still holds the pid cannot tell an unstamped
-  claimer from another one with the same pid, which needs the pid to be
-  reused within a few instructions.
-- A thread killed inside a wait after it adds 1 to the sleeper count and
-  before it stores the count's offset in `asleep_on` leaves that count one
-  too high, for a box and for a stream alike. Killed later in the wait,
-  before its exit exchange of `asleep_on`, it leaves `asleep_on` set, and
-  freeing its slot takes the 1 back.
+- An owner killed between adding 1 to a sleeper count and storing its
+  guard word, or an owner or freer killed between taking a guard word back
+  and subtracting, leaves that count one too high. Whoever resumes such a
+  free finds the guard word already 0 and skips the subtraction, so the
+  count is never too low.
+- On Linux, a claimer killed before it stores `pidns` is judged on the
+  `pidns` the slot kept, the previous owner's or 0 on a slot never
+  claimed. When [Liveness](#liveness) counts that value as alive, the
+  slot stays claimed for good.
+- A live claimer judged dead, as when it sits in another pid namespace
+  than the `pidns` its slot kept from the previous owner, has its slot
+  freed and claimed again, and its late stamp stores can overwrite the new
+  owner's stamps.
+- A stalled freer acts on a new owner only if the slot's generation wraps,
+  16,777,215 claims, while it is stalled.
+- A free clears only the `start` stamp, and only when the freed owner had
+  stamped it. A late freer therefore clears a new owner's `start` only if
+  that owner started in the same clock tick as the dead one, so that the
+  value the freer compares against matches. The owner then no longer finds
+  the slot its own: its waits in the slot give `status::range`, and in
+  Python a one-off `wait()` raises and the watcher moves to another slot.
+  It cannot release the slot either. From then on a process in the pid
+  namespace the slot records judges the owner by its pid alone and frees
+  the slot once no process has that pid; a process in another namespace
+  counts the owner as alive.
 
 A count that is too high costs a system call on each write; it never loses
 a wake-up.
@@ -1097,15 +1121,17 @@ a wake-up.
 ### Wait and wake
 
 - Wait (slot `i`, last seen generation `g`, timeout):
-  - Add 1 to `sleepers`, then store its offset, 84, in slot `i`'s
-    `asleep_on`, both sequentially consistent, for the whole wait. Then
+  - Add 1 to `sleepers`, then store the guard word `gen << 8 | 0` in slot
+    `i`'s `asleep_on`, `gen` being the generation of the slot's owner word,
+    both sequentially consistent, for the whole wait. Then
     load `wake_word` (sequentially consistent), then return at once if
     `seq >> 1 != g` or slot `i`'s `interrupt` is set (clearing it with a
     compare-and-swap).
-  - On every return, exchange `asleep_on` for 0 and subtract 1 from
-    `sleepers` only if the exchange gave a nonzero value. The order keeps
-    the count from going below the number of threads inside a wait: a
-    freer of the slot takes the 1 back only after the store, and only once.
+  - On every return, change `asleep_on` from that guard word to 0 with a
+    compare-and-swap, and subtract 1 from `sleepers` only if it succeeds.
+    The order keeps the count from going below the number of threads inside
+    a wait: a freer of the slot takes the 1 back only after the store, and
+    only once.
   - Linux: `FUTEX_WAIT` (shared, not private) on `wake_word` with the value
     loaded before the check, so a write in between makes the call return
     at once.
@@ -1139,7 +1165,8 @@ a wake-up.
   set, or the timeout passes. A box counts the threads inside a wait in
   `sleepers`, a stream the threads asleep on each word in `data_waiting`
   and `space_waiting`; a wake is made only when the count is not 0. Each
-  wait names its count in its slot's `asleep_on` as a box's wait does.
+  wait stores its guard word in its slot's `asleep_on` as a box's wait
+  does.
   On Windows a wake sets the event of every claimed slot, so the other end
   of a stream may wake and sleep again. `interrupt` on a stream end adds 1
   to that end's word and wakes it on Linux, and sets that slot's event on
@@ -1161,22 +1188,31 @@ A process is named by its pid and its start time.
   a process whose handle is signalled has exited.
 - Alive: the process exists but its start time cannot be read (another
   user, `/proc` mounted with `hidepid`, access denied on Windows), or the
-  recorded start time was the unreadable marker. A slot is never freed on
-  a guess.
-- Pid namespaces (Linux): a slot records its owner's pid namespace, the
-  inode number of `/proc/self/ns/pid`. When the inode number of
+  recorded start time was the unreadable marker. Nothing is freed on a
+  guess, except a stream's sender with neither stamp (below).
+- Pid namespaces (Linux): every recorded owner (a segment's creator, a
+  waiter slot's owner, a stream's sender and readers, a request field's
+  server) comes with its pid namespace, the inode number of
+  `/proc/self/ns/pid`. When the inode number of
   `/proc/self/ns/time` is not that of the initial time namespace,
   `0xEFFFFFFA`, it goes in the upper 32 bits of the same value, because
   `/proc/<pid>/stat` shifts a start time by the reading process's time
   namespace. A kernel without time namespaces leaves the upper bits 0, and
   a `/proc/self/ns/time` that exists but cannot be read makes the whole
-  value 0. A slot whose `owner_pidns` differs
-  from the checking process's own counts as alive, because its pid cannot
-  be checked from there; only its owner, or creating the segment again,
-  frees it. This covers containers that share `/dev/shm` but not a pid
-  namespace. A process that cannot read its own namespace records 0, which
-  means unknown: a slot whose namespace is 0, or a checker whose own is 0,
-  is never freed. Windows has no pid namespaces and records 0.
+  value 0. An owner whose recorded namespace differs from the checking
+  process's own counts as alive, because its pid cannot be checked from
+  there, so only the owner itself, or creating the segment again, frees
+  what it holds. This covers containers that share `/dev/shm` but not a
+  pid namespace. A process that cannot read its own namespace records 0,
+  which means unknown: an owner whose namespace is 0 counts as alive, and
+  a checker whose own namespace is 0 counts every owner as alive. The one
+  exception is a stream's sender: on Linux, a sender recorded with neither
+  a namespace nor a start time counts as dead once its pid and both stamps
+  stay unchanged for 100 ms (`claim_grace`), because a live claimer stamps
+  within microseconds. A checker that cannot read its own namespace or
+  start time does not apply this. See
+  [Dead stream ends](#dead-stream-ends). Windows has no pid namespaces and
+  records 0.
 - The current pid is cached, and a `pthread_atfork` handler resets the
   cache in the child after `fork`; the start time and namespace are read
   on first use.
@@ -1190,8 +1226,9 @@ and a creator that still runs is reported as still creating the box.
 ### Send and receive
 
 The sender writes position `p` into slot `p % capacity`, where `p` is
-`write_pos`. Only the sender stores `write_pos`, and the process that claims
-a dead sender (see Dead stream ends).
+`write_pos`. Only the sender stores `write_pos`, and a process that ends or
+replaces a dead sender, which completes its last publish (see Dead stream
+ends).
 
 Send:
 
@@ -1205,17 +1242,16 @@ Send:
    rescans up to 1000 times (`spin_before_sleep`), then sleeps on
    `space_word` in steps of at most 0.1 s (`liveness_delay`), counting
    itself in `space_waiting` while it sleeps. `status::timeout` follows when
-   the timeout passes. The scan leaves out every marked entry whose
+   the timeout passes. The scan leaves out every entry whose
    `position` is below `release_floor`.
    A send under `on_full::release` whose wait times out, a timeout of 0
    included, releases the readers that hold it back instead. It takes the
    candidate floor `p - capacity + 1`, since exactly the readers with
    `position + capacity <= p` hold position `p` back, and scans the table
    again with that floor. If the send can then go on, the sender stores
-   `release_floor`, issues a release fence and goes on to step 2. If an
-   entry that is not marked still holds it back, it stores nothing and gives
-   `status::timeout`. The stored floor never goes down. A wait that ends in
-   `status::interrupted` releases nothing.
+   `release_floor`, issues a release fence and goes on to step 2. The stored
+   floor never goes down. A wait that ends in `status::interrupted` releases
+   nothing.
 2. Store `seq = 2p + 1`, then a release fence, copy the item, store
    `seq = 2p + 2` with release, and store `write_pos = p + 1` with release.
 3. A sequentially consistent fence, then, if `data_waiting` is not 0, add 1
@@ -1235,14 +1271,14 @@ Receive, for a reader whose next position is `r`:
    it is `2r + 2` the reader copies the item as in step 3 without reading
    `write_pos`, so it may take an item a moment before the sender stores
    `write_pos` for it, and its position may be `write_pos + 1` until the
-   sender, or whoever claims a dead sender, stores `write_pos`. Otherwise it
-   loads `write_pos` with acquire. If that is at most `r` there is nothing to
-   read. The reader gives `status::ended` if `state` is ended (read before
-   `write_pos`, since the sender stores `state` after its last `write_pos`).
-   Otherwise, with a timeout of 0 it gives `status::timeout` at once. With a
-   longer timeout it checks `write_pos` up to 1000 times, then sleeps on
-   `data_word` in steps of at most 0.1 s, counting itself in `data_waiting`
-   while it sleeps.
+   sender, or whoever ends or replaces a dead sender, stores `write_pos`.
+   Otherwise it loads `write_pos` with acquire. If that is at most `r`
+   there is nothing to read. The reader gives `status::ended` if the
+   sender's word is ended (read before `write_pos`, since the word becomes
+   ended after the last `write_pos`). Otherwise, with a timeout of 0 it
+   gives `status::timeout` at once. With a longer timeout it checks
+   `write_pos` up to 1000 times, then sleeps on `data_word` in steps of at
+   most 0.1 s, counting itself in `data_waiting` while it sleeps.
 2. A lossy reader with `write_pos - r > capacity` moves to
    `write_pos - (capacity - capacity / 2)`, with integer division: the
    middle of the ring, not its oldest item, whose slot the sender writes
@@ -1274,35 +1310,48 @@ A reader joins in this order:
 
 1. Free the entries and waiter slots of dead processes (see Dead stream
    ends), then claim a waiter slot. No slot free gives `status::no_slot`.
-2. Claim a free entry with a compare-and-swap of `owner_pid` from 0 to this
-   process's pid, then store `owner_pidns` and `owner_start`. No entry free
-   gives the waiter slot back and `status::no_slot`.
+2. Claim a free entry as a waiter slot is claimed (see Waiter slots), with
+   no `interrupt` to clear. No entry free gives the waiter slot back and
+   `status::no_slot`.
 3. Store the starting `position` with release: for `start_at::newest`
    `write_pos - 1`, or 0 before the first send, and for `start_at::oldest`
-   `write_pos - capacity`, or 0. Before it, the reader stores its start time
-   in `release_mark` and its pid in `release_pid`. A lossless reader starts
-   no lower than `release_floor`, loaded with acquire, since a reader below
-   the floor would be released at its first receive.
+   `write_pos - capacity`, or 0. A lossless reader starts no lower than
+   `release_floor`, loaded with acquire, since a reader below the floor would
+   be released at its first receive.
 4. If the reader is lossless, add 1 to `lossless_readers`. Then store its
-   `mode` with release, add 1 to `readers_epoch`, and issue a sequentially
-   consistent fence. The count comes first so that a process killed in
-   between leaves it too high, never too low.
+   `mode`, `gen << 8 | mode` with the generation of its claim: while
+   `owner` still holds `owned(pid, g + 1)`, change `mode` from the value
+   read to that guard word with a compare-and-swap, and read `owner`
+   again. If the entry left the claim before the store, the reader
+   subtracts the 1 it added. If it left after, the reader takes the guard
+   word back as step 1 of a free does and subtracts only if that
+   succeeds. In both cases it claims again from step 2. Otherwise it adds
+   1 to `readers_epoch` and issues a sequentially consistent fence. The
+   count comes first so that a process killed in between leaves it too
+   high, never too low.
 
-A reader leaves only if its entry still records this process: store
-`mode = 0`, subtract 1 from `lossless_readers` if it was lossless, add 1 to
-`readers_epoch`, then clear `owner_start`, `owner_pidns` and `owner_pid`. A
-lossless reader then adds 1 to `space_word` and wakes it, since it may have
-been the one holding the sender back. Last it gives back its waiter slot.
+A reader leaves only if its entry still holds `owned(pid, g)` with the
+pid and generation of its own claim, so a child created by `fork` and a
+reader whose entry was freed and claimed again leave the entry alone. It
+frees the entry as Dead stream ends describes, starting from that word,
+then adds 1 to `readers_epoch`. A lossless reader then adds 1 to
+`space_word` and wakes it, since it may have been the one holding the
+sender back. Last it gives back its waiter slot.
 
-The sender claims `sender_pid` with a compare-and-swap from 0 to its pid,
-after claiming a waiter slot, and stores `sender_pidns` and `sender_start`.
-It gives `status::busy` while another running process holds `sender_pid`.
-Closing the sender stores `state = 1` (ended), clears `sender_start`,
-`sender_pidns` and `sender_pid`, adds 1 to `data_word`, wakes it, and gives
-back the waiter slot. `ended` is never undone: `sender()` on an ended stream
-gives `status::ended`, and so does a `sender()` that finds the stream ended
-after it claimed `sender_pid`, which it then clears. A reader opened after
-the sender closed receives what is buffered, then `status::ended`.
+After claiming a waiter slot, the sender claims the sender's word, which it
+reads as a scan reads a waiter slot's. From `free(g)` it claims the word as
+a waiter slot is claimed, with no `interrupt` to clear, except that when
+the last compare-and-swap fails it reads the word again, as a
+replacement does (see Dead stream ends). An owned or claiming word gives
+`status::busy` while its owner runs, and an owner that has exited is
+replaced (see Dead stream ends). A word in freeing is an ending under way:
+`sender()` finishes it and gives `status::ended`, as it does for an ended
+word. Closing the sender takes the free path from its own `owned(pid, g)`
+word, which ends the stream (see Dead stream ends), then gives back the
+waiter slot; a sender whose word no longer holds that value leaves it
+alone. Nothing changes an ended word, so no claim succeeds after a close. A
+reader opened after the sender closed receives what is buffered, then
+`status::ended`.
 
 A process created by `fork` inherits its parent's senders and readers but
 cannot use them: a send or receive from the child gives `status::range`, and
@@ -1315,29 +1364,49 @@ each step that ends without a change, it checks the processes it waits for
 with the rules of Liveness:
 
 - A sender waiting for space frees the entries of readers whose process has
-  exited, with the `start_freeing` exchange that waiter slots use (see
-  Waiter slots). For each it sets `mode` to 0, subtracts 1 from
-  `lossless_readers` if the mode was lossless, clears the owner, and adds 1
-  to `readers_epoch` once for the scan. It then frees the waiter slots of
-  dead processes. `reader()` does the same before it claims anything.
+  exited, and `reader()` does the same before it claims anything. The scan
+  reads, judges and frees each entry as a waiter slot (see Waiter slots),
+  except that step 1 of the free is the entry's own: change `mode` from a
+  guard word of generation `g` to 0, and only if that succeeds and the mode
+  was lossless subtract 1 from `lossless_readers`. If the scan freed or
+  finished any entry it adds 1 to `readers_epoch`, once. It then frees the
+  waiter slots of dead processes.
 - A reader waiting for data ends the stream when the sender's process has
-  exited. It first claims the dead sender by changing `sender_start` from the
-  value it read to `start_freeing` with a compare-and-swap. If that
-  succeeds, it completes the dead sender's last publish (see below), then
-  changes `state` from 0 to 1, clears `sender_pidns`,
-  `sender_pid` and `sender_start`, adds 1 to `data_word` and wakes it.
-  Readers then receive what was published, then `status::ended`.
-- `sender()` replaces a recorded sender whose process has exited. It claims
-  the dead sender the same way, so a replacement and an ending never both
-  act on one dead owner, completes the dead sender's last publish, then
-  stores its own pid.
+  exited. It reads and judges the sender's word as a scan does a waiter
+  slot's. On Linux a claim with neither stamp, which those rules count as
+  alive, counts as dead when the word and both stamps are unchanged 100 ms
+  later (`claim_grace`), since a live claimer stamps within microseconds.
+  A process that cannot read its own namespace or start time does not
+  apply this. The reader
+  frees the word as a waiter slot is freed, except that step 1 completes
+  the dead sender's last publish (see below) and step 3 changes the word
+  to `ended`, with pid 0 and generation `g`, instead of `free(g)`. It then
+  adds 1 to `data_word` and wakes it. Readers receive what was published,
+  then `status::ended`. A reader or `sender()` that finds the word in
+  freeing finishes the ending, and a sender's close is the same free.
+- `sender()` replaces a recorded sender whose process has exited, judged
+  as above. It changes `sender_start` from the value it read to 0 with a
+  compare-and-swap, so that no process judges its claim by the dead
+  owner's start. It then changes the word from `owned(pid, g)` or
+  `claiming(pid, g)` straight to `claiming(own pid, g + 1)` with a
+  compare-and-swap, completes the dead sender's last publish, stores
+  `sender_pidns` and then `sender_start` (release), and changes the word to
+  `owned(own pid, g + 1)`. An ending and a replacement both begin with a
+  compare-and-swap from the dead owner's word, so exactly one of them acts
+  on it. If the last change fails, another process judged the claim dead
+  before it was stamped. When that process was a reader, it began to end
+  the stream, and `sender()` finishes the ending and gives
+  `status::ended`. When it was another `sender()`, that call replaced the
+  claim, and this one gives `status::busy` while the new sender runs.
 - A sender killed after storing `seq` of slot `p % capacity` as `2p + 2` and
   before storing `write_pos` leaves `write_pos` at `p` with item `p` whole
-  in its slot. Whoever claims the dead sender loads `write_pos`, and if that
-  slot's `seq` is `2p + 2` stores `write_pos = p + 1` and wakes `data_word`
-  as a send does, before ending the stream or letting a replacement send.
-  Readers then receive the item the dead sender published, then
-  `status::ended` or the replacement's items.
+  in its slot. Completing its last publish loads `write_pos` and, if that
+  slot's `seq` is `2p + 2`, changes `write_pos` from `p` to `p + 1` with a
+  compare-and-swap. If that succeeds it wakes `data_word` as a send does.
+  Run twice, it changes nothing the second time. An ending runs it before
+  the word becomes ended, and a replacement before it sends, so readers
+  receive the item the dead sender published, then `status::ended` or the
+  replacement's items.
 
 Known limits:
 
@@ -1345,22 +1414,52 @@ Known limits:
   timeout of 0 never frees a dead lossless reader, and a reader that only
   receives with a timeout of 0 never sees the stream end after its sender
   dies.
-- A process killed while it waits, after it adds 1 to `data_waiting` or
-  `space_waiting` and before it stores the count's offset in its slot's
-  `asleep_on`, leaves that count one too high for good. That costs a wake
-  call on each send or receive; no wake is lost. Killed later in the wait,
-  before its exit exchange of `asleep_on`, it leaves the offset, and freeing
-  its waiter slot takes the 1 back. Killed between that exchange and its
-  subtraction, it leaves the count one too high. A freer of its slot killed
-  after it won the slot and before its subtraction leaves the count one too
-  high and the slot stuck with the marker.
-- A process killed in the few instructions between setting `sender_start` to
-  `start_freeing` and its next store leaves `sender_start` at
-  `start_freeing`. Every later `sender()` then gives `status::busy`, and
-  readers wait until their timeout instead of getting `status::ended`. The
-  waiter slots have the same limit.
-- A process killed while it frees a reader entry leaves the entry unusable
-  until the stream is created again.
+- `data_waiting` and `space_waiting` are sleeper counts, so a process or
+  freer killed at the points the [waiter slot limits](#waiter-slots) name
+  leaves one of them one too high for good. That costs a wake call on each
+  send or receive; no wake is lost.
+- A reader killed between adding 1 to `lossless_readers` and storing its
+  `mode`, or a reader or freer killed between taking `mode` back and the
+  subtraction, leaves `lossless_readers` one too high. The sender then
+  runs the gate instead of skipping it and scans the reader table once
+  every `capacity` sends, but no entry holds it back.
+- The other limits of a waiter slot's claim and free hold for a reader
+  entry and for the sender too (Waiter slots): a claimer killed before it
+  stamps, a live claimer judged dead, a generation that wraps while a
+  freer is stalled, and a late freer that clears the `start` of a new owner
+  who started in the same clock tick. When a late freer clears a new
+  owner's `start`, a reader or sender still frees its own record when it
+  closes, because it checks only the owner word, which keeps its pid and
+  generation. A live reader judged dead can also overwrite the `position`
+  of the entry's next reader with its own late stores, until that reader's
+  next receive stores its position again. Such late stores are reachable
+  only through a chain: a claimer is judged dead while it claims, its late
+  stamp stores land on the entry's next owner, and that owner then seals
+  with the wrong stamps and is later judged dead while it lives.
+- A sender claim killed before it stamps is not kept for good, since the
+  grace above ends or replaces it, but a claimer that a debugger or
+  `SIGSTOP` stops before its stamps for longer than the grace is judged
+  dead while alive. A replacement sender is also judged, until it stamps,
+  against the `sender_pidns` the dead sender left. A reader in that
+  namespace looks the replacement's pid up in its own namespace, and when
+  the replacement runs in another one, the reader can find no such process
+  and end the stream under it; the replacement's seal then fails and
+  `sender()` gives `status::ended`.
+- A replacement sender in another pid namespace, killed after it changed
+  the word to `claiming(own pid, g + 1)` and before its seal stores its
+  stamps, leaves a claim with `sender_start` 0 and the dead sender's
+  `sender_pidns`. On Linux a reader or sender in any other namespace than
+  the one `sender_pidns` records counts that claim as alive, and the grace
+  does not apply because `sender_pidns` is not 0. Nobody can then end or
+  replace the stream until the segment is created again, as for a waiter
+  slot whose claimer was killed before it stamps (see Waiter slots).
+- A replacement sender killed after it cleared the dead sender's
+  `sender_start` and before it changed the word leaves `owned(pid, g)` with
+  `sender_start` 0. The dead sender is then judged by its pid alone, since
+  its `sender_pidns` is not 0 and the grace does not apply. If another
+  process has taken that pid, the dead sender counts as alive until the
+  segment is created again: readers wait until their timeout and
+  `sender()` gives `status::busy`.
 - A waiting end spins for up to 1000 checks before it sleeps, which uses a
   CPU for that time whenever the timeout is above 0.
 
@@ -1447,7 +1546,7 @@ the box: its layout, the protocols and `handle`. `stream.hpp` holds the
 stream: its layout, the protocols and `stream`, `stream_sender` and
 `stream_reader`. `sharedbox.hpp` includes every kind and is the
 header consumers include. Names are declared in the inline namespace
-`sharedbox::v3`, which changes when the
+`sharedbox::v4`, which changes when the
 C++ interface changes incompatibly, so code built against headers with
 different inline namespaces can be linked into one program. Names in
 `sharedbox::detail` may change without a new inline namespace, so shared
@@ -1490,20 +1589,19 @@ Windows.
 
 ```cpp
 namespace sharedbox {
-inline namespace v3 {
+inline namespace v4 {
 
-inline constexpr std::uint16_t core_major = 1, core_minor = 0;
-inline constexpr std::uint16_t layout_major = 3, layout_minor = 3;   // the box layout
+inline constexpr std::uint16_t layout_major = 2, layout_minor = 0;   // the format version, see Versioning rules
 inline constexpr std::uint64_t box_magic = 0x5F584F425F584253;       // "SBX_BOX_"
 inline constexpr std::uint64_t stream_magic = 0x4D5254535F584253;    // "SBX_STRM"
 // Also: the layout constants handle_version, header_size, name_max, max_fields,
 // max_capacity, max_waiter_slots, default_waiter_slots, record_alignment, page_size,
-// max_timeout, default_lock_timeout, kind_shift, capacity_mask, max_types_size,
+// max_timeout, default_lock_timeout, max_types_size,
 // max_type_depth, max_mapping_size, first_described_kind, max_date_ordinal,
 // unix_epoch_ordinal, micros_per_day, max_offset_minutes, literal_none through
 // literal_enum, and the kind codes kind_bool, kind_int, kind_float, kind_str,
 // kind_bytes, kind_ref, kind_complex through kind_decimal, kind_enum through
-// kind_max_array, kind_attr and kind_timed, attr_timed, attr_settable and
+// kind_max_array, kind_attr and kind_timed, attr_settable and
 // attr_request, publish_value, publish_timestamp and publish_setpoint,
 // timed_mark, the timestamp a write replaces, and request_answers, request_error_size and request_arguments_at
 // (see Encodings);
@@ -1589,7 +1687,6 @@ public:
     result<std::uint16_t> register_waiter();
     void release_waiter(std::uint16_t slot) noexcept;
     bool waiter_held(std::uint16_t slot) const noexcept;
-    std::uint32_t waiters() const noexcept;
     std::uint32_t sleepers() const noexcept;
     result<wake> wait(std::uint16_t slot, std::uint64_t last_generation, seconds timeout);
     result<void> interrupt(std::uint16_t slot);
@@ -1621,7 +1718,7 @@ result<common_header> inspect(std::string_view name) noexcept;
 enum class segment_state { missing, running, creator_exited };
 result<segment_state> segment_status(std::string_view name, seconds wait = seconds(1.0)) noexcept;
 
-}  // namespace v3
+}  // namespace v4
 }  // namespace sharedbox
 ```
 
@@ -1633,8 +1730,10 @@ every wait for another writer's lock, as timed out, once it is true.
 The header also declares these names:
 
 - `type_view` and `handle::field_type(index)`: a field's type, read from
-  its description. `handle::types_table()` returns the table's bytes. For
-  an `attr`, `attr_flags()` gives its flags byte, and `value_offset()`,
+  its description. `holds_unknown()` is true for a type of a kind the
+  header does not know, or with a member of such a kind at any depth.
+  `handle::types_table()` returns the table's bytes. For an `attr`,
+  `attr_flags()` gives its flags byte, and `value_offset()`,
   `timestamp_offset()` and `setpoint_offset()` give where each part starts
   in the field, 0 for a part the `attr` lacks.
 - `time_value`, `datetime_value` and `timedelta_value`, with an
@@ -1642,7 +1741,7 @@ The header also declares these names:
   `complex`, `date`, `uuid`, `flag` and enum and literal positions
   (`encode_position`, `decode_position`). `decode_bool`, `decode_present`,
   `decode_tag` and `decode_length` have no encoder.
-- `handle::major_version()`, the box layout major of the segment.
+- `handle::major_version()`, the format major of the segment.
 - The constants `first_described_kind`, `max_date_ordinal`,
   `unix_epoch_ordinal`, `micros_per_day`, `max_offset_minutes` and
   `literal_none` through `literal_enum`, and the structs `type_head`,
@@ -1661,7 +1760,9 @@ The header also declares these names:
   bit of a naive time or datetime 0, so the Python side finds it. `set_add`,
   `set_contains`, `set_erase` and `dict_erase` return a `bool`, `dict_find`
   the slot of the key or an empty optional, and `dict_put` nothing.
-  `status::range` is a type of another kind, a field, element, key or value
+  `status::range` is a type of another kind, a type that is or holds a
+  kind the header does not know (see
+  [Versioning rules](#versioning-rules)), a field, element, key or value
   of another size, a new element or key in a full set or dict, or one Python
   refuses (a NaN, a NaT, an aware time, a presence byte of 2 or a `str` over
   its capacity); a search or removal reports such an element as not found.
@@ -1678,12 +1779,12 @@ The header also declares these names:
   a version count out of range, an initial document outside the subset or
   longer than a third of the ring, or an initial document with a capacity
   of 0. `metadata_ok` is the subset check of Documents.
-- The inline namespace is `v3`.
+- The inline namespace is `v4`.
 
 - `status`: `ok`, and one code per error the Python side raises, so the
   extension maps each to its exception class. `exists`: the name is taken.
   `not_found`: no mapping under the name, or one that never becomes a box
-  within the timeout. `layout`: another `core_major` or box `kind_major`.
+  within the timeout. `layout`: another `layout_major`.
   `kind_mismatch`: the name holds a segment of another kind.
   `foreign`: the magic is not one this library knows, so the segment was
   made by another version of `sharedbox` or is not a `sharedbox` segment.
@@ -1696,9 +1797,8 @@ The header also declares these names:
   `interrupted`: a stream wait ended by `interrupt()`. `metadata_full`: an
   add to a segment without a metadata area, or to a stream whose ring
   still holds an item sent under a version the add would overwrite.
-  `unsupported`: the segment holds, inside a field or as a stream item, a
-  kind this version does not know, which the error's `found` names; a
-  newer version probably created it.
+  `unsupported`: a kind this version does not know, which the error's
+  `found` names; see [Versioning rules](#versioning-rules).
 - `create` and `write` take raw bytes in the record encoding, without the
   length prefix of `str`, `bytes` and `Decimal`; converting language values
   stays in each binding.
@@ -1724,16 +1824,16 @@ The header also declares these names:
   called `name` and whether its creator still runs. It waits up to `wait`
   for a segment being created and counts one still unpublished as
   `missing`. A creator it cannot judge, in another pid namespace or with a
-  start time it cannot read, counts as `running`. A core major version
-  other than 1 is `status::layout`, with `found` as `open` gives it, and a
+  start time it cannot read, counts as `running`. A `layout_major`
+  other than 2 is `status::layout`, with `found` as `open` gives it, and a
   `wait` that is negative, not a number or above 86400 s is
   `status::range`.
 - `duplicate()` makes a second handle with its own mapping from this
   handle's OS handle (`dup` and `mmap` on Linux, `DuplicateHandle` and
   `MapViewOfFile` on Windows), not from the name, so it works after
   `unlink()`.
-- `minor_version()` is the lower of the segment's `kind_minor` and the
-  `layout_minor` of the `box.hpp` the caller was compiled with.
+- `minor_version()` is the lower of the segment's `layout_minor` and the
+  `layout_minor` of the headers the caller was compiled with.
 - Shared memory that never becomes a box within the timeout is
   `status::not_found`.
 - `metadata_head()` is the newest metadata version, 0 when there is none or
@@ -1789,7 +1889,7 @@ The header also declares these names:
   `publish_setpoint` (4) each, from `bytes`, which holds `[value_at, size)`
   of the field with each part at its own offset. Under the write lock it
   copies the named parts, stamps a value named without a timestamp, or with
-  `timed_mark` as its timestamp, on a timed `attr` with the system clock in
+  `timed_mark` as its timestamp, with the system clock in
   nanoseconds since the Unix epoch, adds 1 to `published`, counts one write
   of the field and wakes the waiters. It gives `status::range`, writing
   nothing, for a field that is not an `attr`, a part the `attr` lacks, a
@@ -1815,12 +1915,10 @@ The header also declares these names:
 ### `stream.hpp`
 
 ```cpp
-inline constexpr std::uint16_t stream_layout_major = 1, stream_layout_minor = 5;
 inline constexpr std::uint32_t stream_header_size = 256;
 inline constexpr std::uint64_t min_stream_capacity = 2;
 inline constexpr std::uint32_t max_stream_readers = max_waiter_slots - 1;   // 4095
 inline constexpr std::uint64_t max_stream_size = std::uint64_t{1} << 46;
-inline constexpr std::uint32_t stream_open = 0, stream_ended = 1;
 inline constexpr double liveness_delay = 0.1;       // seconds a wait lasts before it checks for dead processes
 inline constexpr unsigned spin_before_sleep = 1000; // checks a waiting end makes before it sleeps
 
@@ -1867,7 +1965,7 @@ public:
 class stream {                              // move-only; the destructor releases it
 public:
     static result<stream> create(std::string_view name, std::span<const std::byte> types,
-                                 std::uint32_t item_entry, std::uint64_t capacity,
+                                 const stored_field &item, std::uint64_t capacity,
                                  std::uint32_t max_readers, std::uint64_t schema_hash,
                                  const metadata_spec &metadata = {});
     static result<stream> open(std::string_view name, seconds timeout);
@@ -1902,12 +2000,15 @@ public:
 The header also declares the structs `stream_header` and `reader_entry` (see
 Stream layout). Every function returning a `result` is `[[nodiscard]]`.
 
-- `stream::create` takes the item as an `item_entry`, a `capacity_and_kind`
-  word as a field table entry has, and the description table `types` that
-  entry refers to. `status::range` for a name that breaks the rules, a
-  `capacity` below 2, a `max_readers` outside 1 to 4095, a table that does
-  not parse or an item of an unknown kind, or a shape whose slots would
-  pass 2^46 bytes; `status::exists` if the name is taken.
+- `stream::create` takes the item as an entry, a `stored_field` at offset 0
+  with the kind and `extra` set, and the description table `types` that
+  entry refers to. It sets the entry's span from the kind and the
+  description and stores the entry in the header; a nonzero size is
+  checked instead. `status::range` for a name that breaks the rules, an
+  item offset other than 0, a `capacity` below 2, a `max_readers` outside
+  1 to 4095, a table that does not parse, an item of an unknown kind or
+  holding one, a size that differs from its kind's, or a shape whose slots
+  would pass 2^46 bytes; `status::exists` if the name is taken.
 - `stream::open` compares nothing: the caller compares `schema_hash()` with
   its own. Its errors are those of Attach, and `status::corrupt` for an
   item type or slot size that does not fit.
@@ -1921,7 +2022,7 @@ Stream layout). Every function returning a `result` is `[[nodiscard]]`.
 - `duplicate` gives a stream with its own mapping of the same segment,
   checked again as `open` checks it, claiming no sender and opening no
   reader; `status::range` for a stream made by `from_capsule`.
-- `major_version` and `minor_version` give the segment's stream layout as
+- `major_version` and `minor_version` give the segment's format version as
   open checked it, the minor no higher than this header's.
 - `to_capsule` gives a heap `sbx_handle` that owns the stream, whose
   `layout_major` and `layout_minor` are `major_version()` and
@@ -1929,8 +2030,11 @@ Stream layout). Every function returning a `result` is `[[nodiscard]]`.
   `release` destroys the stream and the caller deletes the struct.
   `nullptr` when memory runs out, leaving the stream as it was.
 - `sender` gives `status::busy` while a running process holds the sender,
-  `status::ended` once a sender has closed the stream, and `status::no_slot`
-  when no waiter slot is free.
+  `status::ended` once a sender has closed the stream or a reader ended it,
+  `status::no_slot` when no waiter slot is free, `status::range` for an
+  item that is, or holds, a kind this version does not know (see
+  [Versioning rules](#versioning-rules)), and `status::corrupt` for a
+  sender's word in no known state.
 - `reader` gives `status::no_slot` when `max_readers` readers are open or no
   waiter slot is free.
 - `send` copies `item_size()` bytes into the next slot and returns its
@@ -1940,9 +2044,8 @@ Stream layout). Every function returning a `result` is `[[nodiscard]]`.
   for a timeout of 0), `status::interrupted` after `interrupt()`, and
   `status::range` for a sender that is closed, used from a child of `fork`
   or given an item of the wrong size. Under `on_full::release`, a timeout
-  releases the marked lossless readers that hold the send back and sends
-  instead; it still gives `status::timeout` while a reader whose entry is
-  not marked holds the send back (see Send and receive).
+  releases the lossless readers that hold the send back and sends instead
+  (see Send and receive).
 - `begin` reserves the next slot as `send` does and returns its
   `item_size()` bytes to fill in place, which stay valid until `publish` or
   `abandon`. It gives the status codes `send` gives, except the one for an
@@ -2125,7 +2228,8 @@ int      sbx_add_metadata(sbx_handle *h, const void *doc, size_t len, double loc
 - `sbx_read`, `sbx_write` and `sbx_schema_hash` accept only handles made
   by `sbx_open` or `sbx_import`; for any other, `sbx_read` and `sbx_write`
   return `SBX_E_RANGE` and `sbx_schema_hash` returns 0. `sbx_write` also
-  returns `SBX_E_RANGE` for a field of a kind the header does not know, and
+  returns `SBX_E_RANGE` for a field that is, or holds, a kind the header
+  does not know (see [Versioning rules](#versioning-rules)), and
   stores a `timed` value's mark as the time of the write. An `attr` field's
   bytes move as they are, at the field's full size, without the request
   protocol or the publish step. When the stored
@@ -2174,12 +2278,7 @@ no Python-level export method.
   `sbx_handle` made by `duplicate()` and `to_capsule()`, so it works after
   `unlink()`.
 - `max_version` is `(major, minor)`; a major the box does not have raises
-  `BufferError`, and so does a minor older than the oldest whose readers
-  open the box, following "Versioning rules": 3 for a box with a
-  `max_array` field, or a `max_array` or `timed` inside a described type;
-  1 for one with the kinds 13 to 23 inside a described type, or an array
-  as an optional's member; 0 otherwise. Inside an `attr` or `timed` field
-  nothing counts, since an older reader keeps such a field as opaque bytes. `None` means the current
+  `BufferError`, and the minor is not compared. `None` means the current
   version. Any other keyword raises `NotImplementedError`.
 - A consumer that takes the handle renames the capsule
   `"used_sharedbox_box"` and releases the handle itself.
@@ -2192,7 +2291,7 @@ no Python-level export method.
   and `sharedbox/sharedbox_c.cpp` in the installed package.
 - `sharedbox.SupportsSharedBox` is a `typing.Protocol` with
   `__sharedbox_box__`, for annotations in consuming libraries.
-- `sharedbox._native.LAYOUT_VERSION` is `(3, 3)`, the box layout.
+- `sharedbox._native.LAYOUT_VERSION` is `(2, 0)`, the format version.
 
 A stream has the same protocol under its own names:
 
@@ -2200,14 +2299,11 @@ A stream has the same protocol under its own names:
   returns a PyCapsule named `"sharedbox_stream"` holding a heap-allocated
   `sbx_handle` made by `stream::duplicate()` and `stream::to_capsule()`,
   so it works after `close()` and `unlink()`. Its `layout_major` and
-  `layout_minor` are the segment's stream layout, the minor no higher than
+  `layout_minor` are the segment's format version, the minor no higher than
   the extension's own.
 - `max_version` is `(major, minor)`; a major the stream does not have
-  raises `BufferError`, and so does a minor older than the oldest whose
-  readers open the stream, following "Versioning rules": 5 for an item
-  that is or holds a `timed`; 4 otherwise, since a reader of 1.3 or older
-  refuses a stream with a metadata area and the extension does not tell
-  whether a stream has one. `None` means the stream's version. Any other keyword raises
+  raises `BufferError`, and the minor is not compared. `None` means the
+  stream's version. Any other keyword raises
   `NotImplementedError`, and a closed stream raises `StreamClosedError`.
 - `sharedbox::stream::from_capsule` checks the segment as `stream::open`
   does, so a box's handle gives `status::kind_mismatch`. The handle claims
