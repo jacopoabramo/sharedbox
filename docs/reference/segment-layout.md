@@ -1310,12 +1310,9 @@ A reader joins in this order:
 
 1. Free the entries and waiter slots of dead processes (see Dead stream
    ends), then claim a waiter slot. No slot free gives `status::no_slot`.
-2. Claim a free entry in the three steps that claim a waiter slot: change
-   `owner` from `free(g)` to `claiming(pid, g + 1)`, store `pidns`, then
-   `start` (release), and change `owner` to `owned(pid, g + 1)`. Both
-   changes of `owner` are compare-and-swaps. If the second one fails, the
-   entry was freed in between, and the reader claims it again. No entry
-   free gives the waiter slot back and `status::no_slot`.
+2. Claim a free entry as a waiter slot is claimed (see Waiter slots), with
+   no `interrupt` to clear. No entry free gives the waiter slot back and
+   `status::no_slot`.
 3. Store the starting `position` with release: for `start_at::newest`
    `write_pos - 1`, or 0 before the first send, and for `start_at::oldest`
    `write_pos - capacity`, or 0. A lossless reader starts no lower than
@@ -1342,8 +1339,9 @@ then adds 1 to `readers_epoch`. A lossless reader then adds 1 to
 sender back. Last it gives back its waiter slot.
 
 After claiming a waiter slot, the sender claims the sender's word, which it
-reads as a scan reads a waiter slot's. From `free(g)` it claims the word in
-the three steps that claim a waiter slot. An owned or claiming word gives
+reads as a scan reads a waiter slot's. From `free(g)` it claims the word as
+a waiter slot is claimed, with no `interrupt` to clear. An owned or
+claiming word gives
 `status::busy` while its owner runs, and an owner that has exited is
 replaced (see Dead stream ends). A word in freeing is an ending under way:
 `sender()` finishes it and gives `status::ended`, as it does for an ended
@@ -1366,39 +1364,25 @@ with the rules of Liveness:
 
 - A sender waiting for space frees the entries of readers whose process has
   exited, and `reader()` does the same before it claims anything. The scan
-  reads each entry as a waiter slot is read and judges its owner by the
-  same rules. A free begins with a compare-and-swap of `owner` from
-  `owned(pid, g)`, or from a dead `claiming(pid, g)`, to `freeing(pid, g)`,
-  and runs the three steps of a waiter slot's free, step 1 being the
-  entry's own: change `mode` from a guard word of generation `g` to 0, and
-  only if that succeeds and the mode was lossless subtract 1 from
-  `lossless_readers`. Step 2 clears `start` and leaves `pidns`, and step 3
-  changes `owner` to `free(g)`. A scan that finds an entry in freeing
-  runs the same steps, so a free whose freer was killed part way still
-  finishes. A freer that runs late changes nothing in an entry claimed
-  again, because `mode` and `owner` carry the new generation. If the scan
-  freed or finished any entry it adds 1 to `readers_epoch`, once. It then
-  frees the waiter slots of dead processes.
+  reads, judges and frees each entry as a waiter slot (see Waiter slots),
+  except that step 1 of the free is the entry's own: change `mode` from a
+  guard word of generation `g` to 0, and only if that succeeds and the mode
+  was lossless subtract 1 from `lossless_readers`. If the scan freed or
+  finished any entry it adds 1 to `readers_epoch`, once. It then frees the
+  waiter slots of dead processes.
 - A reader waiting for data ends the stream when the sender's process has
-  exited. It reads the sender's word as a scan reads a waiter slot's, and
-  judges an owned or claiming word by the same rules. On Linux a claim
+  exited. It reads and judges the sender's word as a scan does a waiter
+  slot's. On Linux a claim
   with neither stamp, which those rules count as alive, counts as dead when
   the word and both stamps are unchanged 100 ms later (`claim_grace`),
   since a live claimer stamps within microseconds. A process that cannot
   read its own namespace or start time does not apply this. The reader
-  changes the word from `owned(pid, g)`, or from a dead `claiming(pid, g)`,
-  to `freeing(pid, g)` with a compare-and-swap and runs the three steps of
-  a free:
-  1. complete the dead sender's last publish (see below);
-  2. if the `sender_start` read is not 0, change it from that value to 0,
-     leaving `sender_pidns`;
-  3. change the word from `freeing(pid, g)` to `ended`, with pid 0 and
-     generation `g`.
-
-  It then adds 1 to `data_word` and wakes it. Readers receive what was
-  published, then `status::ended`. A reader or `sender()` that finds the
-  word in freeing runs the same steps, so an ending whose process was
-  killed part way still finishes, and a sender's close is the same free.
+  frees the word as a waiter slot is freed, except that step 1 completes
+  the dead sender's last publish (see below) and step 3 changes the word
+  to `ended`, with pid 0 and generation `g`, instead of `free(g)`. It then
+  adds 1 to `data_word` and wakes it. Readers receive what was published,
+  then `status::ended`. A reader or `sender()` that finds the word in
+  freeing finishes the ending, and a sender's close is the same free.
 - `sender()` replaces a recorded sender whose process has exited, judged
   as above. It changes `sender_start` from the value it read to 0 with a
   compare-and-swap, so that no process judges its claim by the dead

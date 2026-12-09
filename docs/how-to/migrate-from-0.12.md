@@ -138,9 +138,11 @@ place and the [stream header](../reference/segment-layout.md#stream-layout)
 In 0.12 a stream's header recorded its sender in two words: `sender_pid`
 at offset 152, and `state` at offset 156, which held
 `sharedbox::stream_ended` once the stream had ended. In 0.13 one 64-bit
-word at offset 152, `sender`, holds both. Its upper 32 bits are the pid of
-the sender's process, the next 24 count the claims of the sender, and the
-low 8 bits are a state, which is 4 once the stream has ended. The members
+owner word at offset 152, `sender`, holds both: `pid << 32 | gen << 8 |
+state`. Its upper 32 bits are the pid of the owner's process, the next 24
+count the claims of the record that holds the word, and the low 8 bits are
+its state, which is free (0), claiming (1), owned (2) or freeing (3), and
+for the sender alone also ended (4), once the stream has ended. The members
 `sender_pid` and `state` of `sharedbox::stream_header` are gone, and so are
 the constants `sharedbox::stream_open` and `sharedbox::stream_ended`.
 
@@ -227,13 +229,11 @@ code that reads the mapping at a fixed offset reads another word. The
 [Stream layout](../reference/segment-layout.md#stream-layout) sections of
 the segment layout describe each struct member by member.
 
-A claimed waiter slot, reader entry or stream sender now has one 64-bit
-`owner` word in place of an `owner_pid`: `pid << 32 | gen << 8 | state`. The
-upper 32 bits are the pid of the owner's process, the next 24 count the
-claims of that slot or entry, and the low 8 bits are its state, which is
-free (0), claiming (1), owned (2) or freeing (3), and for the sender alone
-also ended (4). A free slot has state 0 where 0.12 had a pid of 0. The
-start time and the pid namespace of the owner stay in their own words, now
+A waiter slot and a reader entry now have one 64-bit `owner` word in place
+of an `owner_pid`, of the form the stream's `sender` word has (see
+[Read the end of a stream](#read-the-end-of-a-stream-through-streamended)).
+A free slot has state 0 where 0.12 had a pid of 0. The start time and the
+pid namespace of the owner stay in their own words, now
 called `start` and `pidns`.
 [Waiter slots](../reference/segment-layout.md#waiter-slots) gives the rules
 for claiming and freeing one.
@@ -284,7 +284,9 @@ at the next multiple of 64 and the description table after the slots. Code
 that read one of the three takes the offset from that rule. The 8 bytes at
 96 are reserved. `item_entry` at 108, a `std::uint32_t`, is now `item` at 80,
 a 16-byte `stored_field`, as the section on `stream::create` above shows,
-and `sender_pid` and `state` are the one `sender` word. The 4-byte `waiters`
+and the `sender` word replaces two members, as
+[Read the end of a stream](#read-the-end-of-a-stream-through-streamended)
+shows. The 4-byte `waiters`
 at 204 is part of `reserved4`, which is now 52 bytes long. Every other
 member keeps its name and offset.
 
