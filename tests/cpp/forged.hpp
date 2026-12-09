@@ -11,6 +11,11 @@ inline constexpr std::uint32_t no_process = 0xFFFFFFF1u;
 // The start time a forged owner records.
 inline constexpr std::uint64_t forged_start = 12345;
 
+// The owner word stored at owner, such as a waiter slot's, a reader entry's or the sender's.
+inline sharedbox::detail::owner_word word_of(const std::uint64_t &owner) {
+    return sharedbox::detail::owner_word::from_bits(sharedbox::detail::atomic(owner).load());
+}
+
 // Makes s look owned by an exited process killed inside a wait that added 1 to sleepers, the sleeper count
 // at index in the slot table, and stored its guard word in asleep_on.
 inline void fake_dead_sleeper(sharedbox::waiter_slot &s, std::uint32_t &sleepers, std::uint8_t index) {

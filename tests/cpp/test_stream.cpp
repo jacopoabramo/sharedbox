@@ -94,14 +94,18 @@ using clock = std::chrono::steady_clock;
 
 stream_header &header_of(const stream &st) { return *static_cast<stream_header *>(st.base()); }
 
+std::span<reader_entry> entries_of(const stream &st) {
+    stream_header &h = header_of(st);
+    return {reinterpret_cast<reader_entry *>(static_cast<std::byte *>(st.base()) + shape_of(h).readers),
+            h.max_readers};
+}
+
 // The entry of the stream's only lossless reader.
 reader_entry &lossless_entry(const stream &st) {
-    const stream_header &h = header_of(st);
-    auto *entries = reinterpret_cast<reader_entry *>(static_cast<std::byte *>(st.base()) + shape_of(h).readers);
-    for (std::uint32_t i = 0; i < h.max_readers; ++i)
-        if (detail::guard_word::from_bits(entries[i].mode).value() ==
-            static_cast<std::uint8_t>(read_mode::lossless))
-            return entries[i];
+    const std::span<reader_entry> entries = entries_of(st);
+    for (reader_entry &e : entries)
+        if (detail::guard_word::from_bits(e.mode).value() == static_cast<std::uint8_t>(read_mode::lossless))
+            return e;
     FAIL("no lossless reader is open");
     return entries[0];
 }
@@ -693,21 +697,11 @@ TEST_CASE("a reader inherited across fork is refused in the child, which leaves 
 
 namespace {
 
-std::span<reader_entry> entries_of(const stream &st) {
-    stream_header &h = header_of(st);
-    return {reinterpret_cast<reader_entry *>(static_cast<std::byte *>(st.base()) + shape_of(h).readers),
-            h.max_readers};
-}
-
-detail::owner_word word_of(reader_entry &e) {
-    return detail::owner_word::from_bits(detail::atomic(e.owner).load());
-}
-
 // Makes entry 0 of st look like the entry of an open lossless reader whose process has exited.
 void forge_dead_lossless_reader(const stream &st) {
     reader_entry &e = entries_of(st)[0];
-    const std::uint32_t gen = detail::next_gen(word_of(e).gen());
-    e.start = 12345;
+    const std::uint32_t gen = detail::next_gen(word_of(e.owner).gen());
+    e.start = forged_start;
     e.pidns = detail::current_pidns();
     e.owner = detail::owner_word::pack(no_process, gen, detail::owner_state::owned).bits();
     detail::atomic(header_of(st).lossless_readers).fetch_add(1);
@@ -724,7 +718,7 @@ TEST_CASE("a reader entry's free abandoned after any step is finished by the nex
         forge_dead_lossless_reader(st);
         stream_header &h = header_of(st);
         reader_entry &e = entries_of(st)[0];
-        const detail::owner_word dead = word_of(e);
+        const detail::owner_word dead = word_of(e.owner);
         REQUIRE(detail::begin_free(detail::entry_record(e), dead));
         const auto freeing = detail::owner_word::pack(no_process, dead.gen(), detail::owner_state::freeing);
         if (k > 0)
@@ -732,8 +726,8 @@ TEST_CASE("a reader entry's free abandoned after any step is finished by the nex
         const std::uint32_t epoch = h.readers_epoch;
         detail::free_dead_entries(h, entries_of(st));
 
-        CHECK(word_of(e).state() == detail::owner_state::free);
-        CHECK(word_of(e).gen() == dead.gen());
+        CHECK(word_of(e.owner).state() == detail::owner_state::free);
+        CHECK(word_of(e.owner).gen() == dead.gen());
         CHECK(e.start == 0);
         CHECK(e.pidns == detail::current_pidns());
         CHECK(e.mode == 0);
@@ -751,7 +745,7 @@ TEST_CASE("a late freer leaves a reclaimed entry alone") {
         forge_dead_lossless_reader(st);
         stream_header &h = header_of(st);
         reader_entry &e = entries_of(st)[0];
-        const detail::owner_word dead = word_of(e);
+        const detail::owner_word dead = word_of(e.owner);
         REQUIRE(detail::begin_free(detail::entry_record(e), dead));
 
         // The first freer stalls after step stop; meanwhile a second freer finishes the free, and this
@@ -774,9 +768,9 @@ TEST_CASE("a late freer leaves a reclaimed entry alone") {
                 mode = e.mode;
                 return true;
             });
-        CHECK(word_of(e).state() == detail::owner_state::owned);
-        CHECK(word_of(e).pid() == detail::current_pid());
-        CHECK(word_of(e).gen() == dead.gen() + 1);
+        CHECK(word_of(e.owner).state() == detail::owner_state::owned);
+        CHECK(word_of(e.owner).pid() == detail::current_pid());
+        CHECK(word_of(e.owner).gen() == dead.gen() + 1);
         CHECK(e.owner == owner);
         CHECK(e.start == start);
         CHECK(e.pidns == pidns);
@@ -787,7 +781,7 @@ TEST_CASE("a late freer leaves a reclaimed entry alone") {
         CHECK(e.mode == mode);
         CHECK(h.lossless_readers == 1);
         reader.close();
-        CHECK(word_of(e).state() == detail::owner_state::free);
+        CHECK(word_of(e.owner).state() == detail::owner_state::free);
         CHECK(h.lossless_readers == 0);
         static_cast<void>(unlink(name));
     }
@@ -802,9 +796,9 @@ TEST_CASE("a reader whose entry a scan freed before it stored its mode leaves no
     REQUIRE(claiming.has_value());
     REQUIRE(detail::seal(detail::entry_record(e), *claiming));
     // A scan that judges the live claimer dead frees the entry before its mode is stored.
-    REQUIRE(detail::free_entry(h, e, word_of(e)));
+    REQUIRE(detail::free_entry(h, e, word_of(e.owner)));
     CHECK_FALSE(detail::store_mode(h, e, *claiming, read_mode::lossless));
-    CHECK(word_of(e).state() == detail::owner_state::free);
+    CHECK(word_of(e.owner).state() == detail::owner_state::free);
     CHECK(e.mode == 0);
     CHECK(h.lossless_readers == 0);
     static_cast<void>(unlink(name));
@@ -812,16 +806,12 @@ TEST_CASE("a reader whose entry a scan freed before it stored its mode leaves no
 
 namespace {
 
-detail::owner_word sender_word(const stream &st) {
-    return detail::owner_word::from_bits(detail::atomic(header_of(st).sender).load());
-}
-
 // Makes the sender of st look like one whose process has exited.
 void forge_dead_sender(const stream &st) {
     stream_header &h = header_of(st);
-    const std::uint32_t gen = detail::next_gen(sender_word(st).gen());
+    const std::uint32_t gen = detail::next_gen(word_of(h.sender).gen());
     detail::atomic(h.sender_pidns).store(detail::current_pidns());
-    detail::atomic(h.sender_start).store(12345);
+    detail::atomic(h.sender_start).store(forged_start);
     detail::atomic(h.sender).store(detail::owner_word::pack(no_process, gen, detail::owner_state::owned).bits());
 }
 
@@ -843,7 +833,7 @@ TEST_CASE("a dead sender claimed by one path is left alone by the other") {
     REQUIRE(reader);
     forge_dead_sender(st);
     stream_header &h = header_of(st);
-    const detail::owner_word dead = sender_word(st);
+    const detail::owner_word dead = word_of(header_of(st).sender);
     SUBCASE("a reader waiting while a replacement holds its claim does not end the stream") {
         const auto claiming = detail::replace_dead_sender(*state_of(st), dead, h.sender_start);
         REQUIRE(claiming.has_value());
@@ -867,7 +857,7 @@ TEST_CASE("a dead sender claimed by one path is left alone by the other") {
         REQUIRE(sender);
         CHECK_FALSE(st.ended());
         CHECK(st.sender_pid() == detail::current_pid());
-        CHECK(sender_word(st).gen() == detail::next_gen(dead.gen()));
+        CHECK(word_of(header_of(st).sender).gen() == detail::next_gen(dead.gen()));
         CHECK(send(*sender, 0));
         CHECK(receive(*reader, 0.0));
     }
@@ -887,18 +877,18 @@ TEST_CASE("an ending abandoned after any step is finished by the next reader") {
         stream_header &h = header_of(st);
         detail::atomic(h.write_pos).store(0);
         forge_dead_sender(st);
-        const detail::owner_word dead = sender_word(st);
+        const detail::owner_word dead = word_of(header_of(st).sender);
         REQUIRE(detail::begin_free(detail::sender_record(h), dead));
         if (k > 0)
             detail::finish_sender_free(
                 *state_of(st), detail::owner_word::pack(dead.pid(), dead.gen(), detail::owner_state::freeing),
                 [k](int step) noexcept { return step != k; });
-        CHECK(sender_word(st).state() == detail::owner_state::freeing);
+        CHECK(word_of(header_of(st).sender).state() == detail::owner_state::freeing);
 
         const auto got = receive(*reader, 2.0);
         CHECK((got && got->position == 0));
         CHECK(receive(*reader, 2.0).error().code == status::ended);
-        CHECK(sender_word(st).state() == detail::owner_state::ended);
+        CHECK(word_of(header_of(st).sender).state() == detail::owner_state::ended);
         CHECK(detail::atomic(h.write_pos).load() == 1);
         CHECK(h.sender_start == 0);
         static_cast<void>(unlink(name));
@@ -934,7 +924,7 @@ TEST_CASE("a replacement and an ending on one dead sender: exactly one wins") {
         ender.join();
         replacer.join();
 
-        const detail::owner_word w = sender_word(st);
+        const detail::owner_word w = word_of(header_of(st).sender);
         if (replacement) {
             ++replaced;
             CHECK(w.state() == detail::owner_state::owned);

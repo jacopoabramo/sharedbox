@@ -52,8 +52,6 @@ std::uint32_t claimed(const handle &h) { return sharedbox::detail::claimed_slots
 
 std::uint32_t &sleepers(const handle &h) { return static_cast<sharedbox::header *>(h.base())->sleepers; }
 
-owner_word word_of(const sharedbox::waiter_slot &s) { return owner_word::from_bits(atomic(s.owner).load()); }
-
 sharedbox::detail::owned_record record_of(sharedbox::waiter_slot &s) { return {s.owner, s.start, s.pidns}; }
 
 #ifndef _WIN32
@@ -62,7 +60,7 @@ void fake_dead_owner(const handle &h, std::uint64_t pidns) {
     sharedbox::waiter_slot &s = slot_0(h);
     s.start = forged_start;
     s.pidns = pidns;
-    s.owner = owner_word::pack(dead_pid(), word_of(s).gen() + 1, owner_state::owned).bits();
+    s.owner = owner_word::pack(dead_pid(), word_of(s.owner).gen() + 1, owner_state::owned).bits();
 }
 
 // Registers a waiter, which first frees dead slots, and says whether slot 0 was freed.
@@ -73,8 +71,8 @@ bool registering_frees_slot_0(handle &h) {
     if (slot)
         h.release_waiter(*slot);
     sharedbox::waiter_slot &s = slot_0(h);
-    if (word_of(s).state() != owner_state::free) {
-        s.owner = owner_word::pack(0, word_of(s).gen(), owner_state::free).bits();
+    if (word_of(s.owner).state() != owner_state::free) {
+        s.owner = owner_word::pack(0, word_of(s.owner).gen(), owner_state::free).bits();
         s.start = 0;
         s.pidns = 0;
     }
@@ -122,7 +120,7 @@ TEST_CASE("a free abandoned after any step is finished by the next scan") {
         std::thread waiting = wait_in_slot_0(*h);
         REQUIRE(h->sleepers() == 1);
         sharedbox::waiter_slot &s = slot_0(*h);
-        const owner_word dead = owner_word::pack(no_process, word_of(s).gen(), owner_state::owned);
+        const owner_word dead = owner_word::pack(no_process, word_of(s.owner).gen(), owner_state::owned);
         atomic(s.owner).store(dead.bits());
 
         view first(*h);
@@ -134,8 +132,8 @@ TEST_CASE("a free abandoned after any step is finished by the next scan") {
         view second(*h);
         sharedbox::detail::free_dead_waiters(second.table);
 
-        CHECK(word_of(s).state() == owner_state::free);
-        CHECK(word_of(s).gen() == dead.gen());
+        CHECK(word_of(s.owner).state() == owner_state::free);
+        CHECK(word_of(s.owner).gen() == dead.gen());
         CHECK(s.start == 0);
         CHECK(s.pidns == sharedbox::detail::current_pidns());
         CHECK(s.asleep_on == 0);
@@ -157,7 +155,7 @@ TEST_CASE("a late freer changes nothing once the slot is claimed again") {
         REQUIRE(h.has_value());
         sharedbox::waiter_slot &s = slot_0(*h);
         fake_dead_sleeper(s, sleepers(*h), 0);
-        const owner_word dead = word_of(s);
+        const owner_word dead = word_of(s.owner);
         const std::optional<owner_word> freeing = sharedbox::detail::begin_free(record_of(s), dead);
         REQUIRE(freeing.has_value());
 
@@ -181,8 +179,8 @@ TEST_CASE("a late freer changes nothing once the slot is claimed again") {
             asleep_on = s.asleep_on;
             return true;
         });
-        CHECK(word_of(s).state() == owner_state::owned);
-        CHECK(word_of(s).gen() == dead.gen() + 1);
+        CHECK(word_of(s.owner).state() == owner_state::owned);
+        CHECK(word_of(s.owner).gen() == dead.gen() + 1);
         CHECK(s.owner == owner);
         CHECK(s.start == start);
         CHECK(s.pidns == pidns);
@@ -249,7 +247,7 @@ TEST_CASE("a free clears the start stamp and leaves pidns to the next claimer") 
 
     view other(*h);
     sharedbox::detail::free_dead_waiters(other.table);
-    CHECK(word_of(s).state() == owner_state::free);
+    CHECK(word_of(s.owner).state() == owner_state::free);
     CHECK(s.start == 0);
     CHECK(s.pidns == 777);
 
@@ -272,7 +270,7 @@ TEST_CASE("a guard word of another generation is not taken back") {
     sharedbox::waiter_slot &s = slot_0(*h);
     const std::uint32_t guard = atomic(s.asleep_on).load();
     view other(*h);
-    CHECK(sharedbox::detail::take_back_sleeper(other.table, s, word_of(s).gen() - 1) == nullptr);
+    CHECK(sharedbox::detail::take_back_sleeper(other.table, s, word_of(s.owner).gen() - 1) == nullptr);
     CHECK(atomic(s.asleep_on).load() == guard);
     CHECK(h->sleepers() == 1);
     REQUIRE(h->interrupt(0).has_value());
@@ -299,13 +297,13 @@ TEST_CASE("a claimer freed between its claim and its seal claims again") {
     view other(*h);
     sharedbox::detail::finish_slot_free(other.table, 0, *freeing);
     CHECK(!sharedbox::detail::seal(record_of(s), *claiming).has_value());
-    CHECK(word_of(s).state() == owner_state::free);
+    CHECK(word_of(s.owner).state() == owner_state::free);
     CHECK(claimed(*h) == 0);
 
     const auto slot = h->register_waiter();
     REQUIRE((slot && *slot == 0));
     CHECK(h->waiter_held(0));
-    CHECK(word_of(s).gen() == claiming->gen() + 1);
+    CHECK(word_of(s.owner).gen() == claiming->gen() + 1);
     h->release_waiter(0);
     CHECK(claimed(*h) == 0);
     static_cast<void>(sharedbox::unlink(name));
@@ -319,7 +317,7 @@ TEST_CASE("a freer that read a word since replaced changes nothing") {
     const auto slot = h->register_waiter();
     REQUIRE((slot && *slot == 0));
     sharedbox::waiter_slot &s = slot_0(*h);
-    const owner_word mine = word_of(s);
+    const owner_word mine = word_of(s.owner);
 
     // A word this process could have read before the slot changed hands: the same pid, an older generation.
     const owner_word stale = owner_word::pack(mine.pid(), mine.gen() - 1, owner_state::owned);
