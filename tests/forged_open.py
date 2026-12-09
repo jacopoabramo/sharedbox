@@ -46,7 +46,7 @@ CLAIMING = 1
 
 
 def owner_word(pid: int, gen: int, state: int) -> int:
-    """Return the owner word of a slot as the slot stores it at its offset 0."""
+    """Return an owner word as a waiter slot, a reader entry or the sender stores it."""
     return pid << 32 | gen << 8 | state
 
 
