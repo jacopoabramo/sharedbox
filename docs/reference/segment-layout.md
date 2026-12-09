@@ -88,8 +88,9 @@ rest of its mapping. The mapping holds, from offset 0:
 ```text
 offset 0     common line       64 bytes, one cache line (every kind)
 offset 64    box line          64 bytes, one cache line
-offset 128   field table       field_count x 8 bytes
-             write counts      field_count x 8 bytes
+offset 128   field table       field_count x 16 bytes
+             (zero padding up to a multiple of 64)
+             write counts      field_count x 64 bytes, see Write counts below
              waiter slots      waiter_slots x 32 bytes
              description table types_size bytes, 8-aligned
              (zero padding up to a multiple of 64)
@@ -152,12 +153,13 @@ The metadata fields use the last spare bytes of line 1, so only `reserved1`
 larger than its geometry needs (see Attach), which lets a later minor
 version add after the metadata area. There is one header per box, and
 readers and writers touch only line 1. The waiter slots, not the header, are
-the large part of the tail, and `max_waiters` sizes them. Worked example, a box with an `int`, a
-`float` and a `bool` and the default 64 waiter slots: header 128, field table
-48, write counts 24, waiter slots 2048, padding 56, record 24 (the Python side
-rounds a record up to a multiple of 8): 2328 bytes used, one 4 KiB page. A box
+the large part of the tail, and `max_waiters` sizes them. Worked example, a
+box with an `int`, a `float` and a `bool` and the default 64 waiter slots:
+header 128, field table 48, padding 16, write counts 192 (three lines, as
+Write counts below says), waiter slots 2048, record 24 (the Python side
+rounds a record up to a multiple of 8): 2456 bytes used, one 4 KiB page. A box
 with three fields and 64 slots stays in one page up to about 1.7 KB of record
-(4096 - 2304 = 1792).
+(4096 - 2432 = 1664).
 
 - Version: bytes 8 to 11 hold the
   [format version](#versioning-rules), `layout_major` and `layout_minor`,
@@ -195,7 +197,9 @@ with three fields and 64 slots stays in one page up to about 1.7 KB of record
   of the description table, which Python compares byte for byte with the
   class's, so the members of a described type must sit where Python puts
   them.
-- Write counts: one `u64` per field, incremented under the write lock.
+- Write counts: one `u64` per field, incremented under the write lock. Each
+  count is the first 8 bytes of its own 64-byte line, and the first line
+  starts at the first multiple of 64 after the field table.
 - Metadata: a box created without a metadata area has `metadata` and
   `metadata_size` 0. Otherwise `metadata` is the first multiple of 64 at or
   after the end of the record, `metadata + metadata_size` is at most

@@ -139,12 +139,33 @@ TEST_CASE("the record limit") {
     header h{};
     h.common.waiter_slots = 1;
     h.field_count = 1;
-    h.record = 192;
-    h.record_size = static_cast<std::uint32_t>(max_mapping_size - 192);
+    h.record = 320;
+    h.record_size = static_cast<std::uint32_t>(max_mapping_size - 320);
     CHECK(detail::box_layout::check_geometry(h, max_mapping_size) == status::ok);
     CHECK(detail::box_layout::check_geometry(h, max_mapping_size + page_size) == status::corrupt);
     h.record_size += 8;
     CHECK(detail::box_layout::check_geometry(h, max_mapping_size) == status::corrupt);
+}
+
+TEST_CASE("each write count has its own line") {
+    const std::string name = unique("counts");
+    constexpr field_spec three[3] = {{0, 8, kind_int}, {8, 8, kind_int}, {16, 8, kind_int}};
+    auto box = handle::create(name, three, 24, 1, 64, {});
+    REQUIRE(box);
+    const std::int64_t number = 5;
+    std::byte bytes[8];
+    std::memcpy(bytes, &number, sizeof bytes);
+    const value v{1, bytes};
+    REQUIRE(box->write({&v, 1}, seconds(1.0)).has_value());
+    const auto count_at = [&](std::size_t offset) {
+        std::uint64_t count = 0;
+        std::memcpy(&count, static_cast<const std::byte *>(box->base()) + offset, sizeof count);
+        return count;
+    };
+    CHECK((count_at(192) == 0 && count_at(192 + 64) == 1 && count_at(192 + 128) == 0));
+    CHECK(header_of(*box).record >= 384 + 64 * sizeof(waiter_slot));
+    CHECK(box->version(1) == 1);
+    static_cast<void>(unlink(name));
 }
 
 TEST_CASE("kinds 6 to 12 are fixed kinds with their sizes") {
@@ -227,7 +248,7 @@ TEST_CASE("a box without metadata keeps its metadata bytes zero") {
                         owner->size()};
     reference.field_count = 2;
     reference.record_size = 32;
-    reference.record = 320;
+    reference.record = 448;
     CHECK(std::memcmp(&reference, owner->base(), sizeof reference) == 0);
     std::vector<std::byte> tail(reference.record - header_size);
     const stored_field table[2] = {{0, 8, kind_int, 3, 0, 0}, {8, 20, kind_bytes, 2, 0, 16}};

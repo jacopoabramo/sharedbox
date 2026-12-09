@@ -38,7 +38,8 @@ SLOTS = 4
 
 def slots_offset(field_count: int) -> int:
     """Where a box's waiter slots start: after the header, the field table and the write counts."""
-    return 128 + field_count * (16 + 8)
+    counts = (128 + field_count * 16 + 63) // 64 * 64
+    return counts + field_count * 64
 
 
 # (start, length) of header lines 0 and 1, the field table and the waiter slot table.

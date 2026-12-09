@@ -1133,3 +1133,22 @@ def test_text_of_exactly_the_capacity_is_stored_and_one_more_byte_is_refused(
         with pytest.raises(ValueError):
             box.data = b"x" * (capacity + 1)
         assert box.data == b"x" * capacity
+
+
+def test_a_box_of_256_fields_and_4096_waiter_slots_reads_back_its_last_field(
+    unique_name: str,
+) -> None:
+    """Create the largest box, write its last field and read it back."""
+    names = [f"f{i}" for i in range(256)]
+    wide: type[SharedBox] = types.new_class(
+        "Wide",
+        (SharedBox,),
+        {"max_waiters": 4096},
+        lambda namespace: namespace.update(
+            __annotations__=dict.fromkeys(names, int), **dict.fromkeys(names, 0)
+        ),
+    )
+    with wide.create(unique_name) as box:
+        setattr(box, names[-1], 255)
+        assert getattr(box, names[-1]) == 255
+        assert getattr(box, names[0]) == 0
