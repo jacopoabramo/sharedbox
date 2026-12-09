@@ -867,11 +867,12 @@ whatever its kind: `layout_major` at offset 8 and `layout_minor` at offset
 - A reader opens and reads a field or a stream's item of a kind it does
   not know, or one holding such a member, and `type_view::holds_unknown`
   reports both. It never writes one: `write`, `write_held`, the steps of
-  an `attr`, `sbx_write` and the set and dict helpers of `bounded.hpp`
-  return `status::range` for such a field, and `stream::sender` returns it
-  for such an item. Nor does a creator make one: `handle::create`,
-  `handle::create_unpublished` and `stream::create` refuse a description
-  table that holds such a kind at any depth with `status::range`. No call
+  an `attr` and the set and dict helpers of `bounded.hpp` return
+  `status::range` for such a field, `sbx_write` returns `SBX_E_RANGE`, and
+  `stream::sender` returns `status::range` for such an item. Nor does a
+  creator make one: `handle::create`, `handle::create_unpublished` and
+  `stream::create` refuse a description table that holds such a kind at
+  any depth with `status::range`. No call
   gives `status::unsupported`, because such a value opens as opaque bytes.
   The Python extension, which converts every value, refuses such a box or
   stream with `SchemaMismatchError`, naming the kind.
@@ -1477,7 +1478,7 @@ Windows.
 namespace sharedbox {
 inline namespace v4 {
 
-inline constexpr std::uint16_t layout_major, layout_minor;           // the format version, see Versioning rules
+inline constexpr std::uint16_t layout_major = 2, layout_minor = 0;   // the format version, see Versioning rules
 inline constexpr std::uint64_t box_magic = 0x5F584F425F584253;       // "SBX_BOX_"
 inline constexpr std::uint64_t stream_magic = 0x4D5254535F584253;    // "SBX_STRM"
 // Also: the layout constants handle_version, header_size, name_max, max_fields,
