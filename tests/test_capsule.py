@@ -324,19 +324,26 @@ def test_a_stream_of_a_newer_minor_meets_this_version(unique_name: str) -> None:
             again.__sharedbox_stream__(max_version=(major, minor))
 
 
-@pytest.mark.parametrize("kind", ["box", "stream"])
-def test_max_version_takes_the_format_major(unique_name: str, kind: str) -> None:
+@pytest.mark.parametrize(
+    ("kind", "make", "method"),
+    [
+        ("box", Frame.create, "__sharedbox_box__"),
+        (
+            "stream",
+            lambda name: SharedStream.create(int, name, capacity=2),
+            "__sharedbox_stream__",
+        ),
+    ],
+)
+def test_max_version_takes_the_format_major(
+    unique_name: str,
+    kind: str,
+    make: Callable[[str], Frame | SharedStream[int, Any]],
+    method: str,
+) -> None:
     """Return a box's or a stream's capsule for major 2 and refuse any other major with BufferError."""
-    segment = (
-        Frame.create(unique_name)
-        if kind == "box"
-        else SharedStream.create(int, unique_name, capacity=2)
-    )
-    take = (
-        segment.__sharedbox_box__
-        if isinstance(segment, Frame)
-        else segment.__sharedbox_stream__
-    )
+    segment = make(unique_name)
+    take = getattr(segment, method)
     with segment:
         take(max_version=(2, 0))
         take(max_version=(2, 7))
