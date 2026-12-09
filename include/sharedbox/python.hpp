@@ -15,7 +15,7 @@
 #include <utility>
 
 namespace sharedbox {
-inline namespace v3 {
+inline namespace v4 {
 namespace python {
 
 namespace detail {
@@ -31,9 +31,8 @@ struct kind_names {
 
 inline constexpr kind_names box_names{"__sharedbox_box__", "sharedbox_box", "used_sharedbox_box", "box",
                                       layout_major,        layout_minor};
-inline constexpr kind_names stream_names{"__sharedbox_stream__",  "sharedbox_stream",
-                                         "used_sharedbox_stream", "stream",
-                                         stream_layout_major,     stream_layout_minor};
+inline constexpr kind_names stream_names{
+    "__sharedbox_stream__", "sharedbox_stream", "used_sharedbox_stream", "stream", layout_major, layout_minor};
 
 // Calls the dunder with max_version and returns the capsule, or nullptr with an exception set.
 inline PyObject *call_dunder(PyObject *obj, const kind_names &names) {
@@ -103,5 +102,5 @@ template <class T> std::optional<T> take(PyObject *obj, std::uint64_t schema, co
 }
 
 } // namespace python
-} // namespace v3
+} // namespace v4
 } // namespace sharedbox

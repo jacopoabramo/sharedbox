@@ -427,23 +427,20 @@ def test_attr_is_refused_where_it_cannot_go() -> None:
 def test_the_python_layout_matches_the_native_parser() -> None:
     """Check the size of each attr shape, 64-aligned values too, against the native parser."""
     shapes = [
-        (16, int, (), False, False, False),
-        (24, int, (), True, False, False),
-        (1192, int, (int,), False, False, True),
-        (1184, int, (), False, False, True),
-        (1200, int, (int,), False, True, True),
-        (1208, int, (int,), True, True, True),
-        (1136, None, (), False, False, True),
-        (1792, VECTOR, (bool, VECTOR, np.int16), True, False, True),
-        (1856, VECTOR, (VECTOR,), True, True, True),
+        (24, int, (), False, False),
+        (1200, int, (int,), False, True),
+        (1192, int, (), False, True),
+        (1208, int, (int,), True, True),
+        (1136, None, (), False, True),
+        (1792, VECTOR, (bool, VECTOR, np.int16), False, True),
+        (1856, VECTOR, (VECTOR,), True, True),
     ]
-    for size, value, arguments, timed, settable, request in shapes:
+    for size, value, arguments, settable, request in shapes:
         spec = attr_spec(
             value,
             arguments,
             "shape",
             frozenset(),
-            timed=timed,
             settable=settable,
             request=request,
         )

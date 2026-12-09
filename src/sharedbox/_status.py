@@ -34,8 +34,7 @@ def segment_status(name: str) -> SegmentStatus:
         If `name` is not segments of `[A-Za-z0-9_-]` joined by `:`, at most
         240 characters.
     SchemaMismatchError
-        If the segment uses a core version of the layout this sharedbox
-        cannot read.
+        If the segment has a format version this sharedbox cannot read.
     OSError
         If the operating system refuses to open the segment, such as one of
         another user.

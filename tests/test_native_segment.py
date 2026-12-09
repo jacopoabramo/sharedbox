@@ -366,8 +366,8 @@ def test_raw_bytes_follow_the_layout(unique_name: str) -> None:
     segment.close()
     assert len(raw) == 4096
     assert raw[0:8] == MAGIC
-    assert struct.unpack_from("<HH", raw, 8) == (1, 0)
-    assert struct.unpack_from("<HH", raw, 12) == LAYOUT_VERSION
+    assert struct.unpack_from("<HH", raw, 8) == LAYOUT_VERSION
+    assert struct.unpack_from("<I", raw, 12) == (0,)
     assert struct.unpack_from("<Q", raw, 16) == (0x1122334455667788,)
     create_id, creator_start, creator_pidns, creator_pid = struct.unpack_from(
         "<QQQI", raw, 24
@@ -379,8 +379,8 @@ def test_raw_bytes_follow_the_layout(unique_name: str) -> None:
     assert struct.unpack_from("<HHQ", raw, 52) == (64, 0, 4096)
     # seq, writer_pid, wake_word, waiters and sleepers after one write, with no one waiting.
     assert struct.unpack_from("<QIIII", raw, 64) == (2, 0, 0, 0, 0)
-    # field_count and its reserved word, then record_size, record, tail and types_size.
-    assert struct.unpack_from("<HHIIII", raw, 88) == (3, 0, 24, 2240, 128, 0)
+    # field_count and its reserved word, then record_size, record, a reserved word and types_size.
+    assert struct.unpack_from("<HHIIII", raw, 88) == (3, 0, 24, 2240, 0, 0)
     assert raw[108:128] == bytes(20)
     assert struct.unpack_from("<6I", raw, 128) == (
         0,
@@ -407,7 +407,6 @@ def test_raw_bytes_follow_the_layout(unique_name: str) -> None:
         pytest.param(96, "<I", 0xFFFF_FFC0, id="record-outside"),
         pytest.param(96, "<I", 128, id="record-over-the-table"),
         pytest.param(96, "<I", 2248, id="record-unaligned"),
-        pytest.param(100, "<I", 136, id="tail-moved"),
         pytest.param(56, "<I", 8192, id="size-differs"),
         pytest.param(128, "<I", 32, id="field-past-the-record"),
     ],
@@ -445,11 +444,21 @@ def test_a_member_of_a_kind_this_version_does_not_know_is_named(
 def test_another_major_version_is_refused(unique_name: str) -> None:
     """Check that attach raises SchemaMismatchError for a different major layout version."""
     segment = create(unique_name)
-    patch_header(unique_name, 12, "<H", 4)
+    patch_header(unique_name, 8, "<H", 3)
     with pytest.raises(
         SchemaMismatchError,
-        match=rf"uses core version 1\.0 and box layout 4\.{LAYOUT_VERSION[1]}",
+        match=r"has format 3\.0; this sharedbox reads format 2",
     ):
+        attach(unique_name)
+    segment.close()
+
+
+def test_a_segment_of_0_12_names_its_release(unique_name: str) -> None:
+    """Refuse a segment whose offset 8 holds core major 1 and name sharedbox 0.12 as its maker."""
+    segment = create(unique_name)
+    # core 1.0, box layout 3.3: the words 0.12 wrote at offsets 8 to 15
+    patch_header(unique_name, 8, "<Q", 1 | 3 << 32 | 3 << 48)
+    with pytest.raises(SchemaMismatchError, match="sharedbox 0.12 or earlier"):
         attach(unique_name)
     segment.close()
 
@@ -472,7 +481,7 @@ def test_a_magic_this_version_does_not_know_is_refused(
 def test_a_higher_minor_version_opens(unique_name: str) -> None:
     """Check that attach accepts a higher minor layout version."""
     owner = create(unique_name)
-    patch_header(unique_name, 14, "<H", 7)
+    patch_header(unique_name, 10, "<H", 7)
     other = attach(unique_name)
     owner._write([(1, b"minor")])
     assert other._read(1) == b"minor"

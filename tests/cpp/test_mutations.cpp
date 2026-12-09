@@ -128,8 +128,8 @@ std::vector<table_seed> table_seeds() {
     seeds.push_back({around_max_array(kind_record), entry_of(kind_record, 0), true});
     seeds.push_back({around_max_array(kind_tuple), entry_of(kind_tuple, 0), true});
     seeds.push_back({timed(kind_float, 8), entry_of(kind_timed, 0)});
-    seeds.push_back({attr({{kind_int, 8}}, {{kind_int, 8}}, attr_timed | attr_settable | attr_request),
-                     entry_of(kind_attr, 0), true});
+    seeds.push_back(
+        {attr({{kind_int, 8}}, {{kind_int, 8}}, attr_settable | attr_request), entry_of(kind_attr, 0), true});
     return seeds;
 }
 

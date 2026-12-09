@@ -32,7 +32,7 @@ static_assert(std::max(1, 2) == 2);
 #endif
 
 // The C++ names live in a versioned inline namespace, reachable without naming it.
-static_assert(std::is_same_v<sharedbox::handle, sharedbox::v3::handle>);
+static_assert(std::is_same_v<sharedbox::handle, sharedbox::v4::handle>);
 static_assert(sizeof(sharedbox::error) == 16 && std::is_trivially_copyable_v<sharedbox::error>);
 
 // A value that converts to T only explicitly gives an explicit constructor, as std::expected does.
