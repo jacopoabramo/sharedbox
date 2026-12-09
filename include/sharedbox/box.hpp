@@ -140,6 +140,15 @@ inline std::uint64_t tail_end(std::uint32_t field_count, std::uint32_t waiter_sl
     return slots_offset(field_count) + std::uint64_t{waiter_slots} * sizeof(waiter_slot);
 }
 
+// Points t at the waiter slots and the sleeper count of the box mapped at bytes.
+inline void bind_waiters(waiter_table &t, std::byte *bytes, std::uint32_t field_count,
+                         std::uint16_t waiter_slots) noexcept {
+    t.slots = reinterpret_cast<waiter_slot *>(bytes + slots_offset(field_count));
+    t.base = bytes;
+    t.sleeper_counts = {offsetof(header, sleepers), 0};
+    t.count = waiter_slots;
+}
+
 // Sets each field's kind and capacity from its type, then checks the fields lie inside the record,
 // aligned, without sharing a byte. create refuses a kind this header does not know, at any depth; open keeps
 // it opaque.
@@ -563,10 +572,7 @@ inline void bind(state &s, void *base, std::uint64_t size, std::uint16_t segment
     auto *bytes = static_cast<std::byte *>(base);
     s.hdr = static_cast<header *>(base);
     s.counts = bytes + counts_offset(s.field_count);
-    s.waiters.slots = reinterpret_cast<waiter_slot *>(bytes + slots_offset(s.field_count));
-    s.waiters.base = bytes;
-    s.waiters.sleeper_counts = {offsetof(header, sleepers), 0};
-    s.waiters.count = s.waiter_slots;
+    bind_waiters(s.waiters, bytes, s.field_count, s.waiter_slots);
     s.record = bytes + s.record_offset;
     s.size = size;
     s.layout_major = segment_major;

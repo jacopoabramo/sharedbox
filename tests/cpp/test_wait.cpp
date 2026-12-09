@@ -170,12 +170,11 @@ namespace {
 std::uint32_t waiters_at_release = 0;
 int releases = 0;
 
-// The claimed slots of a box made by make, whose mapping starts at base.
+// The claimed slots of the box whose mapping starts at base.
 std::uint32_t claimed(void *base) {
+    const auto &h = *static_cast<sharedbox::header *>(base);
     sharedbox::detail::waiter_table view;
-    // The header, one field table entry and one write count line.
-    view.slots = reinterpret_cast<sharedbox::waiter_slot *>(static_cast<std::byte *>(base) + 128 + 64);
-    view.count = static_cast<sharedbox::header *>(base)->common.waiter_slots;
+    sharedbox::detail::bind_waiters(view, static_cast<std::byte *>(base), h.field_count, h.common.waiter_slots);
     return sharedbox::detail::claimed_slots(view);
 }
 

@@ -38,22 +38,17 @@ std::uint32_t dead_pid() {
 }
 #endif
 
-sharedbox::waiter_slot &slot_0(const handle &h) {
-    auto *base = static_cast<std::byte *>(h.base());
-    return *reinterpret_cast<sharedbox::waiter_slot *>(base + sharedbox::detail::slots_offset(h.field_count()));
-}
-
 // A second process's view of the slot table of h.
 struct view {
     sharedbox::detail::waiter_table table;
 
     explicit view(const handle &h) {
-        table.slots = &slot_0(h);
-        table.base = static_cast<std::byte *>(h.base());
-        table.sleeper_counts = {offsetof(sharedbox::header, sleepers), 0};
-        table.count = h.waiter_slots();
+        sharedbox::detail::bind_waiters(table, static_cast<std::byte *>(h.base()), h.field_count(),
+                                        h.waiter_slots());
     }
 };
+
+sharedbox::waiter_slot &slot_0(const handle &h) { return view(h).table.slots[0]; }
 
 std::uint32_t claimed(const handle &h) { return sharedbox::detail::claimed_slots(view(h).table); }
 

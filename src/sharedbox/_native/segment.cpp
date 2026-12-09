@@ -776,9 +776,7 @@ std::uint32_t Segment::claimed_slots() const {
     auto guard = impl_->enter();
     const handle &box = impl_->box;
     detail::waiter_table view;
-    view.slots = reinterpret_cast<waiter_slot *>(static_cast<std::byte *>(box.base()) +
-                                                 detail::slots_offset(box.field_count()));
-    view.count = box.waiter_slots();
+    detail::bind_waiters(view, static_cast<std::byte *>(box.base()), box.field_count(), box.waiter_slots());
     return detail::claimed_slots(view);
 }
 
