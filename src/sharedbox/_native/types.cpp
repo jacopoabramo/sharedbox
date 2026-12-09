@@ -300,8 +300,8 @@ Types::Types(const std::vector<std::tuple<std::uint32_t, std::uint32_t, std::uin
     if (tree_.parse_filling({bytes, table_.size()}, entries) != status::ok)
         throw std::invalid_argument("the description table does not pass the layout's checks");
     for (std::size_t i = 0; i < fields.size(); ++i)
-        if (!detail::kind_known(tree_.field(static_cast<std::uint16_t>(i)).kind))
-            throw std::invalid_argument("field " + std::to_string(i) + " has a kind this version does not know");
+        if (tree_.holds_unknown(tree_.field(static_cast<std::uint16_t>(i))))
+            throw std::invalid_argument("field " + std::to_string(i) + " holds a kind this version does not know");
     nodes_.resize(tree_.node_count());
     for (std::uint32_t n = 0; n < tree_.node_count(); ++n) {
         const detail::type_node &node = tree_.node(n);

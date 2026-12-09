@@ -265,7 +265,7 @@ inline status bind_stream(stream_state &s, void *segment, const stream_header &h
     s.item_offset = item_start(item.alignment);
     s.item_size = item.size;
     s.stamps = item.node != no_node && s.types.node(item.node).timed;
-    s.opaque = !kind_known(item.kind) || (item.node != no_node && s.types.node(item.node).holds_unknown);
+    s.opaque = s.types.holds_unknown(item);
     s.size = h.common.size;
     s.schema_hash = h.common.schema_hash;
     s.create_id = h.common.create_id;
@@ -681,8 +681,7 @@ inline result<stream> stream::create(std::string_view name, std::span<const std:
     if (const status rc = parsed.parse_filling(types, {&entry, 1}); rc != status::ok)
         return unexpected(rc == status::os ? status::os : status::range);
     const detail::type_ref &type = parsed.field(0);
-    if (!detail::kind_known(type.kind) || type.kind == kind_attr ||
-        (type.node != detail::no_node && parsed.node(type.node).holds_unknown))
+    if (parsed.holds_unknown(type) || type.kind == kind_attr)
         return unexpected(status::range);
     const std::uint64_t slot_size = detail::round_up(detail::item_start(type.alignment) + type.size, 64);
     const auto types_size = static_cast<std::uint32_t>(types.size());

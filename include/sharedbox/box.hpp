@@ -132,13 +132,14 @@ inline std::uint64_t tail_end(std::uint32_t field_count, std::uint32_t waiter_sl
 }
 
 // Sets each field's kind and capacity from its type, then checks the fields lie inside the record,
-// aligned, without sharing a byte. create refuses a kind this header does not know; open keeps it opaque.
+// aligned, without sharing a byte. create refuses a kind this header does not know, at any depth; open keeps
+// it opaque.
 inline status place_fields(field_spec *fields, std::uint16_t count, const type_table &types,
                            std::uint32_t record_size, bool unknown_ok) noexcept {
     for (std::uint16_t i = 0; i < count; ++i) {
         const type_ref &t = types.field(i);
         field_spec &f = fields[i];
-        if (!unknown_ok && !kind_known(t.kind))
+        if (!unknown_ok && types.holds_unknown(t))
             return status::corrupt;
         f.kind = t.kind;
         f.capacity = prefixed(t.kind) ? t.capacity : t.size;
@@ -623,7 +624,7 @@ SHAREDBOX_HOT bool values_ok(const state &s, std::span<const value> values) noex
         if (v.field >= s.field_count)
             return false;
         const field_spec &f = s.fields[v.field];
-        if (!kind_known(f.kind) || (described(f.kind) && s.types.node(s.types.field(v.field).node).holds_unknown))
+        if (s.types.holds_unknown(s.types.field(v.field)))
             return false;
         if (prefixed(f.kind)) {
             if (v.bytes.size() > f.capacity)

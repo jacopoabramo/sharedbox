@@ -39,19 +39,28 @@ template <class T> T at(const std::vector<std::byte> &bytes, std::size_t offset)
     return value;
 }
 
-// A box of one set or dict field described by t, and a zeroed copy of that field to change.
+// A box of one set or dict field described by t, and a zeroed copy of that field to change. A forged kind
+// other than 0 replaces the kind byte at kind_at of the stored table, and the box is opened again to read it,
+// since create refuses a kind this header does not know.
 struct collection_box {
     std::string name;
     handle box;
     type_view type;
     std::vector<std::byte> field;
 
-    collection_box(const char *tag, std::uint8_t kind, const table_builder &t, std::uint32_t size)
+    collection_box(const char *tag, std::uint8_t kind, const table_builder &t, std::uint32_t size,
+                   std::size_t kind_at = 0, std::uint8_t forged = 0)
         : name(unique(tag)) {
         const field_spec spec[1] = {{0, 0, kind}};
         auto created = handle::create(name, spec, size, 1, 4, {}, t.span());
         REQUIRE(created);
         box = std::move(*created);
+        if (forged != 0) {
+            static_cast<std::byte *>(box.base())[detail::tail_end(1, 4) + kind_at] = std::byte{forged};
+            auto opened = handle::open(name, seconds(1.0));
+            REQUIRE(opened);
+            box = std::move(*opened);
+        }
         type = box.field_type(0);
         REQUIRE(type.size() == size);
         field.assign(size, std::byte{0});
@@ -173,21 +182,23 @@ TEST_CASE("a dict replaces the value of an equal key and keeps insertion order o
 }
 
 TEST_CASE("a set or dict holding a kind this header does not know refuses every helper") {
-    collection_box set("bounded-unknown-set", kind_set, set_of(30, 1, 2), 8);
+    // set[int8] whose element, the entry after the 8-byte head and the capacity, becomes kind 30.
+    collection_box set("bounded-unknown-set", kind_set, set_of(kind_int8, 1, 2), 8,
+                       16 + offsetof(stored_field, kind), 30);
     CHECK(set.type.holds_unknown());
     const std::int8_t three = 3;
     refused_range(set_add(set.field, set.type, bytes_of(three)));
     refused_range(set_contains(set.field, set.type, bytes_of(three)));
     refused_range(set_erase(set.field, set.type, bytes_of(three)));
 
-    // dict[int8, kind 30] laid out as dict[int8, int]: the value of 8 bytes at 8, aligned to 8.
+    // dict[int8, int] whose value, the second entry, becomes kind 30 of the same span.
     table_builder t;
     t.head(kind_dict, 2, 56);
     t.capacity(3);
     t.entry(0, kind_int8, 1);
-    t.put(stored_field{8, 8, 30, 3, 0, 0});
+    t.entry(8, kind_int, 8);
     t.pad();
-    collection_box dict("bounded-unknown-dict", kind_dict, t, 56);
+    collection_box dict("bounded-unknown-dict", kind_dict, t, 56, 32 + offsetof(stored_field, kind), 30);
     CHECK(dict.type.holds_unknown());
     const std::int64_t value = 30;
     refused_range(dict_put(dict.field, dict.type, bytes_of(three), bytes_of(value)));

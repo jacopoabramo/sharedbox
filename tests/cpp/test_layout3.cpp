@@ -666,3 +666,17 @@ TEST_CASE("a box field holding an unknown member reads and refuses a write") {
     CHECK(written.error().code == status::range);
     static_cast<void>(unlink(name));
 }
+
+TEST_CASE("create refuses a description holding an unknown member kind") {
+    table_builder t;
+    t.head(kind_record, 2, 16);
+    t.entry(0, kind_int32, 4);
+    t.entry(8, 90, 8);
+    t.name("a");
+    t.name("b");
+    t.pad();
+    const field_spec spec[1] = {{0, 0, kind_record}};
+    const auto created = handle::create(unique("l3-create-unknown-member"), spec, 16, 1, 4, {}, t.span());
+    REQUIRE_FALSE(created);
+    CHECK(created.error().code == status::range);
+}

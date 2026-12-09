@@ -785,9 +785,7 @@ def test_attach_refuses_a_field_of_a_kind_it_cannot_read(unique_name: str) -> No
     owner = create(unique_name)
     # Field 0 becomes kind 24, which sharedbox.hpp opens as opaque bytes of the same span.
     patch_header(unique_name, 136, "<B", 24)
-    with pytest.raises(
-        SchemaMismatchError, match="kind 24, which this version cannot read"
-    ):
+    with pytest.raises(SchemaMismatchError, match="holds a value of kind 24, which"):
         attach(unique_name)
     owner.close()
 

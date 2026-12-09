@@ -1149,6 +1149,10 @@ public:
     // The last kind this header does not know that parse met, kept as opaque bytes, even when parse failed; 0
     // for none.
     std::uint8_t unknown_kind() const noexcept { return unknown_kind_; }
+    // Whether the value of type t, or a member of it at any depth, is of a kind this header does not know.
+    bool holds_unknown(const type_ref &t) const noexcept {
+        return !kind_known(t.kind) || (t.node != no_node && nodes_[t.node].holds_unknown);
+    }
 
 private:
     friend class type_parser;
@@ -2974,9 +2978,7 @@ public:
     bool described() const noexcept { return ref_.node != detail::no_node; }
     // Whether the value, or a member of it at any depth, is of a kind this header does not know, so the value is
     // opaque bytes.
-    bool holds_unknown() const noexcept {
-        return !detail::kind_known(ref_.kind) || (described() && node().holds_unknown);
-    }
+    bool holds_unknown() const noexcept { return table_->holds_unknown(ref_); }
     // enum, flag, literal: values; optional, list, set, timed 1; union, record, tuple: members; dict 2; attr:
     // the value type if it has one, plus the arguments; else 0.
     std::uint16_t count() const noexcept { return described() ? node().count : 0; }

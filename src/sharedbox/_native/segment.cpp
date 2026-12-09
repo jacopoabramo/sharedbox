@@ -179,17 +179,15 @@ std::string exists_message(const std::string &name, const std::vector<std::strin
 
 } // namespace
 
-// The kind of a member of t, at any depth, that this header does not know; 0 for none.
+// The kind of t, or else of a member of it at any depth, that this header does not know; 0 for none.
 std::uint8_t unknown_member(const type_view &t) {
     if (!t.holds_unknown())
         return 0;
-    for (std::uint16_t i = 0; i < t.count(); ++i) {
-        const type_view m = t.member(i);
-        if (!detail::kind_known(m.kind()))
-            return m.kind();
-        if (const std::uint8_t kind = unknown_member(m); kind != 0)
+    if (!detail::kind_known(t.kind()))
+        return t.kind();
+    for (std::uint16_t i = 0; i < t.count(); ++i)
+        if (const std::uint8_t kind = unknown_member(t.member(i)); kind != 0)
             return kind;
-    }
     return 0;
 }
 
@@ -529,12 +527,6 @@ std::unique_ptr<Segment> Segment::attach(const std::string &name, const std::vec
     if (names.size() != impl->box.field_count())
         throw SchemaMismatch("segment '" + name + "' has " + std::to_string(impl->box.field_count()) +
                              " fields, the class declares " + std::to_string(names.size()));
-    // The header opens a field of a kind it does not know; this module can neither convert nor
-    // check its value.
-    for (std::uint16_t i = 0; i < impl->box.field_count(); ++i)
-        if (!detail::kind_known(impl->box.field(i).kind))
-            throw SchemaMismatch("segment '" + name + "' has a field of kind " +
-                                 std::to_string(impl->box.field(i).kind) + ", which this version cannot read");
     impl->bind();
     return std::unique_ptr<Segment>(new Segment(std::move(impl)));
 }
