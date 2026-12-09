@@ -558,26 +558,24 @@ TEST_CASE("data_waiting and space_waiting are back to 0 after a wait that was wo
 
 TEST_CASE(
     "freeing the waiter slot of a process killed inside a wait takes it out of data_waiting or space_waiting") {
-    // A reader waits for data in data_waiting, index 0 of the stream's sleeper counts, and a sender for space
-    // in space_waiting, index 1.
-    for (const int index : {0, 1}) {
-        CAPTURE(index);
-        const std::string name = unique(index == 0 ? "stream-dead-sleeper" : "stream-dead-space-sleeper");
-        stream st = make(name, 2);
-        stream_header &h = *static_cast<stream_header *>(st.base());
-        auto *base = static_cast<std::byte *>(st.base());
-        waiter_slot &s = *reinterpret_cast<waiter_slot *>(base + shape_of(h).waiters);
-        fake_dead_sleeper(s, index == 0 ? h.data_waiting : h.space_waiting, static_cast<std::uint8_t>(index));
+    int index = 0;
+    SUBCASE("a reader waiting for data in data_waiting, sleeper count 0") { index = 0; }
+    SUBCASE("a sender waiting for space in space_waiting, sleeper count 1") { index = 1; }
+    const std::string name = unique(index == 0 ? "stream-dead-sleeper" : "stream-dead-space-sleeper");
+    stream st = make(name, 2);
+    stream_header &h = *static_cast<stream_header *>(st.base());
+    auto *base = static_cast<std::byte *>(st.base());
+    waiter_slot &s = *reinterpret_cast<waiter_slot *>(base + shape_of(h).waiters);
+    fake_dead_sleeper(s, index == 0 ? h.data_waiting : h.space_waiting, static_cast<std::uint8_t>(index));
 
-        auto reader = st.reader(read_mode::lossless, start_at::newest);
-        REQUIRE(reader);
-        CHECK(detail::atomic(h.data_waiting).load() == 0);
-        CHECK(detail::atomic(h.space_waiting).load() == 0);
-        CHECK(s.asleep_on == 0);
-        // The reader claimed the freed slot.
-        CHECK(detail::owner_word::from_bits(s.owner).pid() == detail::current_pid());
-        static_cast<void>(unlink(name));
-    }
+    auto reader = st.reader(read_mode::lossless, start_at::newest);
+    REQUIRE(reader);
+    CHECK(detail::atomic(h.data_waiting).load() == 0);
+    CHECK(detail::atomic(h.space_waiting).load() == 0);
+    CHECK(s.asleep_on == 0);
+    // The reader claimed the freed slot.
+    CHECK(detail::owner_word::from_bits(s.owner).pid() == detail::current_pid());
+    static_cast<void>(unlink(name));
 }
 
 #ifndef _WIN32
