@@ -382,13 +382,13 @@ struct bounded_lookup {
     std::uint32_t at = 0;
 };
 
-// Looks key up in field, of type t of the given kind: status::range for another kind, a field or key of
-// another size, status::corrupt for a length above the capacity, status::os when the copy of key cannot be
-// allocated.
+// Looks key up in field, of type t of the given kind: status::range for another kind, a type holding a kind
+// this header does not know, a field or key of another size, status::corrupt for a length above the capacity,
+// status::os when the copy of key cannot be allocated.
 inline result<bounded_lookup> look_up(std::span<const std::byte> field, const type_view &t, std::uint8_t kind,
                                       std::span<const std::byte> key) noexcept {
     const type_view key_type = t.member(0);
-    if (t.kind() != kind || field.size() != t.size() || key.size() != key_type.size())
+    if (t.kind() != kind || t.holds_unknown() || field.size() != t.size() || key.size() != key_type.size())
         return unexpected(status::range);
     bounded_lookup out;
     out.length = load<std::uint32_t>(field, 0);
@@ -441,7 +441,8 @@ inline void erase_slot(std::span<std::byte> field, const type_view &t, const bou
 // naive time or datetime 0. An element, key or value Python's encoder cannot write, such as a presence byte
 // of 2 or a str longer than its capacity, counts as one Python refuses. A type of another kind, or a field,
 // element, key or value of another size than the type gives, is status::range; a length above the capacity is
-// status::corrupt; a copy of the element or key that cannot be allocated is status::os.
+// status::corrupt; a copy of the element or key that cannot be allocated is status::os. A set or dict holding
+// a kind this header does not know is status::range for every helper.
 
 // Adds element when no equal element is stored; false when one is. status::range when the set is
 // full or the element is one Python refuses: a NaN, a NaT, an aware time.

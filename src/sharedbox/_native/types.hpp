@@ -81,6 +81,8 @@ public:
 
     const std::string &table() const { return table_; }
     const detail::type_ref &field(std::uint32_t index) const;
+    /// The field's entry, its span set from its type, as a segment's field table holds it.
+    const stored_field &entry(std::uint32_t index) const;
     const std::string &label(std::uint32_t index) const;
 
     /// The bytes to store for value in field index, held in buffer or in value; for a list, set or dict

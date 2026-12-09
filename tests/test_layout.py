@@ -1,10 +1,11 @@
 from dataclasses import KW_ONLY, dataclass
+from decimal import Decimal
 from typing import Annotated, Any, ClassVar
 
 import numpy as np
 import pytest
 
-from sharedbox import SharedBox
+from sharedbox import DType, MaxShape, Shape, SharedBox
 from sharedbox._layout import Capacity, build_layout, class_identity
 
 
@@ -56,6 +57,70 @@ def test_record_members_are_placed_in_declared_order() -> None:
     assert [m.offset for m in small.members] == [0, 4, 8]
     assert small.size == 12
     assert layout.record_size == 24
+
+
+@pytest.mark.parametrize("kind", [str, bytes, Decimal])
+@pytest.mark.parametrize(
+    ("capacity", "size"), [(1, 8), (5, 12), (8, 12), (9, 16), (1 << 20, (1 << 20) + 4)]
+)
+def test_text_takes_its_capacity_rounded_to_four(
+    kind: type, capacity: int, size: int
+) -> None:
+    """Size a str, bytes and Decimal at round_up(4 + capacity, 4)."""
+
+    One = type(
+        "One",
+        (),
+        {
+            "__annotations__": {
+                "value": Annotated[kind, Capacity(capacity)],
+                "after": np.int8,
+            }
+        },
+    )
+    layout = build_layout(One)
+    assert layout.by_name["after"].offset == size
+    assert layout.fields[0].capacity == capacity
+
+
+class Rounded:
+    a: np.int8
+    b: Annotated[str, Capacity(5)]
+    c: np.int16
+
+
+def test_members_follow_a_rounded_str() -> None:
+    """Place int8, str of capacity 5 and int16 at 0, 4 and 16, in a box record of 24 bytes, a multiple of 8."""
+    layout = build_layout(Rounded)
+    assert [f.offset for f in layout.fields] == [0, 4, 16]
+    assert layout.record_size == 24
+
+
+def test_max_array_rounds_to_64() -> None:
+    """Size a float64 MaxShape(3) array at 128 bytes."""
+
+    class Grown:
+        data: Annotated[np.ndarray, MaxShape((3,)), DType("float64")]
+
+    assert build_layout(Grown).record_size == 128
+
+
+@dataclass(frozen=True)
+class Ruler:
+    marks: Annotated[np.ndarray, Shape((3,)), DType("float32")]
+    after: int
+
+
+def test_fixed_array_keeps_its_data_size() -> None:
+    """Place a float32 Shape((3,)) array at size 12 with an int after it at 16, in a record of alignment 64 and size 64."""
+
+    class Holder:
+        ruler: Ruler
+
+    ruler = build_layout(Holder).by_name["ruler"].type
+    assert ruler is not None
+    assert [(m.offset, m.type.size) for m in ruler.members] == [(0, 12), (16, 8)]
+    assert (ruler.alignment, ruler.size) == (64, 64)
 
 
 def test_check_refuses_what_a_write_would() -> None:

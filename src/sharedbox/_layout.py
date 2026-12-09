@@ -758,7 +758,7 @@ def build_layout(cls: type, identity: str | None = None) -> Layout:
                 i,
                 cast(Kind, spec.kind),
                 offsets[i],
-                spec.entry_low,
+                spec.field_capacity,
                 f"{cls.__qualname__}.{name}",
                 type=spec,
                 description=description,

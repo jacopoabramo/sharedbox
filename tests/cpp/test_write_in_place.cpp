@@ -91,7 +91,7 @@ TEST_CASE("begin_write hands out the whole of a max_array field") {
     REQUIRE(h.has_value());
     const auto w = h->begin_write(0, seconds(1.0));
     REQUIRE(w.has_value());
-    CHECK(w->bytes.size() == 64 + 4 * 3 * 2);
+    CHECK(w->bytes.size() == 128);
     h->end_write(*w);
     CHECK(h->begin_write(1, seconds(1.0)).error().code == status::range);
     static_cast<void>(unlink(name));

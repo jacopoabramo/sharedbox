@@ -324,22 +324,31 @@ def test_a_stream_of_a_newer_minor_meets_this_version(unique_name: str) -> None:
             again.__sharedbox_stream__(max_version=(major, minor))
 
 
-def test_a_box_max_version_takes_the_format_major(unique_name: str) -> None:
-    """Return a capsule for major 2 and refuse any other major with BufferError."""
-    with Frame.create(unique_name) as box:
-        box.__sharedbox_box__(max_version=(2, 0))
-        box.__sharedbox_box__(max_version=(2, 7))
-        with pytest.raises(BufferError, match="layout 2.0"):
-            box.__sharedbox_box__(max_version=(3, 0))
-
-
-def test_a_stream_max_version_takes_the_format_major(unique_name: str) -> None:
-    """Return a capsule for major 2 and refuse any other major with BufferError."""
-    with SharedStream.create(int, unique_name, capacity=2) as stream:
-        stream.__sharedbox_stream__(max_version=(2, 0))
-        stream.__sharedbox_stream__(max_version=(2, 7))
-        with pytest.raises(BufferError, match="layout 2.0"):
-            stream.__sharedbox_stream__(max_version=(3, 0))
+@pytest.mark.parametrize(
+    ("kind", "make", "method"),
+    [
+        ("box", Frame.create, "__sharedbox_box__"),
+        (
+            "stream",
+            lambda name: SharedStream.create(int, name, capacity=2),
+            "__sharedbox_stream__",
+        ),
+    ],
+)
+def test_max_version_takes_the_format_major(
+    unique_name: str,
+    kind: str,
+    make: Callable[[str], Frame | SharedStream[int, Any]],
+    method: str,
+) -> None:
+    """Return a box's or a stream's capsule for major 2 and refuse any other major with BufferError."""
+    segment = make(unique_name)
+    take = getattr(segment, method)
+    with segment:
+        take(max_version=(2, 0))
+        take(max_version=(2, 7))
+        with pytest.raises(BufferError, match=f"{kind} .* has format 2.0"):
+            take(max_version=(3, 0))
 
 
 def test_a_c_library_keeps_the_box_after_close_and_unlink(

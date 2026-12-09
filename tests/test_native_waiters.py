@@ -1,5 +1,3 @@
-import contextlib
-import mmap
 import multiprocessing as mp
 import os
 import queue
@@ -9,14 +7,12 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Generator
 from multiprocessing.queues import Queue
-from multiprocessing.shared_memory import SharedMemory
 from multiprocessing.synchronize import Event
 
 import pytest
+from forged_open import raw_bytes, slots_offset
 from namespaces import own_pidns
-from os_names import os_name
 
 from sharedbox import SharedBox
 from sharedbox._layout import NativeField
@@ -29,26 +25,8 @@ SCHEMA = 0xAA17
 
 
 def slot_offset(slot: int, field_count: int = 1) -> int:
-    """Where a waiter slot starts in the mapping: after the header, field table and write counts."""
-    return 128 + field_count * 16 + slot * 32
-
-
-@contextlib.contextmanager
-def raw_bytes(name: str) -> Generator[memoryview, None, None]:
-    if sys.platform == "win32":
-        shm = SharedMemory(os_name(name))
-        try:
-            assert shm.buf is not None
-            yield shm.buf
-        finally:
-            shm.close()
-    else:
-        with (
-            open(f"/dev/shm/{os_name(name)}", "r+b") as file,
-            mmap.mmap(file.fileno(), 0) as mapping,
-            memoryview(mapping) as view,
-        ):
-            yield view
+    """Where a waiter slot starts in the mapping."""
+    return slots_offset(field_count) + slot * 32
 
 
 WAITERS_OFFSET = 80

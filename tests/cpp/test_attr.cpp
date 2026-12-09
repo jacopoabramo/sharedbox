@@ -35,8 +35,8 @@ constexpr std::int64_t rounds = 100000;
 constexpr std::uint64_t server_start_at = 24;
 
 status parse(const table_builder &t, type_table &table) {
-    const std::uint32_t entry = entry_of(kind_attr, 0);
-    return table.parse(t.span(), {&entry, 1}, true);
+    stored_field entry = entry_of(kind_attr, 0);
+    return table.parse_filling(t.span(), {&entry, 1});
 }
 
 status parse(const table_builder &t) {
@@ -167,21 +167,23 @@ TEST_CASE("an attr description parses with the size of its parts") {
     SUBCASE("a timed as an argument") {
         table_builder t = attr(std::nullopt, {{kind_int, 16}}, attr_request);
         const table_builder inner = timed(kind_int, 8);
-        t.patch(20, entry_of(kind_timed, static_cast<std::uint32_t>(t.bytes.size())));
+        t.patch_kind(16, kind_timed);
+        t.patch_extra(16, static_cast<std::uint32_t>(t.bytes.size()));
         t.bytes.insert(t.bytes.end(), inner.bytes.begin(), inner.bytes.end());
         CHECK(parse(t) == status::corrupt);
     }
     SUBCASE("a timed as T") {
         table_builder t = attr({{kind_int, 16}}, {}, 0);
         const table_builder inner = timed(kind_int, 8);
-        t.patch(20, entry_of(kind_timed, static_cast<std::uint32_t>(t.bytes.size())));
+        t.patch_kind(16, kind_timed);
+        t.patch_extra(16, static_cast<std::uint32_t>(t.bytes.size()));
         t.bytes.insert(t.bytes.end(), inner.bytes.begin(), inner.bytes.end());
         CHECK(parse(t) == status::corrupt);
     }
     SUBCASE("an attr as a member of a record") {
         table_builder t;
         t.head(kind_record, 1, 1192);
-        t.entry(0, kind_attr, 24);
+        t.entry(0, kind_attr, 32);
         t.name("a");
         t.pad();
         const table_builder inner = int_request();
@@ -195,7 +197,7 @@ TEST_CASE("an attr description parses with the size of its parts") {
     }
     SUBCASE("an argument that does not start at 48") {
         table_builder t = int_request();
-        t.patch(24, 56);
+        t.patch(16 + sizeof(stored_field) + offsetof(stored_field, offset), 56);
         CHECK(parse(t) == status::corrupt);
     }
     SUBCASE("a head size that is not the layout size") {
@@ -215,8 +217,8 @@ TEST_CASE("an attr description parses with the size of its parts") {
         t.name("a");
         t.pad();
         type_table other;
-        const std::uint32_t entry = entry_of(kind_record, 0);
-        CHECK(other.parse(t.span(), {&entry, 1}, true) == status::corrupt);
+        stored_field entry = entry_of(kind_record, 0);
+        CHECK(other.parse_filling(t.span(), {&entry, 1}) == status::corrupt);
     }
     SUBCASE("an item of a stream") {
         const table_builder t = int_request();

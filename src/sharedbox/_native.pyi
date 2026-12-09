@@ -1547,7 +1547,6 @@ class Stream:
     def create(
         name: str,
         types: Types,
-        entry: int,
         schema_hash: int,
         capacity: int,
         max_readers: int,
@@ -1556,6 +1555,8 @@ class Stream:
         metadata_versions: int = 64,
     ) -> Stream:
         """Create the stream, with `metadata` as metadata version 1 when given.
+
+        The item is field 0 of `types`.
 
         Parameters
         ----------
@@ -1572,7 +1573,7 @@ class Stream:
             `metadata_versions` make no metadata area.
         """
     @staticmethod
-    def attach(name: str, types: Types, entry: int, schema_hash: int) -> Stream: ...
+    def attach(name: str, types: Types, schema_hash: int) -> Stream: ...
     @property
     def name(self) -> str: ...
     @property

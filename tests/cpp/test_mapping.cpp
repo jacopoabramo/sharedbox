@@ -93,7 +93,7 @@ TEST_CASE("checks on open") {
     CHECK(forged(h.record, 2248u) == status::corrupt);
     // Aligned, but the record starts where the mapping ends.
     CHECK(forged(h.record, 4096u) == status::corrupt);
-    // 64-byte aligned, but inside the waiter slots, which end at 2208.
+    // 64-byte aligned, but inside the waiter slots, which end at 2224.
     CHECK(forged(h.record, 2176u) == status::corrupt);
     CHECK(forged(h.record_size, 4096u - 2240u + 1u) == status::corrupt);
     CHECK(forged(h.common.size, std::uint64_t{8192}) == status::corrupt);
@@ -105,9 +105,9 @@ TEST_CASE("checks on open") {
     CHECK(forged(table[1].offset, 16u) == status::corrupt);
     // Moved to 4: aligned for bytes, but it overlaps the int field.
     CHECK(forged(table[1].offset, 4u) == status::corrupt);
-    // Kind 5 is a reference, which holds 256 bytes; a capacity of 0 is refused.
-    CHECK(forged(table[1].capacity_and_kind, 16u | 5u << 24) == status::corrupt);
-    CHECK(forged(table[1].capacity_and_kind, 0u | 4u << 24) == status::corrupt);
+    // Kind 5 is a reference, which holds 256 bytes and no capacity; a capacity of 0 is refused.
+    CHECK(forged(table[1].kind, std::uint8_t{5}) == status::corrupt);
+    CHECK(forged(table[1].extra, 0u) == status::corrupt);
     CHECK(open_status(name) == status::ok);
     h.common.layout_minor = 7;
     auto newer = handle::open(name, seconds(1.0));
@@ -231,10 +231,12 @@ TEST_CASE("open accepts a kind it does not know") {
     REQUIRE(owner.has_value());
     auto *table = reinterpret_cast<sharedbox::stored_field *>(static_cast<std::byte *>(owner->base()) + 128);
     // Kind 24 at offset 9: open asks no alignment of a kind it does not know.
-    table[1] = {9u, 16u | 24u << 24};
+    table[1] = {9u, 16u, 24, 0, 0, 0};
     auto opened = handle::open(name, seconds(1.0));
     REQUIRE(opened.has_value());
     CHECK((opened->field(1).kind == 24 && opened->field(1).offset == 9 && opened->field(1).capacity == 16));
+    CHECK(opened->field_type(1).holds_unknown());
+    CHECK_FALSE(opened->field_type(0).holds_unknown());
     const char text[16] = "opaque bytes";
     const sharedbox::value value{1, std::as_bytes(std::span(text))};
     const auto written = opened->write({&value, 1}, seconds(1.0));
@@ -257,7 +259,7 @@ TEST_CASE("open accepts a kind it does not know") {
     }
     delete capsule;
     // 17 bytes from offset 16 end past the 32-byte record.
-    table[1] = {16u, 17u | 9u << 24};
+    table[1] = {16u, 17u, 24, 0, 0, 0};
     CHECK(open_status(name) == status::corrupt);
     static_cast<void>(sharedbox::unlink(name));
 }

@@ -4,17 +4,42 @@
 #include <sharedbox/sharedbox.hpp>
 
 #include <algorithm>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+// A kind this header does not know, below the described kinds, as a newer sharedbox might write one.
+inline constexpr std::uint8_t unknown_kind = 30;
+// A kind this header does not know among the described kinds, whose description is never read.
+inline constexpr std::uint8_t unknown_described_kind = 80;
+
+// The stored entry of a fixed or prefixed kind at offset: low is its size or capacity, which gives its span. A
+// described kind takes low as its description's offset and leaves its span 0, for parse_filling or
+// table_builder::span to fill in; a kind this header does not know takes low as its size, at the alignment
+// 2 ** align_log2.
+inline sharedbox::stored_field entry_of(std::uint8_t kind, std::uint32_t low, std::uint32_t offset = 0,
+                                        std::uint8_t align_log2 = 0) {
+    using namespace sharedbox::detail;
+    if (!kind_known(kind))
+        return {offset, low, kind, align_log2, 0, 0};
+    if (described(kind))
+        return {offset, 0, kind, 0, 0, low};
+    if (prefixed(kind))
+        return {offset, static_cast<std::uint32_t>(round_up(4 + std::uint64_t{low}, 4)), kind, 2, 0, low};
+    return {offset, low, kind, static_cast<std::uint8_t>(std::countr_zero(kind_alignment(kind))), 0, 0};
+}
+
 struct table_builder {
     std::vector<std::byte> bytes;
+    // Where each entry written with entry() starts, so span() can fill in the spans of described kinds.
+    std::vector<std::size_t> entries;
 
     template <class T> void put(const T &value) {
         const auto *p = reinterpret_cast<const std::byte *>(&value);
@@ -26,30 +51,97 @@ struct table_builder {
         put(sharedbox::type_head{kind, flags, count, size});
         return at;
     }
+    // The capacity of a list, set or dict, padded to 8 bytes.
+    void capacity(std::uint32_t elements) {
+        put(elements);
+        put(std::uint32_t{0});
+    }
     void name(std::string_view text) {
         put(static_cast<std::uint16_t>(text.size()));
         for (const char c : text)
             bytes.push_back(static_cast<std::byte>(c));
     }
-    // An entry: an offset within the parent, then the kind and a size, capacity or description offset.
-    void entry(std::uint32_t offset, std::uint8_t kind, std::uint32_t low) {
-        put(offset);
-        put(low | std::uint32_t{kind} << sharedbox::kind_shift);
+    // Writes an entry, as entry_of gives it, and returns where it starts. The span of a described kind is filled
+    // in by span(), from the description at extra once that is written.
+    std::size_t entry(std::uint32_t offset, std::uint8_t kind, std::uint32_t low, std::uint8_t align_log2 = 0) {
+        const std::size_t at = bytes.size();
+        entries.push_back(at);
+        put(entry_of(kind, low, offset, align_log2));
+        return at;
     }
     void pad() {
         while (bytes.size() % 8 != 0)
             bytes.push_back(std::byte{0});
     }
-    // Overwrites the u32 at offset, for an entry whose description is written after it.
+    // Overwrites the u32 at offset, such as a head's size.
     void patch(std::size_t offset, std::uint32_t value) {
         std::memcpy(bytes.data() + offset, &value, sizeof value);
     }
-    std::span<const std::byte> span() const { return bytes; }
-};
+    // Sets the extra of the entry at entry_at, such as the offset of a description written after it.
+    void patch_extra(std::size_t entry_at, std::uint32_t value) {
+        patch(entry_at + offsetof(sharedbox::stored_field, extra), value);
+    }
+    void patch_kind(std::size_t entry_at, std::uint8_t kind) {
+        bytes[entry_at + offsetof(sharedbox::stored_field, kind)] = std::byte{kind};
+    }
+    // The table with the span of each described entry set from its description: the head's size, and the
+    // alignment its kind and its members give. Entries are filled from the last, so the entries inside a
+    // description are filled before the entry that points at it.
+    std::span<const std::byte> span() const {
+        filled = bytes;
+        std::vector<std::size_t> order = entries;
+        std::sort(order.begin(), order.end(), std::greater<>());
+        for (const std::size_t at : order) {
+            sharedbox::stored_field e;
+            std::memcpy(&e, filled.data() + at, sizeof e);
+            if (!sharedbox::detail::described(e.kind) || !sharedbox::detail::kind_known(e.kind) ||
+                std::uint64_t{e.extra} + 8 > filled.size())
+                continue;
+            sharedbox::type_head h;
+            std::memcpy(&h, filled.data() + e.extra, sizeof h);
+            e.size = h.size;
+            e.align_log2 = align_log2_at(e.extra, h);
+            std::memcpy(filled.data() + at, &e, sizeof e);
+        }
+        return filled;
+    }
 
-inline std::uint32_t entry_of(std::uint8_t kind, std::uint32_t low) {
-    return low | std::uint32_t{kind} << sharedbox::kind_shift;
-}
+private:
+    std::uint8_t align_log2_at(std::uint32_t at, const sharedbox::type_head &h) const {
+        using namespace sharedbox;
+        std::uint8_t a = 0;
+        std::size_t members = std::size_t{at} + 8;
+        switch (h.kind) {
+        case kind_enum:
+        case kind_literal:
+            return 1;
+        case kind_flag:
+            return 3;
+        case kind_array:
+        case kind_max_array:
+            return 6;
+        case kind_timed:
+            a = 3;
+            break;
+        case kind_attr:
+            a = 3;
+            members += 8;
+            break;
+        case kind_list:
+        case kind_set:
+        case kind_dict:
+            a = 2;
+            members += 8;
+            break;
+        default:
+            break;
+        }
+        for (std::size_t i = 0; i < h.count && members + 16 * i + 16 <= filled.size(); ++i)
+            a = (std::max)(a, static_cast<std::uint8_t>(filled[members + 16 * i + 9]));
+        return a;
+    }
+    mutable std::vector<std::byte> filled;
+};
 
 // A max_array description of uint16 at most 2048 x 2048, or of the given dimensions and head size.
 inline void max_array(table_builder &t, std::vector<std::uint64_t> dims = {2048, 2048}, std::uint32_t size = 0,
@@ -57,7 +149,8 @@ inline void max_array(table_builder &t, std::vector<std::uint64_t> dims = {2048,
     std::uint64_t data = 2;
     for (const std::uint64_t d : dims)
         data *= d;
-    t.head(sharedbox::kind_max_array, 0, size != 0 ? size : static_cast<std::uint32_t>(64 + data));
+    t.head(sharedbox::kind_max_array, 0,
+           size != 0 ? size : static_cast<std::uint32_t>(sharedbox::detail::round_up(64 + data, 64)));
     t.put(sharedbox::dl_dtype{1, 16, 1});
     t.put(static_cast<std::uint8_t>(dims.size()));
     t.put(reserved);
@@ -75,15 +168,14 @@ inline table_builder around_max_array(std::uint8_t kind) {
     const bool first = kind == sharedbox::kind_record || kind == sharedbox::kind_tuple;
     t.head(kind, 1, first ? data : 64 + data);
     if (kind == sharedbox::kind_list)
-        t.put(std::uint32_t{1});
-    const std::size_t entry = t.bytes.size();
-    t.entry(first ? 0 : 64, sharedbox::kind_max_array, 0);
+        t.capacity(1);
+    const std::size_t entry = t.entry(first ? 0 : 64, sharedbox::kind_max_array, 0);
     if (kind == sharedbox::kind_record)
         t.name("a");
     t.pad();
     const auto at = static_cast<std::uint32_t>(t.bytes.size());
     max_array(t);
-    t.patch(entry + 4, entry_of(sharedbox::kind_max_array, at));
+    t.patch_extra(entry, at);
     return t;
 }
 
@@ -110,8 +202,7 @@ inline void timed_around(table_builder &t, std::uint8_t kind) {
     t.head(sharedbox::kind_timed, 1,
            static_cast<std::uint32_t>(
                sharedbox::detail::round_up(sharedbox::detail::round_up(member, 8) + 8, alignment)));
-    const std::size_t entry = t.bytes.size();
-    t.entry(0, kind, 0);
+    const std::size_t entry = t.entry(0, kind, 0);
     const auto at = static_cast<std::uint32_t>(t.bytes.size());
     if (record) {
         t.head(sharedbox::kind_record, 1, member);
@@ -121,12 +212,12 @@ inline void timed_around(table_builder &t, std::uint8_t kind) {
     } else {
         max_array(t);
     }
-    t.patch(entry + 4, entry_of(kind, at));
+    t.patch_extra(entry, at);
 }
 
 // An attr description (kind 76) of an optional value type T and fixed-kind arguments, each a kind and a
 // capacity, with the offsets and the size the layout gives for the flags. A test forges one by patching the
-// bytes: the head size at 4, the argument count at 8, entry i at 16 + 8 * i, which is T first when there is
+// bytes: the head size at 4, the argument count at 8, entry i at 16 + 16 * i, which is T first when there is
 // one and then the arguments.
 inline table_builder attr(std::optional<std::pair<std::uint8_t, std::uint32_t>> value,
                           std::vector<std::pair<std::uint8_t, std::uint32_t>> arguments, std::uint8_t flags) {

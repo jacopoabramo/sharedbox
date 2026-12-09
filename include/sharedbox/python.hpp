@@ -25,14 +25,11 @@ struct kind_names {
     const char *capsule;
     const char *used;
     const char *noun;
-    std::uint16_t major;
-    std::uint16_t minor;
 };
 
-inline constexpr kind_names box_names{"__sharedbox_box__", "sharedbox_box", "used_sharedbox_box", "box",
-                                      layout_major,        layout_minor};
-inline constexpr kind_names stream_names{
-    "__sharedbox_stream__", "sharedbox_stream", "used_sharedbox_stream", "stream", layout_major, layout_minor};
+inline constexpr kind_names box_names{"__sharedbox_box__", "sharedbox_box", "used_sharedbox_box", "box"};
+inline constexpr kind_names stream_names{"__sharedbox_stream__", "sharedbox_stream", "used_sharedbox_stream",
+                                         "stream"};
 
 // Calls the dunder with max_version and returns the capsule, or nullptr with an exception set.
 inline PyObject *call_dunder(PyObject *obj, const kind_names &names) {
@@ -51,7 +48,7 @@ inline PyObject *call_dunder(PyObject *obj, const kind_names &names) {
         }
         return nullptr;
     }
-    PyObject *capsule = PyObject_CallFunction(method, "((HH))", names.major, names.minor);
+    PyObject *capsule = PyObject_CallFunction(method, "((HH))", layout_major, layout_minor);
     Py_DECREF(method);
     return capsule;
 }

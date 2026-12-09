@@ -196,10 +196,12 @@ version 2.0, from offset 0:
   `types_size`, `metadata_size` and `metadata` (the offset of the
   metadata area, 0 for none); last `metadata_head`, the newest metadata
   version, 0 for none, which each add changes. The header is 128 bytes.
-- The tail: `field_count` field table entries of 8 bytes (`u32 offset`,
-  `u32 capacity_and_kind`: top 8 bits the kind code, the low 24 the
-  capacity or size, or for kinds 64 and up the offset of the field's
-  description), one `u64` write count per field, then `waiter_slots` slots
+- The tail: `field_count` field table entries of 16 bytes
+  (`stored_field`: `u32 offset`, `u32 size`, `u8 kind`, `u8 align_log2`,
+  `u16 reserved`, `u32 extra`; size and alignment are the span, `extra`
+  the capacity of a `str`, `bytes` or `decimal`, the description's offset
+  for kinds 64 and up, else 0; entries inside descriptions have the same
+  shape), one `u64` write count per field, then `waiter_slots` slots
   of 32 bytes (`owner_start`, `owner_pidns`, `owner_pid`, `interrupt`,
   `asleep_on`: the offset of the count the slot's current wait added 1 to,
   which freeing a dead owner's slot takes back), then the description
@@ -210,7 +212,11 @@ version 2.0, from offset 0:
   76, an attribute, a box field only, holding the request part, the value
   part with `published` and the setpoint; 77, a value with an
   `i64` timestamp in ns, wherever a record may go, its timestamp `-2**63`
-  replaced by the time of the write).
+  replaced by the time of the write). A kind the reader does not know, as a
+  field, a stream item or a member at any depth, opens as opaque bytes of
+  its entry's span and its description is never read; C++ reads it and
+  refuses to write it (`status::range`, `stream::sender` included), and
+  the Python extension refuses the segment with `SchemaMismatchError`.
 - The record, at a multiple of 64. `record + record_size <= 2**32 - 4096`.
 - The metadata area, when `metadata` is not 0, at the first multiple of 64
   after the record, `metadata + metadata_size <= 2**32 - 4096`: a 64-byte
@@ -231,7 +237,8 @@ a core major of 1 where the format major now sits.
 `sizeof` and `offsetof`.
 
 A stream's segment starts with a 256-byte header: the common line, a line
-of geometry written once, the sender's line and the readers' line. Then
+of geometry written once (the item's `stored_field` entry at 80, offset 0),
+the sender's line and the readers' line. Then
 come a 64-byte entry per reader, the waiter slots, `capacity` slots each
 holding a `seq` and one item, the description table, and the metadata
 area laid out as a box's. The stream layout keeps `metadata_size` and
@@ -245,7 +252,9 @@ specification is in `docs/reference/segment-layout.md`.
 
 Fields and record members are placed in declared order, each starting at
 the next multiple of its own alignment, as a C compiler places a struct's
-members. The native module converts
+members. A `str`, `bytes` or `decimal` takes `round_up(4 + capacity, 4)`
+bytes and a `max_array` `round_up(64 + data, 64)`; the capacity stays the
+write limit and the entry's `extra` holds it. The native module converts
 values to and from these bytes; nothing is pickled. Everything is
 little-endian. `docs/reference/segment-layout.md` gives every kind and its
 bytes.

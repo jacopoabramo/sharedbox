@@ -37,9 +37,11 @@ struct stream_header {
     common_header common;
     std::uint64_t capacity;
     std::uint64_t slot_size;
-    std::uint8_t reserved1[24];
+    // The item's entry, as a box's field table holds one, at offset 0.
+    stored_field item;
+    std::uint8_t reserved1[8];
     std::uint32_t types_size;
-    std::uint32_t item_entry;
+    std::uint32_t reserved2;
     std::uint32_t max_readers;
     // Bytes of the metadata area, 0 for none.
     std::uint32_t metadata_size;
@@ -79,10 +81,10 @@ static_assert(std::is_standard_layout_v<stream_header> && std::is_trivially_copy
 static_assert(std::is_standard_layout_v<reader_entry> && std::is_trivially_copyable_v<reader_entry>);
 static_assert(sizeof(stream_header) == stream_header_size && alignof(stream_header) == 8);
 static_assert(offsetof(stream_header, common) == 0 && offsetof(stream_header, capacity) == 64 &&
-              offsetof(stream_header, slot_size) == 72 && offsetof(stream_header, reserved1) == 80 &&
-              offsetof(stream_header, types_size) == 104 && offsetof(stream_header, item_entry) == 108 &&
-              offsetof(stream_header, max_readers) == 112 && offsetof(stream_header, metadata_size) == 116 &&
-              offsetof(stream_header, metadata) == 120);
+              offsetof(stream_header, slot_size) == 72 && offsetof(stream_header, item) == 80 &&
+              offsetof(stream_header, reserved1) == 96 && offsetof(stream_header, types_size) == 104 &&
+              offsetof(stream_header, reserved2) == 108 && offsetof(stream_header, max_readers) == 112 &&
+              offsetof(stream_header, metadata_size) == 116 && offsetof(stream_header, metadata) == 120);
 static_assert(offsetof(stream_header, write_pos) == 128 && offsetof(stream_header, sender_start) == 136 &&
               offsetof(stream_header, sender_pidns) == 144 && offsetof(stream_header, sender_pid) == 152 &&
               offsetof(stream_header, state) == 156 && offsetof(stream_header, data_word) == 160 &&
@@ -194,6 +196,9 @@ struct stream_state {
     std::uint16_t layout_minor = 0;
     // Whether the item is, or holds, a timed value.
     bool stamps = false;
+    // Whether the item is, or holds, a kind this header does not know: readers receive its bytes, and
+    // sender() refuses it.
+    bool opaque = false;
     // The metadata area, nullptr for none, and the copy of its first line that open checked.
     std::byte *metadata = nullptr;
     metadata_line metadata_first{};
@@ -232,20 +237,16 @@ inline std::unique_ptr<stream_state> make_stream_state(std::string_view name,
 }
 
 // Checks the item type of h, which passed the geometry check, and points s into the segment at segment,
-// which s.map or s.foreign keeps mapped. status::unsupported for an item of a kind this header does not
-// know, or holding one, and status::corrupt for a slot size that does not fit the item.
+// which s.map or s.foreign keeps mapped. status::corrupt for a slot size that does not fit the item.
 inline status bind_stream(stream_state &s, void *segment, const stream_header &h) noexcept {
     auto *base = static_cast<std::byte *>(segment);
     const std::byte *bytes = base;
-    const std::uint32_t entry = h.item_entry;
     stream_shape shape;
-    if (!stream_shape_of(h.capacity, h.slot_size, h.max_readers, h.types_size, shape))
+    if (h.item.offset != 0 || !stream_shape_of(h.capacity, h.slot_size, h.max_readers, h.types_size, shape))
         return status::corrupt;
-    if (const status rc = s.types.parse({bytes + shape.types, h.types_size}, {&entry, 1}, true); rc != status::ok)
+    if (const status rc = s.types.parse({bytes + shape.types, h.types_size}, {&h.item, 1}); rc != status::ok)
         return rc;
     const type_ref &item = s.types.field(0);
-    if (!kind_known(item.kind))
-        return status::unsupported;
     if (item.kind == kind_attr || round_up(item_start(item.alignment) + item.size, 64) != h.slot_size)
         return status::corrupt;
     metadata_line line{};
@@ -264,6 +265,7 @@ inline status bind_stream(stream_state &s, void *segment, const stream_header &h
     s.item_offset = item_start(item.alignment);
     s.item_size = item.size;
     s.stamps = item.node != no_node && s.types.node(item.node).timed;
+    s.opaque = s.types.holds_unknown(item);
     s.size = h.common.size;
     s.schema_hash = h.common.schema_hash;
     s.create_id = h.common.create_id;
@@ -592,12 +594,12 @@ public:
     }
     ~stream() { delete s_; }
 
-    // Creates a stream of capacity slots whose item is described by item_entry (capacity_and_kind, as a
-    // box field's) and types; status::range for a shape it cannot lay out. metadata asks for a metadata
+    // Creates a stream of capacity slots whose item is described by item, an entry at offset 0 whose span
+    // create sets, and types; status::range for a shape it cannot lay out. metadata asks for a metadata
     // area, placed after the description table, whose version 1 is metadata.initial when that is not
     // empty, in force from position 0.
     [[nodiscard]] static result<stream> create(std::string_view name, std::span<const std::byte> types,
-                                               std::uint32_t item_entry, std::uint64_t capacity,
+                                               const stored_field &item, std::uint64_t capacity,
                                                std::uint32_t max_readers, std::uint64_t schema_hash,
                                                const metadata_spec &metadata = {});
     // Opens the stream called name, waiting up to timeout for a creator that has not finished. The caller
@@ -631,7 +633,8 @@ public:
     void *base() const noexcept { return s_->hdr; }
     std::uint64_t size() const noexcept { return s_->size; }
     // Claims the sender for this process: status::busy while another sender is held, status::ended once a
-    // sender has closed the stream, status::no_slot when no waiter slot is free.
+    // sender has closed the stream, status::no_slot when no waiter slot is free, status::range for an item
+    // that is, or holds, a kind this header does not know.
     [[nodiscard]] result<stream_sender> sender();
     // Opens a reader starting at the newest item or the oldest the ring still holds: status::no_slot when
     // max_readers are open.
@@ -666,19 +669,21 @@ private:
 };
 
 inline result<stream> stream::create(std::string_view name, std::span<const std::byte> types,
-                                     std::uint32_t item_entry, std::uint64_t capacity, std::uint32_t max_readers,
+                                     const stored_field &item, std::uint64_t capacity, std::uint32_t max_readers,
                                      std::uint64_t schema_hash, const metadata_spec &metadata) {
     if (!detail::name_ok(name) || capacity < min_stream_capacity || max_readers == 0 ||
-        max_readers > max_stream_readers || types.size() > max_types_size || types.size() % 8 != 0)
+        max_readers > max_stream_readers || types.size() > max_types_size || types.size() % 8 != 0 ||
+        item.offset != 0)
         return unexpected(status::range);
     detail::type_table parsed;
+    stored_field entry = item;
     // A table the caller built wrong is its mistake, status::range; running out of memory is not.
-    if (const status rc = parsed.parse(types, {&item_entry, 1}, true); rc != status::ok)
+    if (const status rc = parsed.parse_filling(types, {&entry, 1}); rc != status::ok)
         return unexpected(rc == status::os ? status::os : status::range);
-    const detail::type_ref &item = parsed.field(0);
-    if (!detail::kind_known(item.kind) || item.kind == kind_attr)
+    const detail::type_ref &type = parsed.field(0);
+    if (parsed.holds_unknown(type) || type.kind == kind_attr)
         return unexpected(status::range);
-    const std::uint64_t slot_size = detail::round_up(detail::item_start(item.alignment) + item.size, 64);
+    const std::uint64_t slot_size = detail::round_up(detail::item_start(type.alignment) + type.size, 64);
     const auto types_size = static_cast<std::uint32_t>(types.size());
     detail::stream_shape shape;
     if (!detail::stream_shape_of(capacity, slot_size, max_readers, types_size, shape))
@@ -717,7 +722,7 @@ inline result<stream> stream::create(std::string_view name, std::span<const std:
     h.capacity = capacity;
     h.slot_size = slot_size;
     h.types_size = types_size;
-    h.item_entry = item_entry;
+    h.item = entry;
     h.max_readers = max_readers;
     h.metadata_size = static_cast<std::uint32_t>(plan->area_size);
     h.metadata = area_at;
@@ -851,6 +856,8 @@ inline sbx_handle *stream::to_capsule() && {
 inline result<stream_sender> stream::sender() {
     detail::stream_state &s = *s_;
     stream_header &h = *s.hdr;
+    if (s.opaque)
+        return unexpected(status::range);
     if (ended())
         return unexpected(status::ended);
     const result<std::uint16_t> slot = detail::claim_slot(s.waiters);

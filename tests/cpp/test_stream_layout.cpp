@@ -32,7 +32,7 @@ table_builder bytes_array(std::uint64_t n) {
 // A uint16 array of at most 4 x 3 elements, its shape stored with each value.
 table_builder max_array_item() {
     table_builder t;
-    t.head(kind_max_array, 0, 64 + 4 * 3 * 2);
+    t.head(kind_max_array, 0, 128);
     t.put(dl_dtype{1, 16, 1});
     t.put(std::uint8_t{2});
     t.put(std::uint8_t{0});
@@ -61,6 +61,8 @@ TEST_CASE("a new stream is format 2.0, and opens with the same shape") {
     CHECK(h.common.layout_minor == 0);
     CHECK(h.common.waiter_slots == 3);
     CHECK(h.slot_size == 64);
+    CHECK((h.item.offset == 0 && h.item.size == 8 && h.item.kind == kind_int && h.item.align_log2 == 3));
+    CHECK((h.item.reserved == 0 && h.item.extra == 0));
     auto opened = stream::open(name, seconds(1.0));
     REQUIRE(opened);
     CHECK(opened->create_id() == made->create_id());
@@ -85,7 +87,9 @@ TEST_CASE("open computes the reader table, slots and types offsets") {
     REQUIRE(reader->receive(std::as_writable_bytes(std::span{&got, 1}), seconds(1.0)));
     CHECK(got == value);
     const auto *bytes = static_cast<const std::byte *>(made->base());
-    for (std::size_t i = 80; i < 104; ++i)
+    for (std::size_t i = 96; i < 104; ++i)
+        CHECK(bytes[i] == std::byte{0});
+    for (std::size_t i = 108; i < 112; ++i)
         CHECK(bytes[i] == std::byte{0});
     std::uint64_t first_seq = 0;
     std::memcpy(&first_seq, bytes + 576, sizeof first_seq);
@@ -171,26 +175,71 @@ TEST_CASE("a stream header that does not match its mapping is refused") {
     CHECK(with(h.max_readers, std::uint32_t{0}) == status::corrupt);
     CHECK(with(h.common.waiter_slots, std::uint16_t{2}) == status::corrupt);
     CHECK(with(h.types_size, std::uint32_t{4}) == status::corrupt);
-    CHECK(with(h.item_entry, entry_of(13, 8)) == status::corrupt);
+    CHECK(with(h.item, entry_of(13, 8)) == status::corrupt);
+    CHECK(with(h.item.offset, 8u) == status::corrupt);
     CHECK(with(h.common.layout_major, std::uint16_t{3}) == status::layout);
     static_cast<void>(unlink(name));
 }
 
-TEST_CASE("a stream item of a kind this header does not know is refused with that kind") {
-    const std::string name = unique("stream-unsupported");
-    auto made = stream::create(name, {}, entry_of(kind_int, 8), 4, 2, 1);
+// Creates a stream of item and sends 7, then lets forge change the segment as a newer writer would have
+// made it; open and from_capsule take the stream, a reader receives the 7, and a sender is refused.
+template <class Forge>
+void check_opaque_item(const std::string &name, std::span<const std::byte> types, const stored_field &item,
+                       Forge forge) {
+    auto made = stream::create(name, types, item, 4, 2, 1);
     REQUIRE(made);
-    header_of(*made).item_entry = entry_of(30, 8);
-    const auto opened = stream::open(name, seconds(0.2));
-    REQUIRE_FALSE(opened);
-    CHECK(opened.error().code == status::unsupported);
-    CHECK(opened.error().found == 30);
+    auto sender = made->sender();
+    REQUIRE(sender);
+    const std::int64_t value = 7;
+    REQUIRE(sender->send(std::as_bytes(std::span{&value, 1}), seconds(1.0)));
+    forge(*made);
+    auto opened = stream::open(name, seconds(1.0));
+    REQUIRE(opened);
+    auto reader = opened->reader(read_mode::lossless, start_at::oldest);
+    REQUIRE(reader);
+    std::int64_t got = 0;
+    REQUIRE(reader->receive(std::as_writable_bytes(std::span{&got, 1}), seconds(1.0)));
+    CHECK(got == value);
+    const auto refused = opened->sender();
+    REQUIRE_FALSE(refused);
+    CHECK(refused.error().code == status::range);
+    auto copy = opened->duplicate();
+    REQUIRE(copy);
+    sbx_handle *capsule = std::move(*copy).to_capsule();
+    REQUIRE(capsule != nullptr);
+    {
+        auto taken = stream::from_capsule(capsule);
+        CHECK(taken.has_value());
+        if (!taken)
+            capsule->release(capsule);
+    }
+    delete capsule;
     static_cast<void>(unlink(name));
+}
+
+TEST_CASE("a stream whose item is or holds a kind this header does not know opens and refuses a sender") {
+    SUBCASE("the item") {
+        check_opaque_item(unique("stream-opaque"), {}, entry_of(kind_int, 8),
+                          [](stream &s) { header_of(s).item.kind = unknown_kind; });
+    }
+    SUBCASE("a member of the item") {
+        table_builder record;
+        record.head(kind_record, 1, 8);
+        const std::size_t member = record.entry(0, kind_int, 8);
+        record.name("a");
+        record.pad();
+        check_opaque_item(unique("stream-opaque-member"), record.span(), entry_of(kind_record, 0),
+                          [member](stream &s) {
+                              static_cast<std::byte *>(
+                                  s.base())[shape_of(header_of(s)).types + member + offsetof(stored_field, kind)] =
+                                  std::byte{unknown_kind};
+                          });
+    }
 }
 
 TEST_CASE("create refuses a stream it cannot lay out") {
     const std::string name = unique("stream-refused");
-    const auto refused = [&](std::uint32_t entry, std::uint64_t capacity, std::uint32_t readers,
+    const auto refused = [&](const stored_field &entry, std::uint64_t capacity, std::uint32_t readers,
                              std::span<const std::byte> types = {}) {
         const auto made = stream::create(name, types, entry, capacity, readers, 1);
         return made ? status::ok : made.error().code;
@@ -199,6 +248,13 @@ TEST_CASE("create refuses a stream it cannot lay out") {
     CHECK(refused(entry_of(kind_int, 8), 4, 0) == status::range);
     CHECK(refused(entry_of(kind_int, 8), 4, max_stream_readers + 1) == status::range);
     CHECK(refused(entry_of(13, 8), 4, 2) == status::range);
+    CHECK(refused(entry_of(kind_int, 8, 8), 4, 2) == status::range);
+    table_builder unknown_member;
+    unknown_member.head(kind_record, 1, 8);
+    unknown_member.entry(0, unknown_kind, 8);
+    unknown_member.name("a");
+    unknown_member.pad();
+    CHECK(refused(entry_of(kind_record, 0), 4, 2, unknown_member.span()) == status::range);
     const table_builder big = bytes_array(std::uint64_t{1} << 20);
     CHECK(refused(entry_of(kind_array, 0), std::uint64_t{1} << 30, 2, big.span()) == status::range);
     const auto bad_name = stream::create("bad.name", {}, entry_of(kind_int, 8), 4, 2, 1);
@@ -231,7 +287,8 @@ TEST_CASE("a stream of a max_array item is created at the current layout and ope
     REQUIRE(made);
     const stream_header &h = header_of(*made);
     CHECK(h.common.layout_minor == layout_minor);
-    CHECK(h.slot_size == detail::round_up(detail::item_start(64) + 64 + 24, 64));
+    CHECK(h.slot_size == detail::round_up(detail::item_start(64) + 128, 64));
+    CHECK((h.item.size == 128 && h.item.align_log2 == 6 && h.item.extra == 0));
     auto opened = stream::open(name, seconds(1.0));
     REQUIRE(opened);
     CHECK(opened->item_type().kind() == kind_max_array);
