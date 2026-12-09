@@ -125,10 +125,17 @@ inline bool fields_overlap(std::span<const field_spec> fields) noexcept {
                 return true;
     return false;
 }
+// Where the field table ends and the write counts start.
+inline std::uint64_t counts_offset(std::uint32_t field_count) noexcept {
+    return header_size + std::uint64_t{field_count} * sizeof(stored_field);
+}
+// Where the write counts end and the waiter slots start.
+inline std::uint64_t slots_offset(std::uint32_t field_count) noexcept {
+    return counts_offset(field_count) + std::uint64_t{field_count} * sizeof(std::uint64_t);
+}
 // Where the waiter slots end and the padding before the record starts.
 inline std::uint64_t tail_end(std::uint32_t field_count, std::uint32_t waiter_slots) noexcept {
-    return header_size + std::uint64_t{field_count} * (sizeof(stored_field) + sizeof(std::uint64_t)) +
-           std::uint64_t{waiter_slots} * sizeof(waiter_slot);
+    return slots_offset(field_count) + std::uint64_t{waiter_slots} * sizeof(waiter_slot);
 }
 
 // Sets each field's kind and capacity from its type, then checks the fields lie inside the record,
@@ -539,11 +546,9 @@ inline std::unique_ptr<state> make_state(std::string_view name, std::uint16_t fi
 inline void bind(state &s, void *base, std::uint64_t size, std::uint16_t segment_major,
                  std::uint16_t segment_minor) noexcept {
     auto *bytes = static_cast<std::byte *>(base);
-    const std::size_t table = header_size + std::size_t{s.field_count} * sizeof(stored_field);
     s.hdr = static_cast<header *>(base);
-    s.counts = reinterpret_cast<std::uint64_t *>(bytes + table);
-    s.waiters.slots =
-        reinterpret_cast<waiter_slot *>(bytes + table + std::size_t{s.field_count} * sizeof(std::uint64_t));
+    s.counts = reinterpret_cast<std::uint64_t *>(bytes + counts_offset(s.field_count));
+    s.waiters.slots = reinterpret_cast<waiter_slot *>(bytes + slots_offset(s.field_count));
     s.waiters.claimed = &s.hdr->waiters;
     s.waiters.base = bytes;
     s.waiters.sleeper_counts = {offsetof(header, sleepers), 0};

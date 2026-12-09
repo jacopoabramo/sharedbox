@@ -9,12 +9,12 @@ import threading
 import time
 from collections.abc import Callable, Generator
 from dataclasses import dataclass
-from multiprocessing.shared_memory import SharedMemory
 from multiprocessing.synchronize import Event
 from typing import Any, cast
 
 import pytest
 from attr_boxes import Camera
+from forged_open import raw_bytes
 from forged_types import regions
 from namespaces import own_pidns
 from os_names import os_name
@@ -50,24 +50,6 @@ def attach(name: str, timeout: float = 1.0) -> Segment:
 
 MAGIC = b"SBX_BOX_"
 STREAM_MAGIC = b"SBX_STRM"
-
-
-@contextlib.contextmanager
-def raw_bytes(name: str) -> Generator[memoryview, None, None]:
-    if sys.platform == "win32":
-        shm = SharedMemory(os_name(name))
-        try:
-            assert shm.buf is not None
-            yield shm.buf
-        finally:
-            shm.close()
-    else:
-        with (
-            open(f"/dev/shm/{os_name(name)}", "r+b") as file,
-            mmap.mmap(file.fileno(), 0) as mapping,
-            memoryview(mapping) as view,
-        ):
-            yield view
 
 
 def patch_header(name: str, offset: int, fmt: str, value: int) -> None:

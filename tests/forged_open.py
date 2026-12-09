@@ -34,12 +34,19 @@ FIELDS = [
 NAMES = ["a", "b", "c", "d", "e"]
 SCHEMA = 0xF0F0
 SLOTS = 4
+
+
+def slots_offset(field_count: int) -> int:
+    """Where a box's waiter slots start: after the header, the field table and the write counts."""
+    return 128 + field_count * (16 + 8)
+
+
 # (start, length) of header lines 0 and 1, the field table and the waiter slot table.
 REGIONS = [
     (0, 64),
     (64, 64),
     (128, len(FIELDS) * 16),
-    (128 + len(FIELDS) * 24, SLOTS * 32),
+    (slots_offset(len(FIELDS)), SLOTS * 32),
 ]
 
 

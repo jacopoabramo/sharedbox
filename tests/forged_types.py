@@ -15,7 +15,7 @@ import sys
 import uuid
 from typing import Annotated, Literal
 
-from forged_open import raw_bytes
+from forged_open import raw_bytes, slots_offset
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
@@ -56,7 +56,7 @@ def regions(view: memoryview) -> list[tuple[int, int]]:
     field_count = struct.unpack_from("<H", view, 88)[0]
     record_size, record = struct.unpack_from("<II", view, 92)
     (types_size,) = struct.unpack_from("<I", view, 104)
-    table = 128 + field_count * 24 + slots * 32
+    table = slots_offset(field_count) + slots * 32
     return [(table, types_size), (record, record_size)]
 
 
