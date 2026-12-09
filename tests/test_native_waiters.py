@@ -11,7 +11,7 @@ from multiprocessing.queues import Queue
 from multiprocessing.synchronize import Event
 
 import pytest
-from forged_open import raw_bytes, slots_offset
+from forged_open import CLAIMING, owner_word, raw_bytes, slots_offset, with_pid
 from namespaces import own_pidns
 
 from sharedbox import SharedBox
@@ -27,14 +27,6 @@ SCHEMA = 0xAA17
 def slot_offset(slot: int, field_count: int = 1) -> int:
     """Where a waiter slot starts in the mapping."""
     return slots_offset(field_count) + slot * 32
-
-
-CLAIMING = 1
-
-
-def owner_word(pid: int, gen: int, state: int) -> int:
-    """Return the owner word of a slot as the slot stores it at its offset 0."""
-    return pid << 32 | gen << 8 | state
 
 
 def slot_owner(view: memoryview, slot: int) -> int:
@@ -195,7 +187,7 @@ def test_release_leaves_a_slot_that_no_longer_records_this_process(
     slot = segment.register_waiter()
     with raw_bytes(unique_name) as view:
         (word,) = struct.unpack_from("<Q", view, slot_offset(slot))
-        other = (os.getpid() + 1) << 32 | word & 0xFFFFFFFF
+        other = with_pid(word, os.getpid() + 1)
         struct.pack_into("<Q", view, slot_offset(slot), other)
     assert not segment.waiter_held(slot)
     segment.release_waiter(slot)

@@ -42,6 +42,19 @@ def slots_offset(field_count: int) -> int:
     return counts + field_count * 64
 
 
+CLAIMING = 1
+
+
+def owner_word(pid: int, gen: int, state: int) -> int:
+    """Return the owner word of a slot as the slot stores it at its offset 0."""
+    return pid << 32 | gen << 8 | state
+
+
+def with_pid(word: int, pid: int) -> int:
+    """Return the owner word `word` with its pid replaced by `pid`."""
+    return pid << 32 | word & 0xFFFFFFFF
+
+
 # (start, length) of header lines 0 and 1, the field table and the waiter slot table.
 REGIONS = [
     (0, 64),
