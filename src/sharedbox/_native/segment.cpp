@@ -160,6 +160,9 @@ std::string exists_message(const std::string &name, const std::vector<std::strin
         throw SegmentExists("a segment named '" + name + "' already exists");
     case status::not_found:
         throw SegmentMissing("no segment named '" + name + "'");
+    case status::foreign:
+    case status::layout:
+        throw_format(e, name, "segment");
     case status::corrupt:
         throw SchemaMismatch("segment '" + name + "' has a corrupt header");
     case status::unsupported:
@@ -191,20 +194,23 @@ std::uint8_t unknown_member(const type_view &t) {
     return 0;
 }
 
-std::string layout_message(const std::string &what, std::uint64_t found) {
-    if (found >> 16 == 1)
-        return what + " was created by sharedbox 0.12 or earlier, which this release cannot open";
-    return what + " has format " + std::to_string(found >> 16) + "." + std::to_string(found & 0xFFFF) +
-           "; this sharedbox reads format " + std::to_string(layout_major);
+void throw_format(const error &e, const std::string &name, const std::string &noun) {
+    // A segment of an unknown magic may be of either kind, or not a sharedbox segment at all.
+    if (e.code == status::foreign)
+        throw SchemaMismatch("segment '" + name +
+                             "' was made by another version of sharedbox or is not a sharedbox segment");
+    const std::string what = noun + " '" + name + "'";
+    if (e.found >> 16 == 1)
+        throw SchemaMismatch(what + " was created by sharedbox 0.12 or earlier, which this release cannot open");
+    throw SchemaMismatch(what + " has format " + std::to_string(e.found >> 16) + "." +
+                         std::to_string(e.found & 0xFFFF) + "; this sharedbox reads format " +
+                         std::to_string(layout_major));
 }
 
 std::string segment_status_of(const std::string &name) {
     const result<segment_state> state = segment_status(name);
-    if (!state) {
-        if (state.error().code == status::layout)
-            throw SchemaMismatch(layout_message("segment '" + name + "'", state.error().found));
+    if (!state)
         throw_status(state.error(), name, "segment");
-    }
     switch (*state) {
     case segment_state::missing:
         return "missing";
@@ -505,11 +511,6 @@ std::unique_ptr<Segment> Segment::attach(const std::string &name, const std::vec
     impl->lock_timeout = lock_timeout;
     // A creator that has not published the box within 1 s is not coming back.
     result<handle> opened = handle::open(name, seconds((std::min)(lock_timeout, 1.0)));
-    if (!opened && opened.error().code == status::foreign)
-        throw SchemaMismatch("segment '" + name +
-                             "' was made by another version of sharedbox or is not a sharedbox segment");
-    if (!opened && opened.error().code == status::layout)
-        throw SchemaMismatch(layout_message("segment '" + name + "'", opened.error().found));
     impl->box = impl->check(std::move(opened));
     // The header opens a value holding a kind it does not know as opaque bytes, which this module cannot convert.
     for (std::uint16_t i = 0; i < impl->box.field_count(); ++i)

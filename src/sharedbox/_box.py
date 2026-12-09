@@ -123,6 +123,26 @@ def check_name(name: str) -> str:
     return name
 
 
+def check_max_version(
+    what: str, version: tuple[int, int], max_version: tuple[int, int] | None
+) -> None:
+    """Raise BufferError if `max_version` is given and its major is not that of `version`.
+
+    Parameters
+    ----------
+    what
+        The segment the capsule would hold, such as `"box 'mailbox'"`.
+    version
+        The segment's `(major, minor)` format version.
+    """
+    major, minor = version
+    if max_version is not None and max_version[0] != major:
+        raise BufferError(
+            f"{what} has format {major}.{minor}; "
+            f"the caller supports major version {max_version[0]}"
+        )
+
+
 def int_in(value: object, low: int, high: int) -> bool:
     return (
         isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
@@ -1700,12 +1720,9 @@ class SharedBox(Generic[M], metaclass=SharedBoxMeta):
             raise BufferError(
                 "the box is not published yet; call __sharedbox_box__ after __post_init__ returns"
             )
-        major, minor = self._segment.layout_version
-        if max_version is not None and max_version[0] != major:
-            raise BufferError(
-                f"box {self.name!r} has layout {major}.{minor}; "
-                f"the caller supports major version {max_version[0]}"
-            )
+        check_max_version(
+            f"box {self.name!r}", self._segment.layout_version, max_version
+        )
         return self._segment._export()
 
     def close(self) -> None:

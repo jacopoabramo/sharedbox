@@ -29,8 +29,9 @@ inline constexpr std::size_t small_record = 4096;
 std::string_view payload_view(const field_spec &field, const std::byte *record);
 /// The kind of t, or else of a member of it at any depth, that this header does not know; 0 for none.
 std::uint8_t unknown_member(const type_view &t);
-/// The message for status::layout, starting with what (such as "box 'name'"); found is error::found.
-std::string layout_message(const std::string &what, std::uint64_t found);
+/// Throws SchemaMismatch for status::foreign or status::layout, which open gives for a segment of another
+/// format; noun, such as "stream", names what name was opened as.
+[[noreturn]] void throw_format(const error &e, const std::string &name, const std::string &noun);
 /// "missing", "running" or "creator_exited": whether a segment is called name and its creator still runs.
 std::string segment_status_of(const std::string &name);
 

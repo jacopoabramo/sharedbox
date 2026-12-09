@@ -573,8 +573,12 @@ inline common_header copy_common(const void *base) noexcept {
     return line0;
 }
 
-inline std::uint64_t layout_found(const common_header &line0) noexcept {
-    return std::uint64_t{line0.layout_major} << 16 | line0.layout_minor;
+// Refuses a segment of a format major this header does not read, with the segment's version in found as
+// major << 16 | minor.
+inline result<void> check_format(const common_header &line0) noexcept {
+    if (line0.layout_major != layout_major)
+        return unexpected(error{status::layout, 0, std::uint64_t{line0.layout_major} << 16 | line0.layout_minor});
+    return {};
 }
 
 // Checks the copy h of the header of a published segment of mapped bytes as a segment of kind L: the
@@ -585,8 +589,8 @@ result<void> open_check(const typename L::header_type &h, std::uint64_t mapped) 
     if (line0.magic != L::magic)
         return unexpected(
             error{kind_name(line0.magic).empty() ? status::foreign : status::kind_mismatch, 0, line0.magic});
-    if (line0.layout_major != layout_major)
-        return unexpected(error{status::layout, 0, layout_found(line0)});
+    if (result<void> format = check_format(line0); !format)
+        return format;
     if (line0.size != mapped || line0.waiter_slots == 0 || line0.waiter_slots > max_waiter_slots)
         return unexpected(status::corrupt);
     if (const status rc = L::check_geometry(h, mapped); rc != status::ok)
@@ -2950,8 +2954,8 @@ enum class segment_state { missing, running, creator_exited };
     if (!detail::wait_published(map->base(), waited))
         return segment_state::missing;
     const common_header line0 = detail::copy_common(map->base());
-    if (line0.layout_major != layout_major)
-        return unexpected(error{status::layout, 0, detail::layout_found(line0)});
+    if (const result<void> format = detail::check_format(line0); !format)
+        return unexpected(format.error());
     return detail::owner_exited(line0.creator_pid, line0.creator_start, line0.creator_pidns)
                ? segment_state::creator_exited
                : segment_state::running;

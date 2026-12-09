@@ -43,7 +43,7 @@ from typing import (
 
 from psygnal import Signal, SignalGroup, SignalInstance
 
-from ._box import METADATA_CAPACITY, check_name
+from ._box import METADATA_CAPACITY, check_max_version, check_name
 from ._metadata import DocumentCache, M, encode, newest
 from ._native import (
     EndOfStream,
@@ -749,12 +749,9 @@ class SharedStream(Generic[T, M]):
             raise NotImplementedError(
                 f"__sharedbox_stream__ does not support {', '.join(sorted(kwargs))}"
             )
-        major, minor = self._native.layout_version
-        if max_version is not None and max_version[0] != major:
-            raise BufferError(
-                f"stream {self.name!r} has layout {major}.{minor}; "
-                f"the caller supports major version {max_version[0]}"
-            )
+        check_max_version(
+            f"stream {self.name!r}", self._native.layout_version, max_version
+        )
         return self._native._export()
 
     def __reduce__(

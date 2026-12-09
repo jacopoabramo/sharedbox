@@ -99,10 +99,8 @@ void release_stream_capsule(PyObject *capsule) {
     case status::kind_mismatch:
         throw KindMismatch("'" + name + "' is a " + std::string(detail::kind_name(e.found)) + ", not a stream");
     case status::foreign:
-        throw SchemaMismatch("segment '" + name +
-                             "' was made by another version of sharedbox or is not a sharedbox segment");
     case status::layout:
-        throw SchemaMismatch(layout_message("stream '" + name + "'", e.found));
+        throw_format(e, name, "stream");
     case status::corrupt:
         throw SchemaMismatch("stream '" + name + "' has a corrupt header");
     case status::unsupported:
