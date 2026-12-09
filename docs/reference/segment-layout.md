@@ -90,7 +90,7 @@ offset 0     common line       64 bytes, one cache line (every kind)
 offset 64    box line          64 bytes, one cache line
 offset 128   field table       field_count x 16 bytes
              (zero padding up to a multiple of 64)
-             write counts      field_count x 64 bytes, one line each
+             write counts      field_count x 64 bytes, see Write counts below
              waiter slots      waiter_slots x 32 bytes
              description table types_size bytes, 8-aligned
              (zero padding up to a multiple of 64)
@@ -153,9 +153,10 @@ The metadata fields use the last spare bytes of line 1, so only `reserved1`
 larger than its geometry needs (see Attach), which lets a later minor
 version add after the metadata area. There is one header per box, and
 readers and writers touch only line 1. The waiter slots, not the header, are
-the large part of the tail, and `max_waiters` sizes them. Worked example, a box with an `int`, a
-`float` and a `bool` and the default 64 waiter slots: header 128, field table
-48, padding 16, write counts 192, waiter slots 2048, record 24 (the Python side
+the large part of the tail, and `max_waiters` sizes them. Worked example, a
+box with an `int`, a `float` and a `bool` and the default 64 waiter slots:
+header 128, field table 48, padding 16, write counts 192 (three lines, as
+Write counts below says), waiter slots 2048, record 24 (the Python side
 rounds a record up to a multiple of 8): 2456 bytes used, one 4 KiB page. A box
 with three fields and 64 slots stays in one page up to about 1.7 KB of record
 (4096 - 2432 = 1664).
