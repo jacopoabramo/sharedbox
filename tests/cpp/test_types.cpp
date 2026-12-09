@@ -271,6 +271,16 @@ TEST_CASE("a described kind this header does not know opens as opaque bytes") {
     static_cast<void>(unlink(name));
 }
 
+TEST_CASE("an empty type_view holds no unknown kind") {
+    CHECK_FALSE(type_view{}.holds_unknown());
+    const std::string name = unique("types-empty-view");
+    const field_spec fields[1] = {{0, 8, kind_int}};
+    auto box = handle::create(name, fields, 8, 1, 4, {});
+    REQUIRE(box.has_value());
+    CHECK_FALSE(box->field_type(0).member(0).holds_unknown());
+    static_cast<void>(unlink(name));
+}
+
 TEST_CASE("an unknown member kind opens as opaque bytes") {
     type_table table;
     stored_field entry = entry_of(kind_record, 0);
