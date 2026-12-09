@@ -1175,7 +1175,7 @@ A process is named by its pid and its start time.
 - Alive: the process exists but its start time cannot be read (another
   user, `/proc` mounted with `hidepid`, access denied on Windows), or the
   recorded start time was the unreadable marker. Nothing is freed on a
-  guess.
+  guess, except a stream's sender with neither stamp (below).
 - Pid namespaces (Linux): every recorded owner (a segment's creator, a
   waiter slot's owner, a stream's sender and readers, a request field's
   server) comes with its pid namespace, the inode number of
@@ -1191,8 +1191,14 @@ A process is named by its pid and its start time.
   what it holds. This covers containers that share `/dev/shm` but not a
   pid namespace. A process that cannot read its own namespace records 0,
   which means unknown: an owner whose namespace is 0 counts as alive, and
-  a checker whose own namespace is 0 counts every owner as alive.
-  Windows has no pid namespaces and records 0.
+  a checker whose own namespace is 0 counts every owner as alive. The one
+  exception is a stream's sender: on Linux, a sender recorded with neither
+  a namespace nor a start time counts as dead once its pid and both stamps
+  stay unchanged for 100 ms (`claim_grace`), because a live claimer stamps
+  within microseconds. A checker that cannot read its own namespace or
+  start time does not apply this. See
+  [Dead stream ends](#dead-stream-ends). Windows has no pid namespaces and
+  records 0.
 - The current pid is cached, and a `pthread_atfork` handler resets the
   cache in the child after `fork`; the start time and namespace are read
   on first use.

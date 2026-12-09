@@ -126,6 +126,7 @@ from the one the kind takes.
 count that 0.12 kept in the box's header. A segment of 0.13 keeps no such
 count, so the method is gone and nothing replaces it. Code that called it,
 for example to log how many processes watch a box, drops the call. The
-header word it read is gone from both a box and a stream;
-[Segment layout](../reference/segment-layout.md) shows the reserved bytes
-in its place.
+header word it read is gone from both a box and a stream: the
+[box header](../reference/segment-layout.md#layout) has `reserved0` in its
+place and the [stream header](../reference/segment-layout.md#stream-layout)
+`reserved4`.
