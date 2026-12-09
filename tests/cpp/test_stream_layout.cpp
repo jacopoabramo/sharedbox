@@ -220,18 +220,20 @@ void check_opaque_item(const std::string &name, std::span<const std::byte> types
 TEST_CASE("a stream whose item is or holds a kind this header does not know opens and refuses a sender") {
     SUBCASE("the item") {
         check_opaque_item(unique("stream-opaque"), {}, entry_of(kind_int, 8),
-                          [](stream &s) { header_of(s).item.kind = 30; });
+                          [](stream &s) { header_of(s).item.kind = unknown_kind; });
     }
     SUBCASE("a member of the item") {
         table_builder record;
         record.head(kind_record, 1, 8);
-        record.entry(0, kind_int, 8);
+        const std::size_t member = record.entry(0, kind_int, 8);
         record.name("a");
         record.pad();
-        // The member's kind byte: 8 bytes of head, then the entry, whose kind is at 8.
-        check_opaque_item(unique("stream-opaque-member"), record.span(), entry_of(kind_record, 0), [](stream &s) {
-            static_cast<std::byte *>(s.base())[shape_of(header_of(s)).types + 16] = std::byte{30};
-        });
+        check_opaque_item(unique("stream-opaque-member"), record.span(), entry_of(kind_record, 0),
+                          [member](stream &s) {
+                              static_cast<std::byte *>(
+                                  s.base())[shape_of(header_of(s)).types + member + offsetof(stored_field, kind)] =
+                                  std::byte{unknown_kind};
+                          });
     }
 }
 
@@ -249,7 +251,7 @@ TEST_CASE("create refuses a stream it cannot lay out") {
     CHECK(refused(entry_of(kind_int, 8, 8), 4, 2) == status::range);
     table_builder unknown_member;
     unknown_member.head(kind_record, 1, 8);
-    unknown_member.entry(0, 30, 8);
+    unknown_member.entry(0, unknown_kind, 8);
     unknown_member.name("a");
     unknown_member.pad();
     CHECK(refused(entry_of(kind_record, 0), 4, 2, unknown_member.span()) == status::range);

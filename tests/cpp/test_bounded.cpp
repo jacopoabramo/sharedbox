@@ -40,8 +40,8 @@ template <class T> T at(const std::vector<std::byte> &bytes, std::size_t offset)
 }
 
 // A box of one set or dict field described by t, and a zeroed copy of that field to change. A forged kind
-// other than 0 replaces the kind byte at kind_at of the stored table, and the box is opened again to read it,
-// since create refuses a kind this header does not know.
+// other than 0 replaces the kind of the entry at entry_at of the stored table, and the box is opened again to
+// read it, since create refuses a kind this header does not know.
 struct collection_box {
     std::string name;
     handle box;
@@ -49,14 +49,15 @@ struct collection_box {
     std::vector<std::byte> field;
 
     collection_box(const char *tag, std::uint8_t kind, const table_builder &t, std::uint32_t size,
-                   std::size_t kind_at = 0, std::uint8_t forged = 0)
+                   std::size_t entry_at = 0, std::uint8_t forged = 0)
         : name(unique(tag)) {
         const field_spec spec[1] = {{0, 0, kind}};
         auto created = handle::create(name, spec, size, 1, 4, {}, t.span());
         REQUIRE(created);
         box = std::move(*created);
         if (forged != 0) {
-            static_cast<std::byte *>(box.base())[detail::tail_end(1, 4) + kind_at] = std::byte{forged};
+            static_cast<std::byte *>(
+                box.base())[detail::tail_end(1, 4) + entry_at + offsetof(stored_field, kind)] = std::byte{forged};
             auto opened = handle::open(name, seconds(1.0));
             REQUIRE(opened);
             box = std::move(*opened);
@@ -116,8 +117,7 @@ TEST_CASE("a set stores a record element with zero padding") {
     table_builder t;
     t.head(kind_set, 1, 40);
     t.capacity(2);
-    const std::size_t entry = t.bytes.size();
-    t.entry(8, kind_record, 0);
+    const std::size_t entry = t.entry(8, kind_record, 0);
     t.pad();
     const auto record = static_cast<std::uint32_t>(t.bytes.size());
     t.head(kind_record, 2, 16);
@@ -126,7 +126,7 @@ TEST_CASE("a set stores a record element with zero padding") {
     t.name("a");
     t.name("b");
     t.pad();
-    t.patch(entry + 12, record);
+    t.patch_extra(entry, record);
     collection_box c("bounded-record", kind_set, t, 40);
 
     std::byte element[16];
@@ -182,23 +182,22 @@ TEST_CASE("a dict replaces the value of an equal key and keeps insertion order o
 }
 
 TEST_CASE("a set or dict holding a kind this header does not know refuses every helper") {
-    // set[int8] whose element, the entry after the 8-byte head and the capacity, becomes kind 30.
-    collection_box set("bounded-unknown-set", kind_set, set_of(kind_int8, 1, 2), 8,
-                       16 + offsetof(stored_field, kind), 30);
+    // set[int8] whose element, the entry after the 8-byte head and the capacity, becomes an unknown kind.
+    collection_box set("bounded-unknown-set", kind_set, set_of(kind_int8, 1, 2), 8, 16, unknown_kind);
     CHECK(set.type.holds_unknown());
     const std::int8_t three = 3;
     refused_range(set_add(set.field, set.type, bytes_of(three)));
     refused_range(set_contains(set.field, set.type, bytes_of(three)));
     refused_range(set_erase(set.field, set.type, bytes_of(three)));
 
-    // dict[int8, int] whose value, the second entry, becomes kind 30 of the same span.
+    // dict[int8, int] whose value becomes an unknown kind of the same span.
     table_builder t;
     t.head(kind_dict, 2, 56);
     t.capacity(3);
     t.entry(0, kind_int8, 1);
-    t.entry(8, kind_int, 8);
+    const std::size_t value_entry = t.entry(8, kind_int, 8);
     t.pad();
-    collection_box dict("bounded-unknown-dict", kind_dict, t, 56, 32 + offsetof(stored_field, kind), 30);
+    collection_box dict("bounded-unknown-dict", kind_dict, t, 56, value_entry, unknown_kind);
     CHECK(dict.type.holds_unknown());
     const std::int64_t value = 30;
     refused_range(dict_put(dict.field, dict.type, bytes_of(three), bytes_of(value)));
@@ -231,12 +230,11 @@ table_builder set_around(const table_builder &inner, std::uint8_t kind, std::uin
     const std::uint32_t stride = static_cast<std::uint32_t>(detail::round_up(size, alignment));
     t.head(kind_set, 1, static_cast<std::uint32_t>(detail::round_up(a + 2 * stride, a)));
     t.capacity(2);
-    const std::size_t entry = t.bytes.size();
-    t.entry(a, kind, 0);
+    const std::size_t entry = t.entry(a, kind, 0);
     t.pad();
     const auto at = static_cast<std::uint32_t>(t.bytes.size());
     t.bytes.insert(t.bytes.end(), inner.bytes.begin(), inner.bytes.end());
-    t.patch(entry + 12, at);
+    t.patch_extra(entry, at);
     return t;
 }
 
@@ -333,13 +331,12 @@ TEST_CASE("a dict refuses a value Python's encoder cannot write") {
     t.head(kind_dict, 2, 12);
     t.capacity(2);
     t.entry(0, kind_int8, 1);
-    const std::size_t entry = t.bytes.size();
-    t.entry(1, kind_optional, 0);
+    const std::size_t entry = t.entry(1, kind_optional, 0);
     t.pad();
     const auto inner = static_cast<std::uint32_t>(t.bytes.size());
     const table_builder optional = optional_of(kind_int8, 1, 1, 1);
     t.bytes.insert(t.bytes.end(), optional.bytes.begin(), optional.bytes.end());
-    t.patch(entry + 12, inner);
+    t.patch_extra(entry, inner);
     collection_box c("bounded-dictvalue", kind_dict, t, 12);
     const std::int8_t key = 1;
     const std::byte bad[2] = {std::byte{2}, std::byte{7}};
@@ -357,8 +354,7 @@ TEST_CASE("the extension's key plan and the helpers' key walk agree on every key
     table_builder t;
     t.head(kind_set, 1, 8 + 2 * 96);
     t.capacity(2);
-    const std::size_t set_entry = t.bytes.size();
-    t.entry(8, kind_record, 0);
+    const std::size_t set_entry = t.entry(8, kind_record, 0);
     t.pad();
     const auto record = static_cast<std::uint32_t>(t.bytes.size());
     t.head(kind_record, 7, 96);
@@ -367,10 +363,8 @@ TEST_CASE("the extension's key plan and the helpers' key walk agree on every key
     t.entry(24, kind_time, 16);
     t.entry(40, kind_datetime, 16);
     t.entry(56, kind_datetime64, 8);
-    const std::size_t optional_entry = t.bytes.size();
-    t.entry(64, kind_optional, 0);
-    const std::size_t tuple_entry = t.bytes.size();
-    t.entry(88, kind_tuple, 0);
+    const std::size_t optional_entry = t.entry(64, kind_optional, 0);
+    const std::size_t tuple_entry = t.entry(88, kind_tuple, 0);
     for (const char *name : {"f", "c", "t", "dt", "n", "o", "p"})
         t.name(name);
     t.pad();
@@ -382,9 +376,9 @@ TEST_CASE("the extension's key plan and the helpers' key walk agree on every key
     t.head(kind_tuple, 1, 4);
     t.entry(0, kind_float32, 4);
     t.pad();
-    t.patch(set_entry + 12, record);
-    t.patch(optional_entry + 12, optional);
-    t.patch(tuple_entry + 12, tuple);
+    t.patch_extra(set_entry, record);
+    t.patch_extra(optional_entry, optional);
+    t.patch_extra(tuple_entry, tuple);
     collection_box c("bounded-keys", kind_set, t, 8 + 2 * 96);
     const type_view key = c.type.member(0);
     REQUIRE(key.size() == 96);

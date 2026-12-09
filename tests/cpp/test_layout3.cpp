@@ -638,11 +638,11 @@ TEST_CASE("a write stamps a timed that is a tuple member or holds a timed") {
 }
 
 TEST_CASE("a box field holding an unknown member reads and refuses a write") {
-    // record { a: int32 at 0, b: int at 8 }, whose b becomes kind 90 of the same span once created.
+    // record { a: int32 at 0, b: int at 8 }, whose b becomes an unknown kind of the same span once created.
     table_builder t;
     t.head(kind_record, 2, 16);
     t.entry(0, kind_int32, 4);
-    t.entry(8, kind_int, 8);
+    const std::size_t b = t.entry(8, kind_int, 8);
     t.name("a");
     t.name("b");
     t.pad();
@@ -654,8 +654,8 @@ TEST_CASE("a box field holding an unknown member reads and refuses a write") {
     const value initial{0, bytes};
     auto owner = handle::create(name, spec, 16, 1, 4, {&initial, 1}, t.span());
     REQUIRE(owner);
-    // The kind byte of the record's second entry, which follows the 8-byte head and the first entry.
-    static_cast<std::byte *>(owner->base())[detail::tail_end(1, 4) + 8 + 16 + 8] = std::byte{90};
+    static_cast<std::byte *>(owner->base())[detail::tail_end(1, 4) + b + offsetof(stored_field, kind)] =
+        std::byte{unknown_kind};
     auto other = handle::open(name, seconds(1.0));
     REQUIRE(other);
     std::vector<std::byte> out(16);
@@ -671,7 +671,7 @@ TEST_CASE("create refuses a description holding an unknown member kind") {
     table_builder t;
     t.head(kind_record, 2, 16);
     t.entry(0, kind_int32, 4);
-    t.entry(8, 90, 8);
+    t.entry(8, unknown_kind, 8);
     t.name("a");
     t.name("b");
     t.pad();

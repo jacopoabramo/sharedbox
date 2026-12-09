@@ -90,8 +90,7 @@ table_builder record_with_list() {
     table_builder t;
     t.head(kind_record, 2, 40);
     t.entry(0, kind_int, 8);
-    const std::size_t list_entry = t.bytes.size();
-    t.entry(8, kind_list, 0);
+    const std::size_t list_entry = t.entry(8, kind_list, 0);
     t.name("a");
     t.name("b");
     t.pad();
@@ -99,7 +98,7 @@ table_builder record_with_list() {
     t.capacity(3);
     t.entry(8, kind_int, 8);
     t.pad();
-    t.patch(list_entry + 12, list);
+    t.patch_extra(list_entry, list);
     return t;
 }
 

@@ -60,6 +60,12 @@ def regions(view: memoryview) -> list[tuple[int, int]]:
     return [(table, types_size), (record, record_size)]
 
 
+def member_kind_offset(description: int, i: int) -> int:
+    """Where the kind byte of member `i` is, in a record or tuple description at `description`."""
+    # An 8-byte head, then 16-byte entries, each with its kind at 8.
+    return description + 8 + 16 * i + 8
+
+
 EDITS = st.lists(
     st.tuples(st.integers(0, 1), st.integers(0, 1 << 20), st.integers(0, 255)),
     min_size=1,

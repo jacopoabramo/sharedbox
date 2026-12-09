@@ -31,8 +31,7 @@ table_builder record_with_list() {
     table_builder t;
     t.head(kind_record, 2, 40);
     t.entry(0, kind_int, 8);
-    const std::size_t list_entry = t.bytes.size();
-    t.entry(8, kind_list, 0);
+    const std::size_t list_entry = t.entry(8, kind_list, 0);
     t.name("a");
     t.name("b");
     t.pad();
@@ -40,7 +39,7 @@ table_builder record_with_list() {
     t.capacity(3);
     t.entry(8, kind_int, 8);
     t.pad();
-    t.patch(list_entry + 12, list);
+    t.patch_extra(list_entry, list);
     return t;
 }
 
@@ -218,20 +217,19 @@ TEST_CASE("forged tables are refused") {
     SUBCASE("a list stride that wraps past 32 bits") {
         table_builder t;
         t.head(kind_list, 1, 4);
-        const std::size_t outer = t.bytes.size();
         t.capacity(1);
-        t.entry(4, kind_list, 0);
+        const std::size_t outer = t.entry(4, kind_list, 0);
         t.pad();
         const std::uint32_t inner = t.head(kind_list, 1, 0xFFFFFFFEu);
         t.capacity(10);
-        t.entry(4, kind_record, 0);
+        const std::size_t inner_entry = t.entry(4, kind_record, 0);
         t.pad();
         const std::uint32_t rec = t.head(kind_record, 1, 429496729);
         t.entry(0, kind_bool, 1);
         t.name("x");
         t.pad();
-        t.patch(outer + 8 + 12, inner);
-        t.patch(inner + 16 + 12, rec);
+        t.patch_extra(outer, inner);
+        t.patch_extra(inner_entry, rec);
         CHECK(parse(t, entry_of(kind_list, 0)) == status::corrupt);
     }
     SUBCASE("an enum name that is not UTF-8") {
@@ -264,11 +262,11 @@ TEST_CASE("a described kind this header does not know opens as opaque bytes") {
     stored_field stored;
     std::memcpy(&stored, bytes + header_size, sizeof stored);
     // The enum's span stays; its description is never read.
-    stored.kind = 80;
+    stored.kind = unknown_described_kind;
     std::memcpy(bytes + header_size, &stored, sizeof stored);
     auto other = handle::open(name, seconds(1.0));
     REQUIRE(other.has_value());
-    CHECK((other->field(0).kind == 80 && other->field(0).capacity == 2));
+    CHECK((other->field(0).kind == unknown_described_kind && other->field(0).capacity == 2));
     CHECK_FALSE(other->field_type(0).described());
     static_cast<void>(unlink(name));
 }
@@ -276,12 +274,12 @@ TEST_CASE("a described kind this header does not know opens as opaque bytes") {
 TEST_CASE("an unknown member kind opens as opaque bytes") {
     type_table table;
     stored_field entry = entry_of(kind_record, 0);
-    const table_builder t = record_of({entry_of(kind_int32, 4), {8, 8, 90, 3, 0, 0}}, 16);
+    const table_builder t = record_of({entry_of(kind_int32, 4), entry_of(unknown_kind, 8, 8, 3)}, 16);
     REQUIRE(table.parse_filling(t.span(), {&entry, 1}) == status::ok);
-    CHECK(table.unknown_kind() == 90);
+    CHECK(table.unknown_kind() == unknown_kind);
     const detail::type_node &record = table.node(table.field(0).node);
     const detail::type_member &member = table.member(record.members + 1);
-    CHECK((member.type.kind == 90 && member.type.size == 8 && member.type.alignment == 8));
+    CHECK((member.type.kind == unknown_kind && member.type.size == 8 && member.type.alignment == 8));
     CHECK(member.type.node == detail::no_node);
     CHECK(record.holds_unknown);
 }
@@ -297,19 +295,19 @@ TEST_CASE("a kind this header does not know opens as opaque bytes at any depth")
     };
     // The record's kind bytes are at 16 and 32; the list's description starts at 48, its element's kind at 72.
     SUBCASE("a record member below 64") {
-        t.bytes[16] = std::byte{30};
-        opaque(30);
+        t.bytes[16] = std::byte{unknown_kind};
+        opaque(unknown_kind);
     }
     SUBCASE("a described record member, whose description is not read") {
-        t.bytes[32] = std::byte{80};
+        t.bytes[32] = std::byte{unknown_described_kind};
         t.patch(28, 32);
         t.bytes[33] = std::byte{3};
         t.bytes[48] = std::byte{0xFF};
-        opaque(80);
+        opaque(unknown_described_kind);
     }
     SUBCASE("a list element") {
-        t.bytes[72] = std::byte{30};
-        opaque(30);
+        t.bytes[72] = std::byte{unknown_kind};
+        opaque(unknown_kind);
         type_table table;
         stored_field entry = entry_of(kind_record, 0);
         REQUIRE(table.parse_filling(t.span(), {&entry, 1}) == status::ok);
@@ -320,20 +318,23 @@ TEST_CASE("a kind this header does not know opens as opaque bytes at any depth")
 
 TEST_CASE("an opaque span is checked where it sits") {
     SUBCASE("a misaligned span is corrupt") {
-        CHECK(parse(record_of({{4, 8, 90, 3, 0, 0}}, 16), entry_of(kind_record, 0)) == status::corrupt);
-    }
-    SUBCASE("overlapping spans are corrupt") {
-        CHECK(parse(record_of({{0, 8, 90, 0, 0, 0}, {4, 8, 91, 0, 0, 0}}, 12), entry_of(kind_record, 0)) ==
+        CHECK(parse(record_of({entry_of(unknown_kind, 8, 4, 3)}, 16), entry_of(kind_record, 0)) ==
               status::corrupt);
     }
+    SUBCASE("overlapping spans are corrupt") {
+        CHECK(parse(record_of({entry_of(unknown_kind, 8), entry_of(unknown_kind, 8, 4)}, 12),
+                    entry_of(kind_record, 0)) == status::corrupt);
+    }
     SUBCASE("an alignment above 64 is corrupt") {
-        CHECK(parse(record_of({{0, 128, 90, 7, 0, 0}}, 128), entry_of(kind_record, 0)) == status::corrupt);
+        CHECK(parse(record_of({entry_of(unknown_kind, 128, 0, 7)}, 128), entry_of(kind_record, 0)) ==
+              status::corrupt);
     }
     SUBCASE("a span past its parent is corrupt") {
-        CHECK(parse(record_of({{8, 16, 90, 3, 0, 0}}, 16), entry_of(kind_record, 0)) == status::corrupt);
+        CHECK(parse(record_of({entry_of(unknown_kind, 16, 8, 3)}, 16), entry_of(kind_record, 0)) ==
+              status::corrupt);
     }
     SUBCASE("an empty span is corrupt") {
-        CHECK(parse(record_of({{0, 0, 90, 0, 0, 0}}, 8), entry_of(kind_record, 0)) == status::corrupt);
+        CHECK(parse(record_of({entry_of(unknown_kind, 0)}, 8), entry_of(kind_record, 0)) == status::corrupt);
     }
 }
 

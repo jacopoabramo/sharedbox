@@ -167,16 +167,16 @@ TEST_CASE("an attr description parses with the size of its parts") {
     SUBCASE("a timed as an argument") {
         table_builder t = attr(std::nullopt, {{kind_int, 16}}, attr_request);
         const table_builder inner = timed(kind_int, 8);
-        t.bytes[24] = std::byte{kind_timed};
-        t.patch(28, static_cast<std::uint32_t>(t.bytes.size()));
+        t.patch_kind(16, kind_timed);
+        t.patch_extra(16, static_cast<std::uint32_t>(t.bytes.size()));
         t.bytes.insert(t.bytes.end(), inner.bytes.begin(), inner.bytes.end());
         CHECK(parse(t) == status::corrupt);
     }
     SUBCASE("a timed as T") {
         table_builder t = attr({{kind_int, 16}}, {}, 0);
         const table_builder inner = timed(kind_int, 8);
-        t.bytes[24] = std::byte{kind_timed};
-        t.patch(28, static_cast<std::uint32_t>(t.bytes.size()));
+        t.patch_kind(16, kind_timed);
+        t.patch_extra(16, static_cast<std::uint32_t>(t.bytes.size()));
         t.bytes.insert(t.bytes.end(), inner.bytes.begin(), inner.bytes.end());
         CHECK(parse(t) == status::corrupt);
     }
@@ -197,7 +197,7 @@ TEST_CASE("an attr description parses with the size of its parts") {
     }
     SUBCASE("an argument that does not start at 48") {
         table_builder t = int_request();
-        t.patch(32, 56);
+        t.patch(16 + sizeof(stored_field) + offsetof(stored_field, offset), 56);
         CHECK(parse(t) == status::corrupt);
     }
     SUBCASE("a head size that is not the layout size") {

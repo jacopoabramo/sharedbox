@@ -15,7 +15,7 @@ from typing import Any, cast
 import pytest
 from attr_boxes import Camera
 from forged_open import raw_bytes
-from forged_types import regions
+from forged_types import member_kind_offset, regions
 from namespaces import own_pidns
 from os_names import os_name
 
@@ -426,8 +426,8 @@ def test_refuse_a_box_whose_record_member_has_an_unknown_kind(
     owner = box.create(unique_name)
     with raw_bytes(unique_name) as view:
         (table, _), _ = regions(view)
-        # The description opens the table: an 8-byte head, then 16-byte entries, the kind at 8 of each.
-        view[table + 8 + 16 + 8] = 30
+        # The description of the tuple or record opens the table.
+        view[member_kind_offset(table, 1)] = 30
     with pytest.raises(SchemaMismatchError, match="holds a value of kind 30, which"):
         box.attach(unique_name)
     owner.close()
