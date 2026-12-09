@@ -142,7 +142,7 @@ inline status place_fields(field_spec *fields, std::uint16_t count, const type_t
         if (!unknown_ok && types.holds_unknown(t))
             return status::corrupt;
         f.kind = t.kind;
-        f.capacity = prefixed(t.kind) ? t.capacity : t.size;
+        f.capacity = field_capacity(t);
         if (f.offset % t.alignment != 0 || f.offset > record_size || t.size > record_size - f.offset)
             return status::corrupt;
     }

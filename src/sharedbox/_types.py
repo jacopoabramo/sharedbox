@@ -202,6 +202,11 @@ class TypeSpec:
         """The `extra` of a fixed kind's entry: its capacity if prefixed, else 0."""
         return self.capacity if self.kind in PREFIXED else 0
 
+    @property
+    def field_capacity(self) -> int:
+        """The capacity a field of this type holds: the capacity of a prefixed kind, else the size."""
+        return self.capacity if self.kind in PREFIXED else self.size
+
 
 @dataclass(frozen=True)
 class Member:

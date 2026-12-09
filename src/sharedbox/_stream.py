@@ -61,7 +61,6 @@ from ._native import (
 )
 from ._types import (
     MAX_ARRAY_PLACES,
-    PREFIXED,
     Table,
     TypeSpec,
     misplaced_max_array,
@@ -132,12 +131,8 @@ def item_of(hint: object, label: str | None = None) -> Item:
     if misplaced_max_array(spec):
         raise TypeError(f"{label}: {MAX_ARRAY_PLACES}")
     table = Table()
-    # The field's capacity, as a box field holds it: the description's offset, the capacity of a
-    # prefixed kind, or the size of a fixed kind.
-    if spec.described:
-        low = table.describe(spec)
-    else:
-        low = spec.capacity if spec.kind in PREFIXED else spec.size
+    # The field's capacity, as a box field holds it, or the description's offset.
+    low = table.describe(spec) if spec.described else spec.field_capacity
     entry = pack_entry(spec, 0, low if spec.described else spec.entry_extra)
     if spec.bytearray:
         table.bytearrays.append((-1, 0))

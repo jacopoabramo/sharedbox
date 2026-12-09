@@ -1055,6 +1055,9 @@ struct type_ref {
     std::uint32_t node = no_node;
 };
 
+// The capacity a field of type t holds: the declared capacity of a str, bytes or decimal, else the size.
+inline std::uint32_t field_capacity(const type_ref &t) noexcept { return prefixed(t.kind) ? t.capacity : t.size; }
+
 struct type_member {
     std::uint32_t offset = 0;
     type_ref type;
