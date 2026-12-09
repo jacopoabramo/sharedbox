@@ -719,10 +719,10 @@ TEST_CASE("a reader entry's free abandoned after any step is finished by the nex
         stream_header &h = header_of(st);
         reader_entry &e = entries_of(st)[0];
         const detail::owner_word dead = word_of(e.owner);
-        REQUIRE(detail::begin_free(detail::entry_record(e), dead));
-        const auto freeing = detail::owner_word::pack(no_process, dead.gen(), detail::owner_state::freeing);
+        const std::optional<detail::owner_word> freeing = detail::begin_free(detail::entry_record(e), dead);
+        REQUIRE(freeing.has_value());
         if (k > 0)
-            detail::finish_entry_free(h, e, freeing, [k](int step) noexcept { return step != k; });
+            detail::finish_entry_free(h, e, *freeing, [k](int step) noexcept { return step != k; });
         const std::uint32_t epoch = h.readers_epoch;
         detail::free_dead_entries(h, entries_of(st));
 
@@ -746,28 +746,28 @@ TEST_CASE("a late freer leaves a reclaimed entry alone") {
         stream_header &h = header_of(st);
         reader_entry &e = entries_of(st)[0];
         const detail::owner_word dead = word_of(e.owner);
-        REQUIRE(detail::begin_free(detail::entry_record(e), dead));
+        const std::optional<detail::owner_word> freeing = detail::begin_free(detail::entry_record(e), dead);
+        REQUIRE(freeing.has_value());
 
         // The first freer stalls after step stop; meanwhile a second freer finishes the free, and this
         // process opens a lossless reader, which claims the entry.
         stream_reader reader;
         std::uint64_t owner = 0, start = 0, pidns = 0;
         std::uint32_t mode = 0;
-        detail::finish_entry_free(
-            h, e, detail::owner_word::pack(no_process, dead.gen(), detail::owner_state::freeing), [&](int step) {
-                if (step != stop)
-                    return true;
-                detail::free_dead_entries(h, entries_of(st));
-                auto opened = st.reader(read_mode::lossless, start_at::newest);
-                CHECK(opened.has_value());
-                if (opened)
-                    reader = std::move(*opened);
-                owner = e.owner;
-                start = e.start;
-                pidns = e.pidns;
-                mode = e.mode;
+        detail::finish_entry_free(h, e, *freeing, [&](int step) {
+            if (step != stop)
                 return true;
-            });
+            detail::free_dead_entries(h, entries_of(st));
+            auto opened = st.reader(read_mode::lossless, start_at::newest);
+            CHECK(opened.has_value());
+            if (opened)
+                reader = std::move(*opened);
+            owner = e.owner;
+            start = e.start;
+            pidns = e.pidns;
+            mode = e.mode;
+            return true;
+        });
         CHECK(word_of(e.owner).state() == detail::owner_state::owned);
         CHECK(word_of(e.owner).pid() == detail::current_pid());
         CHECK(word_of(e.owner).gen() == dead.gen() + 1);
@@ -879,11 +879,10 @@ TEST_CASE("an ending abandoned after any step is finished by the next reader") {
         detail::atomic(h.write_pos).store(0);
         forge_dead_sender(st);
         const detail::owner_word dead = word_of(header_of(st).sender);
-        REQUIRE(detail::begin_free(detail::sender_record(h), dead));
+        const std::optional<detail::owner_word> freeing = detail::begin_free(detail::sender_record(h), dead);
+        REQUIRE(freeing.has_value());
         if (k > 0)
-            detail::finish_sender_free(
-                *state_of(st), detail::owner_word::pack(dead.pid(), dead.gen(), detail::owner_state::freeing),
-                [k](int step) noexcept { return step != k; });
+            detail::finish_sender_free(*state_of(st), *freeing, [k](int step) noexcept { return step != k; });
         CHECK(word_of(header_of(st).sender).state() == detail::owner_state::freeing);
 
         const auto got = receive(*reader, 2.0);
