@@ -519,6 +519,16 @@ inline std::uint64_t &count_word(const state &s, std::uint16_t field) noexcept {
     return *reinterpret_cast<std::uint64_t *>(s.counts + std::size_t{field} * count_line);
 }
 
+// Counts one write of a field. Only the lock holder changes a count, so a plain store of the sum is enough.
+SHAREDBOX_HOT void bump_count(const state &s, std::uint16_t field) noexcept {
+    auto count = atomic(count_word(s, field));
+    count.store(count.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+}
+
+SHAREDBOX_HOT std::uint64_t load_count(const state &s, std::uint16_t field, std::memory_order order) noexcept {
+    return atomic(count_word(s, field)).load(order);
+}
+
 SHAREDBOX_HOT void wake_waiters(const state &s) noexcept;
 
 inline state::~state() {
@@ -1024,7 +1034,7 @@ SHAREDBOX_HOT result<read_value> read_field(const state &s, std::uint16_t field,
         if (!src.empty() && src.size() <= buf.size() &&
             !seq_copy<Large>(buf.data(), src.data(), src.size(), seq, before))
             return false;
-        out = {src.size(), atomic(count_word(s, field)).load(std::memory_order_relaxed)};
+        out = {src.size(), load_count(s, field, std::memory_order_relaxed)};
         return true;
     });
     if (!done)
@@ -1164,7 +1174,7 @@ result<read_value> read_used_impl(const state &s, std::uint16_t field, std::span
         const std::size_t used = used_bytes(s, field, src);
         if (used <= buf.size() && !seq_copy<Large>(buf.data(), src, used, seq, before))
             return false;
-        out = {used, atomic(count_word(s, field)).load(std::memory_order_relaxed)};
+        out = {used, load_count(s, field, std::memory_order_relaxed)};
         return true;
     });
     if (!done)
@@ -1227,7 +1237,7 @@ result<read_value> read_used_split(const state &s, std::uint16_t field, std::spa
         const std::size_t tail = used_bytes(s, field, head.data()) - head.size();
         if (tail <= rest.size() && !seq_copy<Large>(rest.data(), src + head.size(), tail, seq, before))
             return false;
-        out = {head.size() + tail, atomic(count_word(s, field)).load(std::memory_order_relaxed)};
+        out = {head.size() + tail, load_count(s, field, std::memory_order_relaxed)};
         return true;
     });
     if (!done)
@@ -1324,9 +1334,7 @@ inline result<field_write> handle::begin_write(std::uint16_t field, seconds lock
 
 inline void handle::end_write(const field_write &w) noexcept {
     detail::state &s = *s_;
-    // Only the lock holder changes a count, so a plain store of the sum is enough.
-    auto count = detail::atomic(count_word(s, w.field));
-    count.store(count.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+    detail::bump_count(s, w.field);
     unlock(w.locked);
 }
 
@@ -1360,9 +1368,7 @@ inline void handle::end_record_write(const record_write &w, std::span<const std:
     for (const std::uint16_t field : changed) {
         if (field >= s.field_count)
             continue;
-        // Only the lock holder changes a count, so a plain store of the sum is enough.
-        auto count = detail::atomic(count_word(s, field));
-        count.store(count.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+        detail::bump_count(s, field);
     }
     unlock(w.locked);
 }
@@ -1371,14 +1377,12 @@ inline void handle::abort_record_write(const record_write &w) noexcept { unlock(
 
 namespace detail {
 
-// Stores each value and counts one write of its field. Only the lock holder changes a count, so a plain
-// store of the sum is enough.
+// Stores each value and counts one write of its field.
 SHAREDBOX_HOT void store_counted(const state &s, std::span<const value> values) noexcept {
     std::int64_t now = 0;
     for (const value &v : values) {
         store(s, v, now);
-        auto count = atomic(count_word(s, v.field));
-        count.store(count.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+        bump_count(s, v.field);
     }
 }
 
@@ -1813,7 +1817,7 @@ inline std::uint64_t handle::generation() const noexcept {
 }
 
 inline std::uint64_t handle::version(std::uint16_t field) const noexcept {
-    return detail::atomic(count_word(*s_, field)).load(std::memory_order_acquire);
+    return detail::load_count(*s_, field, std::memory_order_acquire);
 }
 
 inline std::uint32_t handle::writer_pid() const noexcept {
