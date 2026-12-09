@@ -358,6 +358,11 @@ const detail::type_ref &Types::field(std::uint32_t index) const {
     return tree_.field(static_cast<std::uint16_t>(index));
 }
 
+const stored_field &Types::entry(std::uint32_t index) const {
+    check_index(index, labels_.size());
+    return tree_.entry(static_cast<std::uint16_t>(index));
+}
+
 const std::string &Types::label(std::uint32_t index) const {
     check_index(index, labels_.size());
     return labels_[index];

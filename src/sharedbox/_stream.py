@@ -64,7 +64,6 @@ from ._types import (
     Table,
     TypeSpec,
     misplaced_max_array,
-    pack_entry,
     parse,
 )
 
@@ -104,8 +103,6 @@ class Item:
 
     label: str
     types: Types
-    entry: bytes
-    """The item's 16-byte entry, as a box's field table holds one."""
     schema_hash: int
     spec: TypeSpec
     """The parsed item type, which `receive_into` checks `out` against."""
@@ -133,7 +130,6 @@ def item_of(hint: object, label: str | None = None) -> Item:
     table = Table()
     # The field's capacity, as a box field holds it, or the description's offset.
     low = table.describe(spec) if spec.described else spec.field_capacity
-    entry = pack_entry(spec, 0, low if spec.described else spec.entry_extra)
     if spec.bytearray:
         table.bytearrays.append((-1, 0))
     if spec.read_as is not None or spec.write_as is not None:
@@ -150,7 +146,6 @@ def item_of(hint: object, label: str | None = None) -> Item:
     return Item(
         label,
         types,
-        entry,
         int.from_bytes(digest[:8], "little"),
         spec,
         holds_array(spec),
@@ -439,7 +434,6 @@ class SharedStream(Generic[T, M]):
         native = Stream.create(
             secrets.token_hex(8) if name is None else check_name(name),
             item.types,
-            item.entry,
             item.schema_hash,
             capacity,
             max_readers,
@@ -488,9 +482,7 @@ class SharedStream(Generic[T, M]):
             If the stream holds items of another type.
         """
         item = item_of(item_type)
-        native = Stream.attach(
-            check_name(name), item.types, item.entry, item.schema_hash
-        )
+        native = Stream.attach(check_name(name), item.types, item.schema_hash)
         return cls._wrap(item_type, item, native)
 
     unlink = Unlink()

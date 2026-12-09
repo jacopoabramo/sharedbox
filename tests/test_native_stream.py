@@ -36,15 +36,15 @@ class Point:
     label: Annotated[str, Capacity(8)]
 
 
-def item(hint: object) -> tuple[Types, bytes, int]:
-    """Return the one-field Types, item entry and schema hash `_stream.py` builds for `hint`."""
+def item(hint: object) -> tuple[Types, int]:
+    """Return the one-field Types and schema hash `_stream.py` builds for `hint`."""
     built = item_of(hint, "item")
-    return built.types, built.entry, built.schema_hash
+    return built.types, built.schema_hash
 
 
 def create(name: str, hint: object, capacity: int = 4, max_readers: int = 2) -> Stream:
-    types, entry, schema = item(hint)
-    return Stream.create(name, types, entry, schema, capacity, max_readers)
+    types, schema = item(hint)
+    return Stream.create(name, types, schema, capacity, max_readers)
 
 
 def test_items_of_each_kind_come_back(unique_name: str) -> None:
@@ -127,11 +127,11 @@ def test_more_readers_than_max_readers_are_refused(unique_name: str) -> None:
 def test_attach_checks_the_item_type(unique_name: str) -> None:
     """Attach with the same item type, and raise SchemaMismatchError for another."""
     stream = create(unique_name, int)
-    types, entry, schema = item(int)
-    Stream.attach(unique_name, types, entry, schema).close()
-    other, entry, schema = item(float)
+    types, schema = item(int)
+    Stream.attach(unique_name, types, schema).close()
+    other, schema = item(float)
     with pytest.raises(SchemaMismatchError, match="another item type"):
-        Stream.attach(unique_name, other, entry, schema)
+        Stream.attach(unique_name, other, schema)
     stream.close()
 
 
@@ -141,9 +141,9 @@ def test_attach_refuses_an_item_of_an_unknown_kind(unique_name: str) -> None:
     # The item entry is at 80 of the header, its kind byte at 88.
     with raw_bytes(unique_name) as view:
         view[88] = 30
-    types, entry, schema = item(int)
+    types, schema = item(int)
     with pytest.raises(SchemaMismatchError, match="holds a value of kind 30, which"):
-        Stream.attach(unique_name, types, entry, schema)
+        Stream.attach(unique_name, types, schema)
     stream.close()
 
 
@@ -154,9 +154,9 @@ def test_a_box_and_a_stream_refuse_each_others_names(unique_name: str) -> None:
         value: int = 0
 
     with Counter():
-        types, entry, schema = item(int)
+        types, schema = item(int)
         with pytest.raises(KindMismatchError, match="is a box, not a stream"):
-            Stream.attach(f"{unique_name}-box", types, entry, schema)
+            Stream.attach(f"{unique_name}-box", types, schema)
     stream = create(f"{unique_name}-stream", int)
     with pytest.raises(KindMismatchError, match="is a stream, not a box"):
         Counter.attach(f"{unique_name}-stream")

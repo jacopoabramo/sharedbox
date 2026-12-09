@@ -1547,7 +1547,6 @@ class Stream:
     def create(
         name: str,
         types: Types,
-        entry: bytes,
         schema_hash: int,
         capacity: int,
         max_readers: int,
@@ -1557,11 +1556,10 @@ class Stream:
     ) -> Stream:
         """Create the stream, with `metadata` as metadata version 1 when given.
 
+        The item is field 0 of `types`.
+
         Parameters
         ----------
-        entry
-            The item's 16-byte entry at offset 0, as a box's field table
-            holds one.
         metadata_capacity
             Bytes of the metadata ring; 0 gives the stream no metadata area.
         metadata_versions
@@ -1570,13 +1568,12 @@ class Stream:
         Raises
         ------
         ValueError
-            If `entry` is not 16 bytes, the metadata document is longer
-            than about a third of `metadata_capacity`, or
-            `metadata_capacity` and `metadata_versions` make no metadata
-            area.
+            If the metadata document is longer than about a third of
+            `metadata_capacity`, or `metadata_capacity` and
+            `metadata_versions` make no metadata area.
         """
     @staticmethod
-    def attach(name: str, types: Types, entry: bytes, schema_hash: int) -> Stream: ...
+    def attach(name: str, types: Types, schema_hash: int) -> Stream: ...
     @property
     def name(self) -> str: ...
     @property

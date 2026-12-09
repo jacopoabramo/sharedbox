@@ -1153,6 +1153,8 @@ public:
     std::span<const std::byte> bytes() const noexcept { return {bytes_.get(), size_}; }
     std::uint32_t node_count() const noexcept { return node_count_; }
     const type_ref &field(std::uint16_t i) const noexcept { return fields_[i]; }
+    // Field i's entry as parse checked it, its span set if parse_filling read it.
+    const stored_field &entry(std::uint16_t i) const noexcept { return entries_[i]; }
     const type_node &node(std::uint32_t i) const noexcept { return nodes_[i]; }
     const type_member &member(std::uint32_t i) const noexcept { return members_[i]; }
     std::string_view name(std::uint32_t i) const noexcept { return names_[i]; }
