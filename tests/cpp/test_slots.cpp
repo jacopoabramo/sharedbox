@@ -4,6 +4,7 @@
 #include <doctest/doctest.h>
 #include <sharedbox/sharedbox.hpp>
 
+#include "forged.hpp"
 #include "unique.hpp"
 
 #include <chrono>
@@ -23,9 +24,6 @@ using sharedbox::detail::owner_state;
 using sharedbox::detail::owner_word;
 
 namespace {
-
-// Above INT_MAX on Linux and not a multiple of 4 on Windows: no process has this pid.
-constexpr std::uint32_t no_process = 0xFFFFFFF1u;
 
 #ifndef _WIN32
 // The pid of a child that has exited and been reaped.
@@ -62,7 +60,7 @@ sharedbox::detail::owned_record record_of(sharedbox::waiter_slot &s) { return {s
 // Makes slot 0 look owned by an exited process that recorded pidns.
 void fake_dead_owner(const handle &h, std::uint64_t pidns) {
     sharedbox::waiter_slot &s = slot_0(h);
-    s.start = 12345;
+    s.start = forged_start;
     s.pidns = pidns;
     s.owner = owner_word::pack(dead_pid(), word_of(s).gen() + 1, owner_state::owned).bits();
 }
@@ -83,17 +81,6 @@ bool registering_frees_slot_0(handle &h) {
     return freed;
 }
 #endif
-
-// Makes slot 0 look owned by an exited process killed inside a wait that added 1 to the sleepers count
-// and stored guard value in asleep_on.
-void fake_dead_sleeper(const handle &h, std::uint8_t value) {
-    sharedbox::waiter_slot &s = slot_0(h);
-    s.start = 12345;
-    s.pidns = sharedbox::detail::current_pidns();
-    s.owner = owner_word::pack(no_process, 1, owner_state::owned).bits();
-    atomic(sleepers(h)).fetch_add(1);
-    s.asleep_on = guard_word::pack(1, value).bits();
-}
 
 // Starts a wait in slot 0 of h on another thread and returns once the wait has stored its guard word.
 std::thread wait_in_slot_0(handle &h) {
@@ -168,8 +155,8 @@ TEST_CASE("a late freer changes nothing once the slot is claimed again") {
         const std::string name = unique("slots-late");
         auto h = handle::create(name, fields, 8, 1, 4, {});
         REQUIRE(h.has_value());
-        fake_dead_sleeper(*h, 0);
         sharedbox::waiter_slot &s = slot_0(*h);
+        fake_dead_sleeper(s, sleepers(*h), 0);
         const owner_word dead = word_of(s);
         const std::optional<owner_word> freeing = sharedbox::detail::begin_free(record_of(s), dead);
         REQUIRE(freeing.has_value());
@@ -256,7 +243,7 @@ TEST_CASE("a free clears the start stamp and leaves pidns to the next claimer") 
     auto h = handle::create(name, fields, 8, 1, 4, {});
     REQUIRE(h.has_value());
     sharedbox::waiter_slot &s = slot_0(*h);
-    s.start = 12345;
+    s.start = forged_start;
     s.pidns = 777;
     s.owner = owner_word::pack(no_process, 1, owner_state::freeing).bits();
 
@@ -348,7 +335,7 @@ TEST_CASE("freeing the slot of an owner killed inside a wait takes it out of the
     const std::string name = unique("slots-sleeper");
     auto h = handle::create(name, fields, 8, 1, 4, {});
     REQUIRE(h.has_value());
-    fake_dead_sleeper(*h, 0);
+    fake_dead_sleeper(slot_0(*h), sleepers(*h), 0);
     REQUIRE(h->sleepers() == 1);
 
     const auto slot = h->register_waiter();
@@ -367,7 +354,7 @@ TEST_CASE("freeing a dead owner's slot that names no sleepers count changes no c
     auto h = handle::create(name, fields, 8, 1, 4, {});
     REQUIRE(h.has_value());
     // A box has one sleeper count, at index 0.
-    fake_dead_sleeper(*h, 1);
+    fake_dead_sleeper(slot_0(*h), sleepers(*h), 1);
 
     const auto slot = h->register_waiter();
     REQUIRE(slot.has_value());

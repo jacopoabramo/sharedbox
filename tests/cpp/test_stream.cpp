@@ -2,6 +2,7 @@
 #include <doctest/doctest.h>
 #include <sharedbox/sharedbox.hpp>
 
+#include "forged.hpp"
 #include "stream_shape.hpp"
 #include "table_builder.hpp"
 #include "unique.hpp"
@@ -555,52 +556,28 @@ TEST_CASE("data_waiting and space_waiting are back to 0 after a wait that was wo
     static_cast<void>(unlink(name));
 }
 
-TEST_CASE("freeing the waiter slot of a reader killed inside a wait for data takes it out of data_waiting") {
-    const std::string name = unique("stream-dead-sleeper");
-    stream st = make(name, 2);
-    stream_header &h = *static_cast<stream_header *>(st.base());
-    auto *base = static_cast<std::byte *>(st.base());
-    waiter_slot &s = *reinterpret_cast<waiter_slot *>(base + shape_of(h).waiters);
-    // Above INT_MAX on Linux and not a multiple of 4 on Windows: no process has this pid.
-    s.start = 12345;
-    s.pidns = detail::current_pidns();
-    s.owner = detail::owner_word::pack(0xFFFFFFF1u, 1, detail::owner_state::owned).bits();
-    detail::atomic(h.data_waiting).fetch_add(1);
-    // Index 0 of the stream's sleeper counts.
-    s.asleep_on = detail::guard_word::pack(1, 0).bits();
+TEST_CASE(
+    "freeing the waiter slot of a process killed inside a wait takes it out of data_waiting or space_waiting") {
+    // A reader waits for data in data_waiting, index 0 of the stream's sleeper counts, and a sender for space
+    // in space_waiting, index 1.
+    for (const int index : {0, 1}) {
+        CAPTURE(index);
+        const std::string name = unique(index == 0 ? "stream-dead-sleeper" : "stream-dead-space-sleeper");
+        stream st = make(name, 2);
+        stream_header &h = *static_cast<stream_header *>(st.base());
+        auto *base = static_cast<std::byte *>(st.base());
+        waiter_slot &s = *reinterpret_cast<waiter_slot *>(base + shape_of(h).waiters);
+        fake_dead_sleeper(s, index == 0 ? h.data_waiting : h.space_waiting, static_cast<std::uint8_t>(index));
 
-    auto reader = st.reader(read_mode::lossless, start_at::newest);
-    REQUIRE(reader);
-    CHECK(detail::atomic(h.data_waiting).load() == 0);
-    CHECK(detail::atomic(h.space_waiting).load() == 0);
-    CHECK(s.asleep_on == 0);
-    // The reader claimed the freed slot.
-    CHECK(detail::owner_word::from_bits(s.owner).pid() == detail::current_pid());
-    static_cast<void>(unlink(name));
-}
-
-TEST_CASE("freeing the waiter slot of a sender killed inside a wait for space takes it out of space_waiting") {
-    const std::string name = unique("stream-dead-space-sleeper");
-    stream st = make(name, 2);
-    stream_header &h = *static_cast<stream_header *>(st.base());
-    auto *base = static_cast<std::byte *>(st.base());
-    waiter_slot &s = *reinterpret_cast<waiter_slot *>(base + shape_of(h).waiters);
-    // Above INT_MAX on Linux and not a multiple of 4 on Windows: no process has this pid.
-    s.start = 12345;
-    s.pidns = detail::current_pidns();
-    s.owner = detail::owner_word::pack(0xFFFFFFF1u, 1, detail::owner_state::owned).bits();
-    detail::atomic(h.space_waiting).fetch_add(1);
-    // Index 1 of the stream's sleeper counts.
-    s.asleep_on = detail::guard_word::pack(1, 1).bits();
-
-    auto reader = st.reader(read_mode::lossless, start_at::newest);
-    REQUIRE(reader);
-    CHECK(detail::atomic(h.space_waiting).load() == 0);
-    CHECK(detail::atomic(h.data_waiting).load() == 0);
-    CHECK(s.asleep_on == 0);
-    // The reader claimed the freed slot.
-    CHECK(detail::owner_word::from_bits(s.owner).pid() == detail::current_pid());
-    static_cast<void>(unlink(name));
+        auto reader = st.reader(read_mode::lossless, start_at::newest);
+        REQUIRE(reader);
+        CHECK(detail::atomic(h.data_waiting).load() == 0);
+        CHECK(detail::atomic(h.space_waiting).load() == 0);
+        CHECK(s.asleep_on == 0);
+        // The reader claimed the freed slot.
+        CHECK(detail::owner_word::from_bits(s.owner).pid() == detail::current_pid());
+        static_cast<void>(unlink(name));
+    }
 }
 
 #ifndef _WIN32
