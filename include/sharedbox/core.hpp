@@ -1036,8 +1036,14 @@ inline std::uint32_t fixed_capacity(std::uint32_t kind) noexcept {
     }
 }
 
-inline std::uint64_t round_up(std::uint64_t value, std::uint64_t unit) noexcept {
+inline constexpr std::uint64_t round_up(std::uint64_t value, std::uint64_t unit) noexcept {
     return (value + unit - 1) / unit * unit;
+}
+
+// The bytes a str, bytes or decimal of the given capacity takes: its u32 length, then the capacity, rounded up
+// to 4.
+inline constexpr std::uint64_t text_size(std::uint32_t capacity) noexcept {
+    return round_up(4 + std::uint64_t{capacity}, 4);
 }
 
 inline constexpr std::uint32_t no_node = UINT32_MAX;
@@ -1256,7 +1262,7 @@ private:
         if (prefixed(kind)) {
             if (extra == 0 || extra > max_capacity)
                 return status::corrupt;
-            out = {kind, static_cast<std::uint32_t>(round_up(4 + std::uint64_t{extra}, 4)), 4, extra, no_node};
+            out = {kind, static_cast<std::uint32_t>(text_size(extra)), 4, extra, no_node};
             return status::ok;
         }
         if (extra != 0)

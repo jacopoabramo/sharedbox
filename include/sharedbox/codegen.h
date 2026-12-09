@@ -100,7 +100,8 @@ result<T> update_record(handle &box, Fits &&fits, Values &&values_of, F &&change
 // The bytes a str or bytes of the given capacity is stored as: its length, then its characters, zero after them
 // up to the size, 4 + Capacity rounded up to a multiple of 4. The set and dict helpers take a text in this form.
 // Empty when text is longer than Capacity.
-template <std::uint32_t Capacity> inline constexpr std::size_t text_size = (4 + std::size_t{Capacity} + 3) / 4 * 4;
+template <std::uint32_t Capacity>
+inline constexpr std::size_t text_size = static_cast<std::size_t>(detail::text_size(Capacity));
 template <std::uint32_t Capacity>
 std::optional<std::array<std::byte, text_size<Capacity>>> text_bytes(std::string_view text) noexcept {
     if (text.size() > Capacity)

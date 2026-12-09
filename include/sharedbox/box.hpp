@@ -105,7 +105,7 @@ namespace detail {
 // Bytes the field occupies in the record: for str, bytes and decimal the length prefix and the capacity,
 // rounded up to 4.
 inline std::uint64_t field_span(const field_spec &f) noexcept {
-    return prefixed(f.kind) ? round_up(4 + std::uint64_t{f.capacity}, 4) : std::uint64_t{f.capacity};
+    return prefixed(f.kind) ? text_size(f.capacity) : std::uint64_t{f.capacity};
 }
 
 // The field table entry of f before parse_filling sets its span: extra is the capacity of a str, bytes or
