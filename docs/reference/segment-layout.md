@@ -1340,8 +1340,9 @@ sender back. Last it gives back its waiter slot.
 
 After claiming a waiter slot, the sender claims the sender's word, which it
 reads as a scan reads a waiter slot's. From `free(g)` it claims the word as
-a waiter slot is claimed, with no `interrupt` to clear. An owned or
-claiming word gives
+a waiter slot is claimed, with no `interrupt` to clear, except that when
+the last compare-and-swap fails it reads the word again, as a
+replacement does (see Dead stream ends). An owned or claiming word gives
 `status::busy` while its owner runs, and an owner that has exited is
 replaced (see Dead stream ends). A word in freeing is an ending under way:
 `sender()` finishes it and gives `status::ended`, as it does for an ended
@@ -1372,11 +1373,11 @@ with the rules of Liveness:
   waiter slots of dead processes.
 - A reader waiting for data ends the stream when the sender's process has
   exited. It reads and judges the sender's word as a scan does a waiter
-  slot's. On Linux a claim
-  with neither stamp, which those rules count as alive, counts as dead when
-  the word and both stamps are unchanged 100 ms later (`claim_grace`),
-  since a live claimer stamps within microseconds. A process that cannot
-  read its own namespace or start time does not apply this. The reader
+  slot's. On Linux a claim with neither stamp, which those rules count as
+  alive, counts as dead when the word and both stamps are unchanged 100 ms
+  later (`claim_grace`), since a live claimer stamps within microseconds.
+  A process that cannot read its own namespace or start time does not
+  apply this. The reader
   frees the word as a waiter slot is freed, except that step 1 completes
   the dead sender's last publish (see below) and step 3 changes the word
   to `ended`, with pid 0 and generation `g`, instead of `free(g)`. It then

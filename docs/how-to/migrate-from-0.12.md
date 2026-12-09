@@ -140,11 +140,11 @@ at offset 152, and `state` at offset 156, which held
 `sharedbox::stream_ended` once the stream had ended. In 0.13 one 64-bit
 owner word at offset 152, `sender`, holds both: `pid << 32 | gen << 8 |
 state`. Its upper 32 bits are the pid of the owner's process, the next 24
-count the claims of the record that holds the word, and the low 8 bits are
-its state, which is free (0), claiming (1), owned (2) or freeing (3), and
-for the sender alone also ended (4), once the stream has ended. The members
-`sender_pid` and `state` of `sharedbox::stream_header` are gone, and so are
-the constants `sharedbox::stream_open` and `sharedbox::stream_ended`.
+count how often the word has been claimed, and the low 8 bits are its
+state: free (0), claiming (1), owned (2), freeing (3) or, for the sender
+alone, ended (4) once the stream has ended. The members `sender_pid` and
+`state` of `sharedbox::stream_header` are gone, and so are the constants
+`sharedbox::stream_open` and `sharedbox::stream_ended`.
 
 Code that read those members calls the methods of `sharedbox::stream`
 instead, which read the word for it:
@@ -233,10 +233,9 @@ A waiter slot and a reader entry now have one 64-bit `owner` word in place
 of an `owner_pid`, of the form the stream's `sender` word has (see
 [Read the end of a stream](#read-the-end-of-a-stream-through-streamended)).
 A free slot has state 0 where 0.12 had a pid of 0. The start time and the
-pid namespace of the owner stay in their own words, now
-called `start` and `pidns`.
-[Waiter slots](../reference/segment-layout.md#waiter-slots) gives the rules
-for claiming and freeing one.
+pid namespace of the owner stay in their own words, now called `start` and
+`pidns`. [Waiter slots](../reference/segment-layout.md#waiter-slots) gives
+the rules for claiming and freeing one.
 
 | `waiter_slot` of 0.12 (offset) | 0.13 (offset) |
 | --- | --- |
@@ -286,9 +285,8 @@ that read one of the three takes the offset from that rule. The 8 bytes at
 a 16-byte `stored_field`, as the section on `stream::create` above shows,
 and the `sender` word replaces two members, as
 [Read the end of a stream](#read-the-end-of-a-stream-through-streamended)
-shows. The 4-byte `waiters`
-at 204 is part of `reserved4`, which is now 52 bytes long. Every other
-member keeps its name and offset.
+shows. The 4-byte `waiters` at 204 is part of `reserved4`, which is now 52
+bytes long. Every other member keeps its name and offset.
 
 `sharedbox::type_ref`, the type of a field or member, gained a `capacity`
 member between `alignment` and `node`, so code that builds one with
