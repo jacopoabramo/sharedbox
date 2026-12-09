@@ -284,12 +284,9 @@ inline owned_record entry_record(reader_entry &e) noexcept { return {e.owner, e.
 // Step 1 of the free of entry e: changes mode from a guard word of generation gen to 0 and returns
 // lossless_readers when that mode was lossless; nullptr otherwise, as when mode holds no guard of gen.
 inline std::uint32_t *take_back_mode(stream_header &h, reader_entry &e, std::uint32_t gen) noexcept {
-    std::uint32_t seen = atomic(e.mode).load(std::memory_order_seq_cst);
-    const guard_word guard = guard_word::from_bits(seen);
-    if (guard.gen() != gen ||
-        !atomic(e.mode).compare_exchange_strong(seen, 0, std::memory_order_seq_cst, std::memory_order_relaxed))
-        return nullptr;
-    return guard.value() == static_cast<std::uint8_t>(read_mode::lossless) ? &h.lossless_readers : nullptr;
+    const std::optional<guard_word> guard = take_guard(e.mode, gen);
+    return guard && guard->value() == static_cast<std::uint8_t>(read_mode::lossless) ? &h.lossless_readers
+                                                                                     : nullptr;
 }
 
 // Runs the steps of the free of entry e, which is in freeing.
@@ -302,33 +299,33 @@ void finish_entry_free(stream_header &h, reader_entry &e, owner_word freeing, Ho
 
 // Frees entry e, whose owner word was seen as w, unless the word changed since; whether the free began.
 inline bool free_entry(stream_header &h, reader_entry &e, owner_word w) noexcept {
-    if (!begin_free(entry_record(e), w))
+    const std::optional<owner_word> freeing = begin_free(entry_record(e), w);
+    if (!freeing)
         return false;
-    finish_entry_free(h, e, owner_word::pack(w.pid(), w.gen(), owner_state::freeing));
+    finish_entry_free(h, e, *freeing);
     return true;
 }
 
-// Counts a lossless reader in lossless_readers, then stores mode as entry e's guard word for claimed, the word
-// of the claim whose owned form the entry must still hold; false, with the count taken back, when the entry
-// left that claim first, as when a scan judged the claimer dead and freed it. The count comes first so that
-// a claimer killed in between leaves it too high, never too low.
-inline bool store_mode(stream_header &h, reader_entry &e, owner_word claimed, read_mode mode) noexcept {
-    const std::uint64_t owned = owner_word::pack(claimed.pid(), claimed.gen(), owner_state::owned).bits();
-    const std::uint32_t guard = guard_word::pack(claimed.gen(), static_cast<std::uint8_t>(mode)).bits();
+// Counts a lossless reader in lossless_readers, then stores mode as entry e's guard word for owned, the word
+// the entry must still hold; false, with the count taken back, when the entry left that claim first, as when
+// a scan judged the claimer dead and freed it. The count comes first so that a claimer killed in between
+// leaves it too high, never too low.
+inline bool store_mode(stream_header &h, reader_entry &e, owner_word owned, read_mode mode) noexcept {
+    const std::uint32_t guard = guard_word::pack(owned.gen(), static_cast<std::uint8_t>(mode)).bits();
     std::uint32_t *count = mode == read_mode::lossless ? &h.lossless_readers : nullptr;
     if (count != nullptr)
         atomic(*count).fetch_add(1, std::memory_order_seq_cst);
     // The compare-and-swap replaces only the value read while the entry is this claim's, so a late store
     // never overwrites the guard word of the entry's next owner; a guard a killed owner left is replaced.
     std::uint32_t seen = atomic(e.mode).load(std::memory_order_seq_cst);
-    while (atomic(e.owner).load(std::memory_order_seq_cst) == owned) {
+    while (atomic(e.owner).load(std::memory_order_seq_cst) == owned.bits()) {
         if (!atomic(e.mode).compare_exchange_weak(seen, guard, std::memory_order_seq_cst,
                                                   std::memory_order_seq_cst))
             continue;
-        if (atomic(e.owner).load(std::memory_order_seq_cst) == owned)
+        if (atomic(e.owner).load(std::memory_order_seq_cst) == owned.bits())
             return true;
         // Freed after the check: whoever takes the guard word back subtracts what it counted.
-        count = take_back_mode(h, e, claimed.gen());
+        count = take_back_mode(h, e, owned.gen());
         break;
     }
     if (count != nullptr)
@@ -373,8 +370,10 @@ inline bool sender_ended(stream_header &h, std::memory_order order) noexcept {
 // How long a sender claim may stay without namespace and start before it counts as dead.
 inline constexpr std::chrono::milliseconds claim_grace{100};
 
-// Whether the sender recorded as w, an owned or claiming word read with its stamps, has exited.
+// Whether the sender recorded as w, read with its stamps, has exited; false unless w is claiming or owned.
 inline bool sender_dead(stream_header &h, owner_word w, std::uint64_t start, std::uint64_t pidns) noexcept {
+    if (!w.holds_claim())
+        return false;
     if (owner_dead(w, start, pidns))
         return true;
 #ifdef _WIN32
@@ -431,6 +430,12 @@ void finish_sender_free(stream_state &s, owner_word freeing, Hook hook = {}) noe
     notify_all(s.waiters, s.hdr->data_word);
 }
 
+// Ends the stream for the sender whose owner word was seen as w, unless the word changed since.
+inline void free_sender(stream_state &s, owner_word w) noexcept {
+    if (const std::optional<owner_word> freeing = begin_free(sender_record(*s.hdr), w))
+        finish_sender_free(s, *freeing);
+}
+
 // owned or claiming(dead, g) -> claiming(this process, next_gen(g)), then completes the dead sender's last
 // publish; the new word, or nullopt if the word changed. start is the dead owner's start, read with w; it
 // is cleared first, by compare-and-swap, so that no process judges the new claim by a stamp of the dead.
@@ -480,8 +485,9 @@ inline result<owner_word> claim_sender(stream_state &s) {
             return unexpected(status::corrupt);
         }
         // A word that changed is read again, and so is a claim judged dead and freed before its seal.
-        if (claiming && seal(sender_record(h), *claiming))
-            return owner_word::pack(claiming->pid(), claiming->gen(), owner_state::owned);
+        if (claiming)
+            if (const std::optional<owner_word> owned = seal(sender_record(h), *claiming))
+                return *owned;
     }
 }
 
@@ -496,9 +502,8 @@ inline void end_if_sender_died(stream_state &s) noexcept {
         return;
     if (w->state() == owner_state::freeing)
         finish_sender_free(s, *w);
-    else if ((w->state() == owner_state::owned || w->state() == owner_state::claiming) &&
-             sender_dead(h, *w, start, pidns) && begin_free(sender_record(h), *w))
-        finish_sender_free(s, owner_word::pack(w->pid(), w->gen(), owner_state::freeing));
+    else if (sender_dead(h, *w, start, pidns))
+        free_sender(s, *w);
 }
 
 } // namespace detail
@@ -984,13 +989,15 @@ inline result<stream_reader> stream::reader(read_mode mode, start_at start) {
     for (std::uint32_t i = 0; i < s.max_readers; ++i) {
         reader_entry &e = s.readers[i];
         std::optional<detail::owner_word> claiming;
+        std::optional<detail::owner_word> owned;
         std::uint64_t r = 0;
         // A claimer judged dead and freed before its mode is stored claims again.
         for (;;) {
             claiming = detail::claim_free(detail::entry_record(e));
             if (!claiming)
                 break;
-            if (!detail::seal(detail::entry_record(e), *claiming))
+            owned = detail::seal(detail::entry_record(e), *claiming);
+            if (!owned)
                 continue;
             const std::uint64_t w = detail::atomic(h.write_pos).load(std::memory_order_acquire);
             r = start == start_at::newest ? (w == 0 ? 0 : w - 1) : (w > s.capacity ? w - s.capacity : 0);
@@ -999,7 +1006,7 @@ inline result<stream_reader> stream::reader(read_mode mode, start_at start) {
                 r = (std::max)(r, detail::atomic(h.release_floor).load(std::memory_order_acquire));
             // The position before the mode: the sender counts an entry once its mode says lossless.
             detail::atomic(e.position).store(r, std::memory_order_release);
-            if (detail::store_mode(h, e, *claiming, mode))
+            if (detail::store_mode(h, e, *owned, mode))
                 break;
         }
         if (!claiming)
@@ -1010,8 +1017,8 @@ inline result<stream_reader> stream::reader(read_mode mode, start_at start) {
         std::atomic_thread_fence(std::memory_order_seq_cst);
         stream_reader out;
         out.s_ = s_;
-        out.pid_ = claiming->pid();
-        out.gen_ = claiming->gen();
+        out.pid_ = owned->pid();
+        out.gen_ = owned->gen();
         out.entry_ = i;
         out.slot_ = *slot;
         out.mode_ = mode;
@@ -1250,9 +1257,7 @@ inline void stream_sender::close() noexcept {
     // A child of fork leaves its parent's sender alone.
     if (detail::current_pid() == pid_) {
         // A sender judged dead and ended by another process leaves the stream as it is.
-        if (detail::begin_free(detail::sender_record(*s.hdr),
-                               detail::owner_word::pack(pid_, gen_, detail::owner_state::owned)))
-            detail::finish_sender_free(s, detail::owner_word::pack(pid_, gen_, detail::owner_state::freeing));
+        detail::free_sender(s, detail::owner_word::pack(pid_, gen_, detail::owner_state::owned));
         detail::release_slot(s.waiters, slot_);
     }
     reserved_ = nullptr;

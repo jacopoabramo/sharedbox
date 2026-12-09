@@ -794,10 +794,11 @@ TEST_CASE("a reader whose entry a scan freed before it stored its mode leaves no
     reader_entry &e = entries_of(st)[0];
     const auto claiming = detail::claim_free(detail::entry_record(e));
     REQUIRE(claiming.has_value());
-    REQUIRE(detail::seal(detail::entry_record(e), *claiming));
+    const auto owned = detail::seal(detail::entry_record(e), *claiming);
+    REQUIRE(owned.has_value());
     // A scan that judges the live claimer dead frees the entry before its mode is stored.
-    REQUIRE(detail::free_entry(h, e, word_of(e.owner)));
-    CHECK_FALSE(detail::store_mode(h, e, *claiming, read_mode::lossless));
+    REQUIRE(detail::free_entry(h, e, *owned));
+    CHECK_FALSE(detail::store_mode(h, e, *owned, read_mode::lossless));
     CHECK(word_of(e.owner).state() == detail::owner_state::free);
     CHECK(e.mode == 0);
     CHECK(h.lossless_readers == 0);
