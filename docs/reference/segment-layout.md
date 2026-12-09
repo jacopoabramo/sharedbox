@@ -15,7 +15,7 @@ to understand the ideas first, read
 `include/sharedbox/stream.hpp` implement this contract, and the Python
 extension runs on the first two.
 
-It describes format 2.0, the one version every kind of segment carries. It
+It describes one format version, which every kind of segment carries. It
 opens no segment that `sharedbox` 0.12 or earlier wrote, which carried a
 core version and a layout version for its kind; see
 [Versioning rules](#versioning-rules).
@@ -159,8 +159,9 @@ rounds a record up to a multiple of 8): 2328 bytes used, one 4 KiB page. A box
 with three fields and 64 slots stays in one page up to about 1.7 KB of record
 (4096 - 2304 = 1792).
 
-- Version: bytes 8 to 11 are `02 00 00 00` (format 2.0: `layout_major` 2,
-  `layout_minor` 0) and bytes 12 to 15 are zero. The version counts the
+- Version: bytes 8 to 11 hold the
+  [format version](#versioning-rules), `layout_major` and `layout_minor`,
+  and bytes 12 to 15 are zero. The version counts the
   segment format and is not tied to the package version.
 - Magic: `SBX_BOX_` for a box and `SBX_STRM` for a stream, each read as a
   little-endian `u64`. The magic names the kind, so attach checks it first.
@@ -643,8 +644,8 @@ attacher agree on it and on the class's meaning.
 
 A stream is a ring of `capacity` slots, at least 2, that one sender writes
 and up to `max_readers` readers (1 to 4095) copy out of. Its common line
-holds the magic `SBX_STRM` (`0x4D5254535F584253`), `layout_major` 2 and
-`layout_minor` 0 (format 2.0), and a `waiter_slots` of
+holds the magic `SBX_STRM` (`0x4D5254535F584253`), the
+[format version](#versioning-rules), and a `waiter_slots` of
 `max_readers + 1`, one slot for each reader and one for the sender. Every
 size and offset is 64-bit, so a ring may pass 4 GiB; the slots end at or
 below 2^46 bytes. The mapping holds, from offset 0:
@@ -837,7 +838,8 @@ canonically, so equal values give equal bytes, and decodes a map as a
 
 A segment carries one version in its common line, the format version,
 whatever its kind: `layout_major` at offset 8 and `layout_minor` at offset
-10. The magic still names the kind.
+10, each a `u16`. This page describes format 2.0, so bytes 8 to 11 are
+`02 00 00 00`. The magic still names the kind.
 
 - A reader refuses a `layout_major` it does not know with `status::layout`:
   this version opens major 2. A segment of `sharedbox` 0.12 or earlier holds
@@ -864,11 +866,15 @@ whatever its kind: `layout_major` at offset 8 and `layout_minor` at offset
   a member of that size and alignment.
 - A reader opens and reads a field or a stream's item of a kind it does
   not know, or one holding such a member, and `type_view::holds_unknown`
-  reports both. It never writes one: `write`, `write_held` and
-  the steps of an `attr` return `status::range` for such a field, and
-  `stream::sender` returns it for such an item. The Python extension,
-  which converts every value, refuses such a box or stream with
-  `SchemaMismatchError`, naming the kind.
+  reports both. It never writes one: `write`, `write_held`, the steps of
+  an `attr`, `sbx_write` and the set and dict helpers of `bounded.hpp`
+  return `status::range` for such a field, and `stream::sender` returns it
+  for such an item. Nor does a creator make one: `handle::create`,
+  `handle::create_unpublished` and `stream::create` refuse a description
+  table that holds such a kind at any depth with `status::range`. No call
+  gives `status::unsupported`, because such a value opens as opaque bytes.
+  The Python extension, which converts every value, refuses such a box or
+  stream with `SchemaMismatchError`, naming the kind.
 - A change to how existing bytes are read or written raises the major.
 - The package takes a semver major step whenever the major changes; before
   1.0, a minor version step does.
@@ -879,6 +885,11 @@ Every shared word is a plain integer in the mapping, accessed through
 `std::atomic_ref` with the orderings given here.
 
 ### Create
+
+Before the first step, create checks the field specs and the description
+table. A table that holds a kind this library does not know, at any depth,
+is refused with `status::range` (see
+[Versioning rules](#versioning-rules)).
 
 1. Create the mapping (see Names) at its full size, rounded up to 4096.
    On Linux the size is reserved with `posix_fallocate`, retried on
@@ -927,7 +938,8 @@ Every shared word is a plain integer in the mapping, accessed through
        `sharedbox` segment.
     2. The magic is the one of a box, else `status::kind_mismatch`: the
        name holds a segment of another kind.
-    3. `layout_major` is 2, else `status::layout`.
+    3. `layout_major` is the major of the
+       [format version](#versioning-rules), else `status::layout`.
     4. `size` equals the mapping size and `waiter_slots` is in 1 to 4096,
        else `status::corrupt`.
     5. Every geometry field against the mapping size, before reading
@@ -941,13 +953,12 @@ Every shared word is a plain integer in the mapping, accessed through
        `extra` as Descriptions checks every entry, the field inside the
        record, aligned, no two fields overlapping), then the description
        table (Descriptions). A value of an unknown kind, a field or a
-       member at any depth, is opaque (Versioning rules). A failed check
-       is `status::corrupt`.
+       member at any depth, is opaque (see
+       [Versioning rules](#versioning-rules)). A failed check is
+       `status::corrupt`.
    For `foreign` and `kind_mismatch`, the error's `found` holds the magic
    that was read. For `layout` it holds the version:
    `layout_major << 16 | layout_minor`.
-   Open never gives `unsupported`: a value of a kind it does not know
-   opens as opaque bytes.
 4. Copy the field table and use only the copy afterwards. If `metadata`
    is not 0, copy the metadata area's first line, check it (see Metadata)
    and use only that copy too.
@@ -1466,7 +1477,7 @@ Windows.
 namespace sharedbox {
 inline namespace v4 {
 
-inline constexpr std::uint16_t layout_major = 2, layout_minor = 0;   // the format version
+inline constexpr std::uint16_t layout_major, layout_minor;           // the format version, see Versioning rules
 inline constexpr std::uint64_t box_magic = 0x5F584F425F584253;       // "SBX_BOX_"
 inline constexpr std::uint64_t stream_magic = 0x4D5254535F584253;    // "SBX_STRM"
 // Also: the layout constants handle_version, header_size, name_max, max_fields,
@@ -1637,8 +1648,9 @@ The header also declares these names:
   `set_contains`, `set_erase` and `dict_erase` return a `bool`, `dict_find`
   the slot of the key or an empty optional, and `dict_put` nothing.
   `status::range` is a type of another kind, a type that is or holds a
-  kind the header does not know, a field, element, key or value of another
-  size, a new element or key in a full set or dict, or one Python
+  kind the header does not know (see
+  [Versioning rules](#versioning-rules)), a field, element, key or value
+  of another size, a new element or key in a full set or dict, or one Python
   refuses (a NaN, a NaT, an aware time, a presence byte of 2 or a `str` over
   its capacity); a search or removal reports such an element as not found.
   `status::corrupt` is a length above the capacity and `status::os` a copy of
@@ -1673,8 +1685,7 @@ The header also declares these names:
   add to a segment without a metadata area, or to a stream whose ring
   still holds an item sent under a version the add would overwrite.
   `unsupported`: a kind this version does not know, which the error's
-  `found` names. No call of this version gives it, because such a value
-  opens as opaque bytes (Versioning rules).
+  `found` names; see [Versioning rules](#versioning-rules).
 - `create` and `write` take raw bytes in the record encoding, without the
   length prefix of `str`, `bytes` and `Decimal`; converting language values
   stays in each binding.
@@ -1909,7 +1920,8 @@ Stream layout). Every function returning a `result` is `[[nodiscard]]`.
 - `sender` gives `status::busy` while a running process holds the sender,
   `status::ended` once a sender has closed the stream, `status::no_slot`
   when no waiter slot is free, and `status::range` for an item that is, or
-  holds, a kind this version does not know.
+  holds, a kind this version does not know (see
+  [Versioning rules](#versioning-rules)).
 - `reader` gives `status::no_slot` when `max_readers` readers are open or no
   waiter slot is free.
 - `send` copies `item_size()` bytes into the next slot and returns its
@@ -2103,7 +2115,8 @@ int      sbx_add_metadata(sbx_handle *h, const void *doc, size_t len, double loc
 - `sbx_read`, `sbx_write` and `sbx_schema_hash` accept only handles made
   by `sbx_open` or `sbx_import`; for any other, `sbx_read` and `sbx_write`
   return `SBX_E_RANGE` and `sbx_schema_hash` returns 0. `sbx_write` also
-  returns `SBX_E_RANGE` for a field of a kind the header does not know, and
+  returns `SBX_E_RANGE` for a field that is, or holds, a kind the header
+  does not know (see [Versioning rules](#versioning-rules)), and
   stores a `timed` value's mark as the time of the write. An `attr` field's
   bytes move as they are, at the field's full size, without the request
   protocol or the publish step. When the stored
