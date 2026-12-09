@@ -144,10 +144,10 @@ TEST_CASE("a free abandoned after any step is finished by the next scan") {
         atomic(s.owner).store(dead.bits());
 
         view first(*h);
-        REQUIRE(sharedbox::detail::begin_free(record_of(s), dead));
-        const owner_word freeing = owner_word::pack(no_process, dead.gen(), owner_state::freeing);
+        const std::optional<owner_word> freeing = sharedbox::detail::begin_free(record_of(s), dead);
+        REQUIRE(freeing.has_value());
         if (k > 0)
-            sharedbox::detail::finish_slot_free(first.table, 0, freeing,
+            sharedbox::detail::finish_slot_free(first.table, 0, *freeing,
                                                 [k](int step) noexcept { return step != k; });
         view second(*h);
         sharedbox::detail::free_dead_waiters(second.table);
@@ -176,7 +176,8 @@ TEST_CASE("a late freer changes nothing once the slot is claimed again") {
         fake_dead_sleeper(*h, 0);
         sharedbox::waiter_slot &s = slot_0(*h);
         const owner_word dead = word_of(s);
-        REQUIRE(sharedbox::detail::begin_free(record_of(s), dead));
+        const std::optional<owner_word> freeing = sharedbox::detail::begin_free(record_of(s), dead);
+        REQUIRE(freeing.has_value());
 
         // The first freer stalls after step stop; meanwhile a second freer finishes the free, and this
         // process claims the slot and waits in it.
@@ -185,20 +186,19 @@ TEST_CASE("a late freer changes nothing once the slot is claimed again") {
         std::uint32_t asleep_on = 0;
         view first(*h);
         view second(*h);
-        sharedbox::detail::finish_slot_free(
-            first.table, 0, owner_word::pack(no_process, dead.gen(), owner_state::freeing), [&](int step) {
-                if (step != stop)
-                    return true;
-                sharedbox::detail::free_dead_waiters(second.table);
-                const auto slot = h->register_waiter();
-                CHECK((slot && *slot == 0));
-                waiting = wait_in_slot_0(*h);
-                owner = s.owner;
-                start = s.start;
-                pidns = s.pidns;
-                asleep_on = s.asleep_on;
+        sharedbox::detail::finish_slot_free(first.table, 0, *freeing, [&](int step) {
+            if (step != stop)
                 return true;
-            });
+            sharedbox::detail::free_dead_waiters(second.table);
+            const auto slot = h->register_waiter();
+            CHECK((slot && *slot == 0));
+            waiting = wait_in_slot_0(*h);
+            owner = s.owner;
+            start = s.start;
+            pidns = s.pidns;
+            asleep_on = s.asleep_on;
+            return true;
+        });
         CHECK(word_of(s).state() == owner_state::owned);
         CHECK(word_of(s).gen() == dead.gen() + 1);
         CHECK(s.owner == owner);
@@ -312,11 +312,11 @@ TEST_CASE("a claimer freed between its claim and its seal claims again") {
     CHECK(claiming->pid() == sharedbox::detail::current_pid());
     CHECK(claimed(*h) == 1);
 
-    REQUIRE(sharedbox::detail::begin_free(record_of(s), *claiming));
+    const std::optional<owner_word> freeing = sharedbox::detail::begin_free(record_of(s), *claiming);
+    REQUIRE(freeing.has_value());
     view other(*h);
-    sharedbox::detail::finish_slot_free(other.table, 0,
-                                        owner_word::pack(claiming->pid(), claiming->gen(), owner_state::freeing));
-    CHECK(!sharedbox::detail::seal(record_of(s), *claiming));
+    sharedbox::detail::finish_slot_free(other.table, 0, *freeing);
+    CHECK(!sharedbox::detail::seal(record_of(s), *claiming).has_value());
     CHECK(word_of(s).state() == owner_state::free);
     CHECK(claimed(*h) == 0);
 
@@ -341,7 +341,7 @@ TEST_CASE("a freer that read a word since replaced changes nothing") {
 
     // A word this process could have read before the slot changed hands: the same pid, an older generation.
     const owner_word stale = owner_word::pack(mine.pid(), mine.gen() - 1, owner_state::owned);
-    CHECK(!sharedbox::detail::begin_free(record_of(s), stale));
+    CHECK(!sharedbox::detail::begin_free(record_of(s), stale).has_value());
     CHECK(s.owner == mine.bits());
     CHECK(h->waiter_held(0));
     h->release_waiter(0);

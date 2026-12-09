@@ -2178,6 +2178,10 @@ public:
     constexpr std::uint32_t pid() const noexcept { return static_cast<std::uint32_t>(bits_ >> 32); }
     constexpr std::uint32_t gen() const noexcept { return static_cast<std::uint32_t>(bits_ >> 8) & max_gen; }
     constexpr owner_state state() const noexcept { return static_cast<owner_state>(bits_ & 0xff); }
+    // Whether the word records a claim: claiming or owned.
+    constexpr bool holds_claim() const noexcept {
+        return state() == owner_state::claiming || state() == owner_state::owned;
+    }
 
 private:
     explicit constexpr owner_word(std::uint64_t bits) noexcept : bits_(bits) {}
@@ -2225,8 +2229,7 @@ inline std::optional<owner_word> read_owner(owned_record r, std::uint64_t &start
 // claiming record's start is never a previous owner's, but until the claimer stores its own pidns the
 // record holds the previous owner's, or 0 on a record never claimed. On Linux a pidns of 0 counts as alive.
 inline bool owner_dead(owner_word w, std::uint64_t start, std::uint64_t pidns) noexcept {
-    const owner_state state = w.state();
-    return (state == owner_state::owned || state == owner_state::claiming) && owner_exited(w.pid(), start, pidns);
+    return w.holds_claim() && owner_exited(w.pid(), start, pidns);
 }
 
 // free(g) -> claiming(pid, next_gen(g)); the new word, or nullopt if the word was not free.
@@ -2242,25 +2245,40 @@ inline std::optional<owner_word> claim_free(owned_record r) noexcept {
     return claiming;
 }
 
-// Stores pidns then start, then claiming -> owned; false if the record was freed in between, when the
-// caller claims again.
-inline bool seal(owned_record r, owner_word claiming) noexcept {
+// Stores pidns then start, then claiming -> owned; the owned word, or nullopt if the record was freed in
+// between, when the caller claims again.
+inline std::optional<owner_word> seal(owned_record r, owner_word claiming) noexcept {
     atomic(r.pidns).store(current_pidns(), std::memory_order_release);
     atomic(r.start).store(current_start(), std::memory_order_release);
+    const owner_word owned = owner_word::pack(claiming.pid(), claiming.gen(), owner_state::owned);
     std::uint64_t expected = claiming.bits();
-    return atomic(r.owner).compare_exchange_strong(
-        expected, owner_word::pack(claiming.pid(), claiming.gen(), owner_state::owned).bits(),
-        std::memory_order_acq_rel, std::memory_order_relaxed);
+    if (!atomic(r.owner).compare_exchange_strong(expected, owned.bits(), std::memory_order_acq_rel,
+                                                 std::memory_order_relaxed))
+        return std::nullopt;
+    return owned;
 }
 
-// owned or claiming -> freeing with the same pid and gen; false if the word changed.
-inline bool begin_free(owned_record r, owner_word seen) noexcept {
-    if (seen.state() != owner_state::owned && seen.state() != owner_state::claiming)
-        return false;
+// owned or claiming -> freeing with the same pid and gen; the freeing word, or nullopt if the word changed.
+inline std::optional<owner_word> begin_free(owned_record r, owner_word seen) noexcept {
+    if (!seen.holds_claim())
+        return std::nullopt;
+    const owner_word freeing = owner_word::pack(seen.pid(), seen.gen(), owner_state::freeing);
     std::uint64_t expected = seen.bits();
-    return atomic(r.owner).compare_exchange_strong(
-        expected, owner_word::pack(seen.pid(), seen.gen(), owner_state::freeing).bits(), std::memory_order_acq_rel,
-        std::memory_order_relaxed);
+    if (!atomic(r.owner).compare_exchange_strong(expected, freeing.bits(), std::memory_order_acq_rel,
+                                                 std::memory_order_relaxed))
+        return std::nullopt;
+    return freeing;
+}
+
+// Changes word from a guard word of generation gen to 0; the guard taken, or nullopt when word holds no
+// guard of gen or another process took it first.
+inline std::optional<guard_word> take_guard(std::uint32_t &word, std::uint32_t gen) noexcept {
+    std::uint32_t seen = atomic(word).load(std::memory_order_seq_cst);
+    const guard_word guard = guard_word::from_bits(seen);
+    if (guard.gen() != gen ||
+        !atomic(word).compare_exchange_strong(seen, 0, std::memory_order_seq_cst, std::memory_order_relaxed))
+        return std::nullopt;
+    return guard;
 }
 
 // The hook of a free that never stops it.
@@ -2374,15 +2392,10 @@ inline owned_record slot_record(const waiter_table &t, std::uint16_t i) noexcept
 // the sleeper count the guard named, or nullptr when asleep_on holds no guard of gen. A guard whose index
 // names no count is cleared without a subtraction, so a corrupt slot cannot make a freer write anywhere else.
 inline std::uint32_t *take_back_sleeper(const waiter_table &t, waiter_slot &w, std::uint32_t gen) noexcept {
-    std::uint32_t seen = atomic(w.asleep_on).load(std::memory_order_seq_cst);
-    const guard_word guard = guard_word::from_bits(seen);
-    if (guard.gen() != gen ||
-        !atomic(w.asleep_on)
-             .compare_exchange_strong(seen, 0, std::memory_order_seq_cst, std::memory_order_relaxed))
+    const std::optional<guard_word> guard = take_guard(w.asleep_on, gen);
+    if (!guard || guard->value() >= t.sleeper_counts.size() || t.sleeper_counts[guard->value()] == 0)
         return nullptr;
-    if (guard.value() >= t.sleeper_counts.size() || t.sleeper_counts[guard.value()] == 0)
-        return nullptr;
-    return reinterpret_cast<std::uint32_t *>(t.base + t.sleeper_counts[guard.value()]);
+    return reinterpret_cast<std::uint32_t *>(t.base + t.sleeper_counts[guard->value()]);
 }
 
 // Runs the steps of the free of slot i, which is in freeing.
@@ -2396,8 +2409,8 @@ void finish_slot_free(const waiter_table &t, std::uint16_t i, owner_word freeing
 
 // Frees slot i, whose owner word was seen as w, unless the word changed since.
 inline void free_slot(const waiter_table &t, std::uint16_t i, owner_word w) noexcept {
-    if (begin_free(slot_record(t, i), w))
-        finish_slot_free(t, i, owner_word::pack(w.pid(), w.gen(), owner_state::freeing));
+    if (const std::optional<owner_word> freeing = begin_free(slot_record(t, i), w))
+        finish_slot_free(t, i, *freeing);
 }
 
 // Finishes every free that stalled and frees every slot whose owner has exited.
@@ -2434,12 +2447,17 @@ inline void free_own_slot(const waiter_table &t, std::uint16_t i) noexcept {
         free_slot(t, i, *w);
 }
 
+// Frees slot if this table claimed it and this process still owns it.
+inline void release_slot(waiter_table &t, std::uint16_t slot) noexcept {
+    if (slot < t.count && owned_clear(t, slot))
+        free_own_slot(t, slot);
+}
+
 // Frees the slots this process claimed through t and still holds; a child created by fork inherits its
 // parent's bits, and those slots stay the parent's.
 inline void release_owned_slots(waiter_table &t) noexcept {
     for (std::uint16_t i = 0; i < t.count; ++i)
-        if (owned_clear(t, i))
-            free_own_slot(t, i);
+        release_slot(t, i);
 }
 
 // Claims a free slot for this process, first freeing the slots of processes that have exited.
@@ -2460,8 +2478,7 @@ inline result<std::uint16_t> claim_slot(waiter_table &t) {
         HANDLE e = event(t, i);
         if (e == nullptr) {
             const unexpected failed = os_failure();
-            owned_clear(t, i);
-            free_own_slot(t, i);
+            release_slot(t, i);
             return failed;
         }
         // Drops a wake-up meant for an earlier owner of the slot.
@@ -2470,11 +2487,6 @@ inline result<std::uint16_t> claim_slot(waiter_table &t) {
         return i;
     }
     return unexpected(status::no_slot);
-}
-
-inline void release_slot(waiter_table &t, std::uint16_t slot) noexcept {
-    if (slot < t.count && owned_clear(t, slot))
-        free_own_slot(t, slot);
 }
 
 // The owner word of slot when this table claimed it and it still records this process.
@@ -2490,9 +2502,7 @@ inline bool slot_held(const waiter_table &t, std::uint16_t slot) noexcept {
 inline std::uint32_t claimed_slots(const waiter_table &t) noexcept {
     std::uint32_t n = 0;
     for (std::uint16_t i = 0; i < t.count; ++i) {
-        const owner_state state =
-            owner_word::from_bits(atomic(t.slots[i].owner).load(std::memory_order_acquire)).state();
-        if (state == owner_state::claiming || state == owner_state::owned)
+        if (owner_word::from_bits(atomic(t.slots[i].owner).load(std::memory_order_acquire)).holds_claim())
             ++n;
     }
     return n;
