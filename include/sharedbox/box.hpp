@@ -629,7 +629,8 @@ SHAREDBOX_HOT bool values_ok(const state &s, std::span<const value> values) noex
         if (v.field >= s.field_count)
             return false;
         const field_spec &f = s.fields[v.field];
-        if (s.types.holds_unknown(s.types.field(v.field)))
+        // Only a described or unknown kind can hold one, so a plain scalar loads no type.
+        if ((!kind_known(f.kind) || described(f.kind)) && s.types.holds_unknown(s.types.field(v.field)))
             return false;
         if (prefixed(f.kind)) {
             if (v.bytes.size() > f.capacity)
