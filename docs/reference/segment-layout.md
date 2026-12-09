@@ -1038,9 +1038,9 @@ is refused with `status::range` (see
   the same pid differ in it. An owned slot's owner is judged by its pid
   and stamps, a claiming slot's by the stamps written so far. A claiming
   slot's `start` never belongs to a previous owner, but until the claimer
-  stores its own `pidns` the slot holds the previous owner's. A claim
-  whose `pidns` is the judging process's namespace is judged by its pid; on
-  Linux one whose `pidns` is another namespace, or 0, counts as alive.
+  stores its own `pidns` the slot holds the previous owner's.
+  [Liveness](#liveness) decides from these values whether the owner has
+  exited.
 - Free: a compare-and-swap changes `owner` from `owned(pid, g)`, or from a
   dead `claiming(pid, g)`, to `freeing(pid, g)`. The freer then reads the
   stamps, checks that `owner` still holds `freeing(pid, g)`, and runs
@@ -1082,9 +1082,10 @@ Known limits:
   and subtracting, leaves that count one too high. Whoever resumes such a
   free finds the guard word already 0 and skips the subtraction, so the
   count is never too low.
-- On Linux, a claimer killed before it stores `pidns` leaves the slot
-  claimed for good when the slot's `pidns` is 0 or another namespace's,
-  since such a claim counts as alive.
+- On Linux, a claimer killed before it stores `pidns` is judged on the
+  `pidns` the slot kept, the previous owner's or 0 on a slot never
+  claimed. When [Liveness](#liveness) counts that value as alive, the
+  slot stays claimed for good.
 - A live claimer judged dead, as when it sits in another pid namespace
   than the `pidns` its slot kept from the previous owner, has its slot
   freed and claimed again, and its late stamp stores can overwrite the new
@@ -1173,22 +1174,25 @@ A process is named by its pid and its start time.
   a process whose handle is signalled has exited.
 - Alive: the process exists but its start time cannot be read (another
   user, `/proc` mounted with `hidepid`, access denied on Windows), or the
-  recorded start time was the unreadable marker. A slot is never freed on
-  a guess.
-- Pid namespaces (Linux): a slot records its owner's pid namespace, the
-  inode number of `/proc/self/ns/pid`. When the inode number of
+  recorded start time was the unreadable marker. Nothing is freed on a
+  guess.
+- Pid namespaces (Linux): every recorded owner (a segment's creator, a
+  waiter slot's owner, a stream's sender and readers, a request field's
+  server) comes with its pid namespace, the inode number of
+  `/proc/self/ns/pid`. When the inode number of
   `/proc/self/ns/time` is not that of the initial time namespace,
   `0xEFFFFFFA`, it goes in the upper 32 bits of the same value, because
   `/proc/<pid>/stat` shifts a start time by the reading process's time
   namespace. A kernel without time namespaces leaves the upper bits 0, and
   a `/proc/self/ns/time` that exists but cannot be read makes the whole
-  value 0. A slot whose recorded namespace differs
-  from the checking process's own counts as alive, because its pid cannot
-  be checked from there; only its owner, or creating the segment again,
-  frees it. This covers containers that share `/dev/shm` but not a pid
-  namespace. A process that cannot read its own namespace records 0, which
-  means unknown: a slot whose namespace is 0, or a checker whose own is 0,
-  is never freed. Windows has no pid namespaces and records 0.
+  value 0. An owner whose recorded namespace differs from the checking
+  process's own counts as alive, because its pid cannot be checked from
+  there, so only the owner itself, or creating the segment again, frees
+  what it holds. This covers containers that share `/dev/shm` but not a
+  pid namespace. A process that cannot read its own namespace records 0,
+  which means unknown: an owner whose namespace is 0 counts as alive, and
+  a checker whose own namespace is 0 counts every owner as alive.
+  Windows has no pid namespaces and records 0.
 - The current pid is cached, and a `pthread_atfork` handler resets the
   cache in the child after `fork`; the start time and namespace are read
   on first use.
@@ -1356,14 +1360,10 @@ Known limits:
   timeout of 0 never frees a dead lossless reader, and a reader that only
   receives with a timeout of 0 never sees the stream end after its sender
   dies.
-- A process killed while it waits, after it adds 1 to `data_waiting` or
-  `space_waiting` and before it stores its guard word in its slot's
-  `asleep_on`, or between taking the guard word back and its subtraction,
-  leaves that count one too high for good, and so does a freer of its slot
-  killed between taking the guard word and its subtraction. That costs a
-  wake call on each send or receive; no wake is lost. Killed while its
-  guard word is stored, it leaves the guard word, and freeing its waiter
-  slot takes the 1 back.
+- `data_waiting` and `space_waiting` are sleeper counts, so a process or
+  freer killed at the points the [waiter slot limits](#waiter-slots) name
+  leaves one of them one too high for good. That costs a wake call on each
+  send or receive; no wake is lost.
 - A process killed in the few instructions between setting `sender_start` to
   `start_freeing` and its next store leaves `sender_start` at
   `start_freeing`. Every later `sender()` then gives `status::busy`, and

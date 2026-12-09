@@ -224,7 +224,7 @@ public:
     void interrupt(std::uint16_t slot);
     /// Whether slot is still this process's; false once it was freed under it.
     bool waiter_held(std::uint16_t slot) const;
-    /// Occupied waiter slots; for tests.
+    /// Waiter slots claimed or being claimed, counted by scanning the slots; for tests.
     std::uint32_t claimed_slots() const;
     /// Random at creation; a box made again under the same name has another.
     std::uint64_t create_id() const;
