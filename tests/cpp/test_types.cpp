@@ -303,20 +303,22 @@ TEST_CASE("a kind this header does not know opens as opaque bytes at any depth")
         CHECK(table.unknown_kind() == kind);
         CHECK(table.node(table.field(0).node).holds_unknown);
     };
-    // The record's kind bytes are at 16 and 32; the list's description starts at 48, its element's kind at 72.
+    // The record's entries, a and b, and the list element's entry; the list's description starts at 48.
+    const std::size_t a = t.entries[0], b = t.entries[1], element = t.entries[2];
     SUBCASE("a record member below 64") {
-        t.bytes[16] = std::byte{unknown_kind};
+        t.patch_kind(a, unknown_kind);
         opaque(unknown_kind);
     }
     SUBCASE("a described record member, whose description is not read") {
-        t.bytes[32] = std::byte{unknown_described_kind};
-        t.patch(28, 32);
-        t.bytes[33] = std::byte{3};
+        t.patch_kind(b, unknown_described_kind);
+        // span() fills in only a known kind's span, so b gets the list's 32 bytes at alignment 8 here.
+        t.patch(b + offsetof(stored_field, size), 32);
+        t.bytes[b + offsetof(stored_field, align_log2)] = std::byte{3};
         t.bytes[48] = std::byte{0xFF};
         opaque(unknown_described_kind);
     }
     SUBCASE("a list element") {
-        t.bytes[72] = std::byte{unknown_kind};
+        t.patch_kind(element, unknown_kind);
         opaque(unknown_kind);
         type_table table;
         stored_field entry = entry_of(kind_record, 0);
@@ -332,7 +334,7 @@ TEST_CASE("an opaque span is checked where it sits") {
               status::corrupt);
     }
     SUBCASE("overlapping spans are corrupt") {
-        CHECK(parse(record_of({entry_of(unknown_kind, 8), entry_of(unknown_kind, 8, 4)}, 12),
+        CHECK(parse(record_of({entry_of(unknown_kind, 8), entry_of(unknown_described_kind, 8, 4)}, 12),
                     entry_of(kind_record, 0)) == status::corrupt);
     }
     SUBCASE("an alignment above 64 is corrupt") {
