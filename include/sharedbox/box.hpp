@@ -54,7 +54,7 @@ struct header {
     std::uint64_t seq;
     std::uint32_t writer_pid;
     std::uint32_t wake_word;
-    std::uint32_t waiters;
+    std::uint32_t reserved0;
     // Threads inside a wait on this box.
     std::uint32_t sleepers;
     std::uint16_t field_count;
@@ -77,7 +77,7 @@ static_assert(std::is_standard_layout_v<sbx_handle> && std::is_trivially_copyabl
 static_assert(sizeof(header) == 128 && alignof(header) == 8);
 static_assert(offsetof(header, common) == 0);
 static_assert(offsetof(header, seq) == 64 && offsetof(header, writer_pid) == 72 &&
-              offsetof(header, wake_word) == 76 && offsetof(header, waiters) == 80 &&
+              offsetof(header, wake_word) == 76 && offsetof(header, reserved0) == 80 &&
               offsetof(header, sleepers) == 84);
 static_assert(offsetof(header, field_count) == 88 && offsetof(header, reserved1) == 90 &&
               offsetof(header, record_size) == 92 && offsetof(header, record) == 96 &&
@@ -97,7 +97,6 @@ static_assert(offsetof(sbx_handle, private_data) == 40);
 static_assert(offsetof(header, seq) % detail::align64 == 0);
 static_assert(offsetof(header, writer_pid) % detail::align32 == 0 &&
               offsetof(header, wake_word) % detail::align32 == 0 &&
-              offsetof(header, waiters) % detail::align32 == 0 &&
               offsetof(header, sleepers) % detail::align32 == 0);
 // The write counts start at the first multiple of count_line after the field table, one line each, the slots
 // after them.
@@ -139,6 +138,15 @@ inline std::uint64_t slots_offset(std::uint32_t field_count) noexcept {
 // Where the waiter slots end and the padding before the record starts.
 inline std::uint64_t tail_end(std::uint32_t field_count, std::uint32_t waiter_slots) noexcept {
     return slots_offset(field_count) + std::uint64_t{waiter_slots} * sizeof(waiter_slot);
+}
+
+// Points t at the waiter slots and the sleeper count of the box mapped at bytes.
+inline void bind_waiters(waiter_table &t, std::byte *bytes, std::uint32_t field_count,
+                         std::uint16_t waiter_slots) noexcept {
+    t.slots = reinterpret_cast<waiter_slot *>(bytes + slots_offset(field_count));
+    t.base = bytes;
+    t.sleeper_counts = {offsetof(header, sleepers), 0};
+    t.count = waiter_slots;
 }
 
 // Sets each field's kind and capacity from its type, then checks the fields lie inside the record,
@@ -368,8 +376,6 @@ public:
     // Whether this handle claimed slot and the slot still records this process; false once it was freed
     // under it, when the caller releases it and claims another.
     bool waiter_held(std::uint16_t slot) const noexcept;
-    // Occupied waiter slots.
-    std::uint32_t waiters() const noexcept;
     // Threads inside wait on this box now, in any process.
     std::uint32_t sleepers() const noexcept;
     // Blocks in a slot this handle holds until the generation differs from last_generation, the slot is
@@ -566,11 +572,7 @@ inline void bind(state &s, void *base, std::uint64_t size, std::uint16_t segment
     auto *bytes = static_cast<std::byte *>(base);
     s.hdr = static_cast<header *>(base);
     s.counts = bytes + counts_offset(s.field_count);
-    s.waiters.slots = reinterpret_cast<waiter_slot *>(bytes + slots_offset(s.field_count));
-    s.waiters.claimed = &s.hdr->waiters;
-    s.waiters.base = bytes;
-    s.waiters.sleeper_counts = {offsetof(header, sleepers), 0};
-    s.waiters.count = s.waiter_slots;
+    bind_waiters(s.waiters, bytes, s.field_count, s.waiter_slots);
     s.record = bytes + s.record_offset;
     s.size = size;
     s.layout_major = segment_major;
@@ -1838,10 +1840,6 @@ inline result<std::uint16_t> handle::register_waiter() { return detail::claim_sl
 inline void handle::release_waiter(std::uint16_t slot) noexcept { detail::release_slot(s_->waiters, slot); }
 
 inline bool handle::waiter_held(std::uint16_t slot) const noexcept { return detail::slot_held(s_->waiters, slot); }
-
-inline std::uint32_t handle::waiters() const noexcept {
-    return detail::atomic(s_->hdr->waiters).load(std::memory_order_acquire);
-}
 
 inline std::uint32_t handle::sleepers() const noexcept {
     return detail::atomic(s_->hdr->sleepers).load(std::memory_order_acquire);

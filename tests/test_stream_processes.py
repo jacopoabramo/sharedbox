@@ -11,6 +11,7 @@ from typing import get_args
 
 import numpy as np
 import pytest
+from forged_open import CLAIMING, owner_word
 from streamproc import (
     BLOCK_SHAPES,
     Block,
@@ -316,9 +317,10 @@ def forge_a_sender_killed_while_claiming(name: str) -> None:
     gone = subprocess.Popen([sys.executable, "-c", "pass"])
     gone.wait()
     with open(f"/dev/shm/SBX:{name}", "r+b") as raw:
-        # sender_pid is at offset 152 of the header; sender_pidns and sender_start stay 0.
+        # The sender's owner word is at offset 152 of the header: a first claim, generation 1, in state
+        # claiming. sender_pidns and sender_start stay 0.
         raw.seek(152)
-        raw.write(struct.pack("<I", gone.pid))
+        raw.write(struct.pack("<Q", owner_word(gone.pid, 1, CLAIMING)))
 
 
 only_linux = pytest.mark.skipif(

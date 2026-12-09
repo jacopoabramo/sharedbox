@@ -44,17 +44,17 @@ TEST_CASE("fetch add returns each old value once") {
     auto h = std::make_unique<sharedbox::header>();
     constexpr std::uint32_t start32 = UINT32_MAX - 10;
     constexpr std::uint64_t start64 = std::uint64_t{1} << 40;
-    h->waiters = start32;
+    h->sleepers = start32;
     h->seq = start64;
     std::vector<std::uint32_t> got32(total);
     std::vector<std::uint64_t> got64(total);
     run_threads(threads, [&](int t) {
         for (int i = 0; i < rounds; ++i) {
-            got32[t * rounds + i] = atomic(h->waiters).fetch_add(1, std::memory_order_relaxed);
+            got32[t * rounds + i] = atomic(h->sleepers).fetch_add(1, std::memory_order_relaxed);
             got64[t * rounds + i] = atomic(h->seq).fetch_add(1, std::memory_order_acq_rel);
         }
     });
-    CHECK(h->waiters == static_cast<std::uint32_t>(start32 + total));
+    CHECK(h->sleepers == static_cast<std::uint32_t>(start32 + total));
     CHECK(h->seq == start64 + total);
     std::vector<unsigned char> seen32(total), seen64(total);
     int repeats = 0;
@@ -111,7 +111,7 @@ TEST_CASE("loads and stores do not tear") {
     CHECK(torn == 0);
 }
 
-// Store buffering: thread 0 stores to wake_word and loads waiters, thread 1 the other way round. With
+// Store buffering: thread 0 stores to wake_word and loads sleepers, thread 1 the other way round. With
 // seq_cst stores and loads, or a seq_cst fence between them, at least one thread sees the other's
 // store; this is what keeps a writer from missing a waiter that registers at the same moment. x86
 // lets a plain store wait in the store buffer past a later load, so a release store or an
@@ -126,12 +126,12 @@ void store_buffering(bool fenced) {
         }
     };
     run_threads(2, [&](int t) {
-        std::uint32_t &mine = t == 0 ? h->wake_word : h->waiters;
-        std::uint32_t &theirs = t == 0 ? h->waiters : h->wake_word;
+        std::uint32_t &mine = t == 0 ? h->wake_word : h->sleepers;
+        std::uint32_t &theirs = t == 0 ? h->sleepers : h->wake_word;
         for (int i = 0; i < rounds; ++i) {
             if (t == 0) {
                 atomic(h->wake_word).store(0, std::memory_order_relaxed);
-                atomic(h->waiters).store(0, std::memory_order_relaxed);
+                atomic(h->sleepers).store(0, std::memory_order_relaxed);
             }
             barrier(4 * static_cast<std::uint32_t>(i) + 2);
             if (fenced) {

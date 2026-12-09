@@ -52,7 +52,8 @@ header: "header  0x000 - 0x07F" {
   "0x038": "size  0x1000"
   "0x040": "seq  2, even: no write running"
   "0x048": "writer_pid  0"
-  "0x04C": "wake_word, waiters"
+  "0x04C": "wake_word"
+  "0x050": "reserved  0"
   "0x054": "sleepers  0"
   "0x058": "field_count  3"
   "0x05C": "record_size  48"
@@ -77,8 +78,8 @@ counts: "write counts  0x0B0 - 0x17F" {
 }
 slots: "waiter slots  0x180 - 0x97F" {
   shape: sql_table
-  tooltip: 64 slots of 32 bytes, one per thread waiting for changes. Each records the owner's start time, pid namespace and pid, an interrupt flag, and which count its current wait added 1 to.
-  "0x180": "slot 0  start, pidns, pid, interrupt, asleep_on"
+  tooltip: 64 slots of 32 bytes, one per thread waiting for changes. Each records an owner word with the owner's pid, the count of the slot's claims and the slot's state, then the owner's start time and pid namespace, which count its current wait added 1 to, and an interrupt flag.
+  "0x180": "slot 0  owner, start, pidns, asleep_on, interrupt"
   "0x1A0": "slot 1"
   "...": "slots 2 to 63"
 }

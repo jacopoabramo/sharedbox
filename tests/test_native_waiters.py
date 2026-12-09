@@ -11,7 +11,7 @@ from multiprocessing.queues import Queue
 from multiprocessing.synchronize import Event
 
 import pytest
-from forged_open import raw_bytes, slots_offset
+from forged_open import CLAIMING, owner_word, raw_bytes, slots_offset, with_pid
 from namespaces import own_pidns
 
 from sharedbox import SharedBox
@@ -29,7 +29,11 @@ def slot_offset(slot: int, field_count: int = 1) -> int:
     return slots_offset(field_count) + slot * 32
 
 
-WAITERS_OFFSET = 80
+def slot_owner(view: memoryview, slot: int) -> int:
+    """Return the pid in the owner word of a slot."""
+    (word,) = struct.unpack_from("<Q", view, slot_offset(slot))
+    pid: int = word >> 32
+    return pid
 
 
 def dead_pid() -> int:
@@ -64,30 +68,30 @@ def kill_a_slot_holder(name: str) -> None:
 
 
 def test_register_frees_the_slot_of_a_killed_waiter(unique_name: str) -> None:
-    """Check that registering a waiter reclaims the slot of a killed process and corrects the waiter count."""
+    """Check that registering a waiter reclaims the slot of a killed process."""
     segment = create(unique_name)
     kill_a_slot_holder(unique_name)
-    assert segment._waiters == 1
+    assert segment._claimed_slots == 1
     slot = segment.register_waiter()
-    assert segment._waiters == 1
+    assert segment._claimed_slots == 1
     segment.release_waiter(slot)
-    assert segment._waiters == 0
+    assert segment._claimed_slots == 0
     segment.close()
 
 
 def test_attach_frees_the_slot_of_a_killed_waiter(unique_name: str) -> None:
-    """Check that attaching reclaims the slot of a killed process and corrects the waiter count."""
+    """Check that attaching reclaims the slot of a killed process."""
     segment = create(unique_name)
     kill_a_slot_holder(unique_name)
-    assert segment._waiters == 1
+    assert segment._claimed_slots == 1
     other = attach(unique_name)
-    assert other._waiters == 0
+    assert other._claimed_slots == 0
     other.close()
     segment.close()
 
 
 def test_every_slot_can_be_used_and_one_more_raises(unique_name: str) -> None:
-    """Check that all 64 slots can be registered, the next raises WaiterSlotsFullError and releasing them empties the count."""
+    """Check that all 64 slots can be registered, the next raises WaiterSlotsFullError and releasing them frees every slot."""
     segment = create(unique_name)
     slots = [segment.register_waiter() for _ in range(64)]
     assert sorted(slots) == list(range(64))
@@ -95,7 +99,7 @@ def test_every_slot_can_be_used_and_one_more_raises(unique_name: str) -> None:
         segment.register_waiter()
     for slot in slots:
         segment.release_waiter(slot)
-    assert segment._waiters == 0
+    assert segment._claimed_slots == 0
     segment.close()
 
 
@@ -105,9 +109,9 @@ def test_close_frees_the_slots_the_handle_holds(unique_name: str) -> None:
     other = attach(unique_name)
     other.register_waiter()
     other.register_waiter()
-    assert segment._waiters == 2
+    assert segment._claimed_slots == 2
     other.close()
-    assert segment._waiters == 0
+    assert segment._claimed_slots == 0
     segment.close()
 
 
@@ -142,31 +146,35 @@ def test_a_slot_of_another_pid_namespace_is_never_freed(unique_name: str) -> Non
     segment = create(unique_name)
     kill_a_slot_holder(unique_name)
     with raw_bytes(unique_name) as view:
-        (pid,) = struct.unpack_from("<I", view, slot_offset(0) + 16)
-        assert pid != 0
-        struct.pack_into("<Q", view, slot_offset(0) + 8, own_pidns() + 1)
+        assert slot_owner(view, 0) != 0
+        struct.pack_into("<Q", view, slot_offset(0) + 16, own_pidns() + 1)
     slot = segment.register_waiter()
     assert slot == 1
-    assert segment._waiters == 2
+    assert segment._claimed_slots == 2
     other = attach(unique_name)
-    assert other._waiters == 2
+    assert other._claimed_slots == 2
     other.close()
     segment.release_waiter(slot)
     segment.close()
 
 
-def test_a_claimer_that_died_before_stamping_its_slot_is_freed_without_a_decrement(
+def test_a_claimer_that_died_before_sealing_its_slot_is_freed(
     unique_name: str,
 ) -> None:
-    """Check that a slot claimed but not stamped by a dead process is reused and the waiter count is adjusted once."""
+    """Check that a slot claimed by a dead process that stamped only its namespace is freed and reused."""
     segment = create(unique_name)
     with raw_bytes(unique_name) as view:
-        struct.pack_into("<QQI", view, slot_offset(0), 0, own_pidns(), dead_pid())
-        (waiters,) = struct.unpack_from("<I", view, WAITERS_OFFSET)
-        struct.pack_into("<I", view, WAITERS_OFFSET, waiters + 1)
+        struct.pack_into(
+            "<QQQ",
+            view,
+            slot_offset(0),
+            owner_word(dead_pid(), 1, CLAIMING),
+            0,
+            own_pidns(),
+        )
     slot = segment.register_waiter()
     assert slot == 0
-    assert segment._waiters == 2
+    assert segment._claimed_slots == 1
     segment.release_waiter(slot)
     segment.close()
 
@@ -178,14 +186,14 @@ def test_release_leaves_a_slot_that_no_longer_records_this_process(
     segment = create(unique_name)
     slot = segment.register_waiter()
     with raw_bytes(unique_name) as view:
-        struct.pack_into("<I", view, slot_offset(slot) + 16, os.getpid() + 1)
+        (word,) = struct.unpack_from("<Q", view, slot_offset(slot))
+        other = with_pid(word, os.getpid() + 1)
+        struct.pack_into("<Q", view, slot_offset(slot), other)
     assert not segment.waiter_held(slot)
     segment.release_waiter(slot)
-    assert segment._waiters == 1
+    assert segment._claimed_slots == 1
     with raw_bytes(unique_name) as view:
-        assert struct.unpack_from("<I", view, slot_offset(slot) + 16) == (
-            os.getpid() + 1,
-        )
+        assert struct.unpack_from("<Q", view, slot_offset(slot)) == (other,)
     segment.close()
 
 
@@ -205,7 +213,7 @@ if sys.platform != "win32":
             os._exit(0)
         _, status = os.waitpid(pid, 0)
         assert os.waitstatus_to_exitcode(status) == 0
-        assert segment._waiters == 2
+        assert segment._claimed_slots == 2
         assert all(segment.waiter_held(slot) for slot in slots)
         for slot in slots:
             segment.release_waiter(slot)
@@ -342,14 +350,14 @@ def test_a_watcher_whose_slot_is_freed_claims_another(unique_name: str) -> None:
         lost = box._watcher._slot
         assert lost is not None
         with raw_bytes(unique_name) as view:
-            struct.pack_into("<QQI", view, slot_offset(lost), 0, 0, 0)
+            struct.pack_into("<QQQ", view, slot_offset(lost), 0, 0, 0)
         # The watcher notices at its next 1 s step and claims a slot again, maybe the same one.
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline:
             slot = box._watcher._slot
             if slot is not None and box._segment.waiter_held(slot):
                 with raw_bytes(unique_name) as view:
-                    (owner,) = struct.unpack_from("<I", view, slot_offset(slot) + 16)
+                    owner = slot_owner(view, slot)
                 if owner == os.getpid():
                     break
             time.sleep(0.05)
